@@ -1,3 +1,8 @@
+/// The VM and dart2wasm are the correctness targets (design lock D15); under dart2js the
+/// readers refuse to start, which `dart2js_refusal_test.dart` proves.
+@TestOn('vm || wasm')
+library;
+
 import 'dart:convert';
 import 'dart:math';
 import 'dart:typed_data';

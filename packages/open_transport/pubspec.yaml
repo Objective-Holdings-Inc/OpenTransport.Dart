@@ -1,6 +1,7 @@
 name: open_transport
 description: Strict, hard-coded serialization for OpenTransport on Dart native and dart2wasm. IEEE 754 integers, binary floats and decimals with exactly one wire form each.
 version: 0.1.0
+repository: https://github.com/Objective-Holdings-Inc/OpenTransport.Dart/tree/main/packages/open_transport
 publish_to: none
 resolution: workspace
 

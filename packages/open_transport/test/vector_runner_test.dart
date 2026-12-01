@@ -1,6 +1,11 @@
 // The shared conformance vectors (design lock D2, D15): every case of every numeric vector file is
 // run against the codecs, on the Dart VM and on dart2wasm. A case this package cannot run is
 // counted as out-of-scope or pending-owner and printed, never passed.
+/// The VM and dart2wasm are the correctness targets (design lock D15); under dart2js the
+/// readers refuse to start, which `dart2js_refusal_test.dart` proves.
+@TestOn('vm || wasm')
+library;
+
 import 'dart:convert';
 
 import 'package:test/test.dart';

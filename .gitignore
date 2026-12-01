@@ -2,7 +2,7 @@
 .packages
 build/
 coverage/
-doc/api/
+**/doc/api/
 *.log
 .DS_Store
 .worktrees/
@@ -11,3 +11,4 @@ doc/api/
 # benchmark scratch output
 benchmark/results/
 pubspec.lock
+.scratch/
