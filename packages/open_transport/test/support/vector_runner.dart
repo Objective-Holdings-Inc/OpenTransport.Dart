@@ -132,6 +132,9 @@ String? _execute(VectorCase vector) {
     return 'unexpected refusal: $e';
   } on FormatException catch (e) {
     return 'the runner could not run the case: $e';
+  } on Object catch (e, stack) {
+    // Any other exception or error is a failed case with its id, never an abort of the group.
+    return 'unexpected ${e.runtimeType}: $e\n${stack.toString().split('\n').take(4).join('\n')}';
   }
 }
 

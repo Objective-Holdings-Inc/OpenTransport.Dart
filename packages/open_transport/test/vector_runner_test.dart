@@ -71,6 +71,27 @@ void main() {
     });
   }
 
+  test('a case that throws is a failed case with its id, and the group goes on', () async {
+    // The first case has no `items`, so building its value throws a null check error.
+    final broken = await VectorFile.load(
+      _InMemorySource(
+        '{"cases": ['
+        '{"id": "list.golden.no-items", "kind": "list", "slot": "list<int32>", '
+        '"expect": "golden", "value": {}, "msgpack": "90", "json": "[]"},'
+        '{"id": "list.golden.empty", "kind": "list", "slot": "list<int32>", '
+        '"expect": "golden", "value": {"items": []}, "msgpack": "90", "json": "[]"}'
+        ']}',
+      ),
+      'broken.json',
+    );
+    final report = runVectorFile(broken);
+    expect(report.total, 2);
+    expect(report.passed, 1);
+    expect(report.failures, hasLength(1));
+    expect(report.failures.single, startsWith('list.golden.no-items: '));
+    expect(report.failures.single, contains('unexpected'));
+  });
+
   test(
     'every case the manifest plans is in the file and was counted',
     () async {
@@ -111,4 +132,17 @@ void main() {
       expect(report.passed + report.outOfScope + report.pending, report.total);
     });
   }
+}
+
+/// A spec source that holds one file's text, for the tests of the runner itself.
+final class _InMemorySource implements SpecSource {
+  _InMemorySource(this._text);
+
+  final String _text;
+
+  @override
+  String get description => 'memory';
+
+  @override
+  Future<String> read(String name) async => _text;
 }
