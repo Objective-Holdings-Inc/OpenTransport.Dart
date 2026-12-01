@@ -1,0 +1,472 @@
+import 'dart:typed_data';
+
+import 'bits.dart';
+import 'decimal128.dart';
+import 'decimal32.dart';
+import 'decimal64.dart';
+import 'decimal_format.dart';
+import 'exact_integers.dart';
+import 'float128.dart';
+import 'float16.dart';
+import 'float32.dart';
+import 'int128.dart';
+import 'uint128.dart';
+import 'uint64.dart';
+import 'wire_reason.dart';
+
+const int _nil = 0xc0;
+const int _neverUsed = 0xc1;
+const int _float32 = 0xca;
+const int _float64 = 0xcb;
+const int _fixext2 = 0xd5;
+const int _fixext4 = 0xd6;
+const int _fixext8 = 0xd7;
+const int _fixext16 = 0xd8;
+
+const int _extInt128 = 0x15;
+const int _extUint128 = 0x16;
+const int _extBinary128 = 0x17;
+const int _extBinary16 = 0x18;
+const int _extDecimal128 = 0x12;
+const int _extDecimal64 = 0x13;
+const int _extDecimal32 = 0x14;
+
+/// A strict MessagePack reader over one body, for the numeric kinds.
+///
+/// Every read either returns the value, or returns null and sets [reason] to the one reason the
+/// bytes are refused; nothing is converted, defaulted or skipped. After a refusal the reader is
+/// finished: the read of the whole body has failed, every later read returns null, and [reason]
+/// keeps the first refusal. A read never throws for malformed input.
+///
+/// The header decides before the payload: a fixext names its code and width in two bytes, and the
+/// reader judges the code first (`ext-mismatch`), then the width (`length`), then whether the
+/// payload is complete (`under-read`). A shortest-form violation is judged before range, so
+/// `d3 ff..ff` in a uint64 slot is `non-shortest`, not `range`.
+final class MessagePackReader {
+  /// Starts reading at the first byte of [input], the MessagePack bytes of one body.
+  ///
+  /// Throws an [UnsupportedError] on a platform without an exact 64-bit `int` (dart2js).
+  MessagePackReader(Uint8List input)
+    : _input = input,
+      _data = ByteData.sublistView(input) {
+    ensureExactIntegers();
+  }
+
+  final Uint8List _input;
+  final ByteData _data;
+  int _position = 0;
+  WireReason _reason = WireReason.none;
+
+  // The last integer token: its sign and its magnitude as an unsigned 64-bit pattern.
+  bool _negative = false;
+  int _magnitude = 0;
+
+  /// The reason of the first refusal, or [WireReason.none] while every read has succeeded.
+  WireReason get reason => _reason;
+
+  /// The number of bytes consumed.
+  int get position => _position;
+
+  /// The number of bytes not yet consumed.
+  int get remaining => _input.length - _position;
+
+  /// Checks that the body ended with its value (OT-WIRE-004).
+  ///
+  /// Returns [WireReason.none], the reason of an earlier refusal, or [WireReason.trailingBytes].
+  WireReason finish() {
+    if (_reason == WireReason.none && _position != _input.length) {
+      _reason = WireReason.trailingBytes;
+    }
+    return _reason;
+  }
+
+  /// Reads an int8.
+  int? readInt8() => _readSignedNarrow(127, 128);
+
+  /// Reads an int16.
+  int? readInt16() => _readSignedNarrow(32767, 32768);
+
+  /// Reads an int32.
+  int? readInt32() => _readSignedNarrow(2147483647, 2147483648);
+
+  /// Reads an int64, which is also how a duration in microseconds is read.
+  int? readInt64() {
+    if (!_readIntegerToken()) {
+      return null;
+    }
+    if (_negative) {
+      // A magnitude of 2^63 is the pattern `minInt`, whose negation is itself.
+      if (_magnitude < 0 && _magnitude != minInt64) {
+        return _fail(WireReason.range);
+      }
+      return 0 - _magnitude;
+    }
+    return _magnitude < 0 ? _fail(WireReason.range) : _magnitude;
+  }
+
+  /// Reads a duration: an int64 count of microseconds.
+  Duration? readDuration() {
+    final microseconds = readInt64();
+    return microseconds == null ? null : Duration(microseconds: microseconds);
+  }
+
+  /// Reads a uint8.
+  int? readUint8() => _readUnsignedNarrow(0xff);
+
+  /// Reads a uint16.
+  int? readUint16() => _readUnsignedNarrow(0xffff);
+
+  /// Reads a uint32.
+  int? readUint32() => _readUnsignedNarrow(0xffffffff);
+
+  /// Reads a uint64.
+  Uint64? readUint64() {
+    if (!_readIntegerToken()) {
+      return null;
+    }
+    return _negative ? _fail(WireReason.range) : Uint64.fromBits(_magnitude);
+  }
+
+  /// Reads an int128 (fixext 16, code 0x15).
+  Int128? readInt128() {
+    final offset = _readFixext(_fixext16, _extInt128);
+    return offset < 0
+        ? null
+        : Int128.fromParts(_data.getInt64(offset), _data.getInt64(offset + 8));
+  }
+
+  /// Reads a uint128 (fixext 16, code 0x16).
+  Uint128? readUint128() {
+    final offset = _readFixext(_fixext16, _extUint128);
+    return offset < 0
+        ? null
+        : Uint128.fromParts(_data.getInt64(offset), _data.getInt64(offset + 8));
+  }
+
+  /// Reads a binary16 (fixext 2, code 0x18); NaN and the infinities are refused.
+  Float16? readBinary16() {
+    final offset = _readFixext(_fixext2, _extBinary16);
+    if (offset < 0) {
+      return null;
+    }
+    final bits = _data.getUint16(offset);
+    return (bits & 0x7c00) == 0x7c00
+        ? _fail(WireReason.nonFinite)
+        : Float16.fromBits(bits);
+  }
+
+  /// Reads a binary32 (float 32); NaN and the infinities are refused.
+  Float32? readBinary32() {
+    final offset = _readMarked(_float32, 4);
+    if (offset < 0) {
+      return null;
+    }
+    final bits = _data.getUint32(offset);
+    return (bits & 0x7f800000) == 0x7f800000
+        ? _fail(WireReason.nonFinite)
+        : Float32.fromBits(bits);
+  }
+
+  /// Reads a binary64 (float 64); NaN and the infinities are refused.
+  double? readBinary64() {
+    final offset = _readMarked(_float64, 8);
+    if (offset < 0) {
+      return null;
+    }
+    final value = _data.getFloat64(offset);
+    return value.isFinite ? value : _fail(WireReason.nonFinite);
+  }
+
+  /// Reads a binary128 (fixext 16, code 0x17); NaN and the infinities are refused.
+  Float128? readBinary128() {
+    final offset = _readFixext(_fixext16, _extBinary128);
+    if (offset < 0) {
+      return null;
+    }
+    final value = Float128.fromParts(
+      _data.getInt64(offset),
+      _data.getInt64(offset + 8),
+    );
+    return value.isFinite ? value : _fail(WireReason.nonFinite);
+  }
+
+  /// Reads a decimal32 (fixext 4, code 0x14) in the BID layout; every non-canonical pattern is
+  /// refused.
+  Decimal32? readDecimal32() {
+    final offset = _readFixext(_fixext4, _extDecimal32);
+    if (offset < 0) {
+      return null;
+    }
+    final bits = _data.getUint32(offset);
+    final reason = validateDecimal32(bits);
+    return reason == WireReason.none ? Decimal32.fromBits(bits) : _fail(reason);
+  }
+
+  /// Reads a decimal64 (fixext 8, code 0x13) in the BID layout; every non-canonical pattern is
+  /// refused.
+  Decimal64? readDecimal64() {
+    final offset = _readFixext(_fixext8, _extDecimal64);
+    if (offset < 0) {
+      return null;
+    }
+    final bits = _data.getInt64(offset);
+    final reason = validateDecimal64(bits);
+    return reason == WireReason.none ? Decimal64.fromBits(bits) : _fail(reason);
+  }
+
+  /// Reads a decimal128 (fixext 16, code 0x12) in the BID layout; every non-canonical pattern is
+  /// refused.
+  Decimal128? readDecimal128() {
+    final offset = _readFixext(_fixext16, _extDecimal128);
+    if (offset < 0) {
+      return null;
+    }
+    final hi = _data.getInt64(offset);
+    final lo = _data.getInt64(offset + 8);
+    final reason = validateDecimal128(hi, lo);
+    return reason == WireReason.none
+        ? Decimal128.fromBits(hi, lo)
+        : _fail(reason);
+  }
+
+  /// Records the refusal and returns null, so a read can `return _fail(...)`.
+  Null _fail(WireReason reason) {
+    if (_reason == WireReason.none) {
+      _reason = reason;
+    }
+    return null;
+  }
+
+  /// The reason for a token that is not the slot's format and not an ext: `c1` is never valid
+  /// MessagePack, nil is a null in a slot that is not nullable, and everything else is another type.
+  void _failOther(int marker) {
+    _fail(
+      marker == _neverUsed
+          ? WireReason.syntax
+          : (marker == _nil ? WireReason.nullNotAllowed : WireReason.wrongType),
+    );
+  }
+
+  bool get _finished => _reason != WireReason.none;
+
+  /// Reads one integer token of the int family in its shortest form into [_negative] and
+  /// [_magnitude]. A token longer than its value needs is refused before any range is judged.
+  bool _readIntegerToken() {
+    if (_finished) {
+      return false;
+    }
+    if (_position >= _input.length) {
+      _fail(WireReason.underRead);
+      return false;
+    }
+    final marker = _input[_position];
+    if (marker <= 0x7f) {
+      _negative = false;
+      _magnitude = marker;
+      _position++;
+      return true;
+    }
+    if (marker >= 0xe0) {
+      _negative = true;
+      _magnitude = 0x100 - marker;
+      _position++;
+      return true;
+    }
+    final int length;
+    switch (marker) {
+      case 0xcc:
+        length = 2;
+        if (!_hasBytes(length)) {
+          return false;
+        }
+        _negative = false;
+        _magnitude = _input[_position + 1];
+        if (_magnitude <= 0x7f) {
+          _fail(WireReason.nonShortest);
+          return false;
+        }
+      case 0xcd:
+        length = 3;
+        if (!_hasBytes(length)) {
+          return false;
+        }
+        _negative = false;
+        _magnitude = _data.getUint16(_position + 1);
+        if (_magnitude <= 0xff) {
+          _fail(WireReason.nonShortest);
+          return false;
+        }
+      case 0xce:
+        length = 5;
+        if (!_hasBytes(length)) {
+          return false;
+        }
+        _negative = false;
+        _magnitude = _data.getUint32(_position + 1);
+        if (_magnitude <= 0xffff) {
+          _fail(WireReason.nonShortest);
+          return false;
+        }
+      case 0xcf:
+        length = 9;
+        if (!_hasBytes(length)) {
+          return false;
+        }
+        _negative = false;
+        _magnitude = _data.getInt64(_position + 1);
+        if (_magnitude >= 0 && _magnitude <= 0xffffffff) {
+          _fail(WireReason.nonShortest);
+          return false;
+        }
+      case 0xd0:
+        length = 2;
+        if (!_hasBytes(length)) {
+          return false;
+        }
+        final value = _data.getInt8(_position + 1);
+        if (value >= -32) {
+          _fail(WireReason.nonShortest);
+          return false;
+        }
+        _negative = true;
+        _magnitude = -value;
+      case 0xd1:
+        length = 3;
+        if (!_hasBytes(length)) {
+          return false;
+        }
+        final value = _data.getInt16(_position + 1);
+        if (value >= -128) {
+          _fail(WireReason.nonShortest);
+          return false;
+        }
+        _negative = true;
+        _magnitude = -value;
+      case 0xd2:
+        length = 5;
+        if (!_hasBytes(length)) {
+          return false;
+        }
+        final value = _data.getInt32(_position + 1);
+        if (value >= -32768) {
+          _fail(WireReason.nonShortest);
+          return false;
+        }
+        _negative = true;
+        _magnitude = -value;
+      case 0xd3:
+        length = 9;
+        if (!_hasBytes(length)) {
+          return false;
+        }
+        final value = _data.getInt64(_position + 1);
+        if (value >= -2147483648) {
+          _fail(WireReason.nonShortest);
+          return false;
+        }
+        _negative = true;
+        _magnitude = 0 - value;
+      default:
+        _failOther(marker);
+        return false;
+    }
+    _position += length;
+    return true;
+  }
+
+  /// Whether [count] bytes are left at the position; a short input is `under-read`.
+  bool _hasBytes(int count) {
+    if (_input.length - _position < count) {
+      _fail(WireReason.underRead);
+      return false;
+    }
+    return true;
+  }
+
+  int? _readSignedNarrow(int maxPositive, int maxNegativeMagnitude) {
+    if (!_readIntegerToken()) {
+      return null;
+    }
+    if (_negative) {
+      return _magnitude < 0 || _magnitude > maxNegativeMagnitude
+          ? _fail(WireReason.range)
+          : -_magnitude;
+    }
+    return _magnitude < 0 || _magnitude > maxPositive
+        ? _fail(WireReason.range)
+        : _magnitude;
+  }
+
+  int? _readUnsignedNarrow(int max) {
+    if (!_readIntegerToken()) {
+      return null;
+    }
+    return _negative || _magnitude < 0 || _magnitude > max
+        ? _fail(WireReason.range)
+        : _magnitude;
+  }
+
+  /// Reads a marker followed by a fixed payload (float 32 or float 64); returns the offset of the
+  /// payload, or -1 after a refusal.
+  int _readMarked(int marker, int payloadLength) {
+    if (_finished) {
+      return -1;
+    }
+    if (_position >= _input.length) {
+      _fail(WireReason.underRead);
+      return -1;
+    }
+    final first = _input[_position];
+    if (first != marker) {
+      _failOther(first);
+      return -1;
+    }
+    if (!_hasBytes(1 + payloadLength)) {
+      return -1;
+    }
+    final offset = _position + 1;
+    _position += 1 + payloadLength;
+    return offset;
+  }
+
+  /// Reads a fixext of the slot's width and ext code (OT-WIRE-012) and returns the offset of its
+  /// payload, or -1 after a refusal. Another code is `ext-mismatch`, the right code in another
+  /// width is `length`, and the formats the protocol never uses (fixext 1, ext 8, 16 and 32) are
+  /// `ext-mismatch`. The header decides before the payload is looked at.
+  int _readFixext(int marker, int code) {
+    if (_finished) {
+      return -1;
+    }
+    if (_position >= _input.length) {
+      _fail(WireReason.underRead);
+      return -1;
+    }
+    final first = _input[_position];
+    if (first >= _fixext2 && first <= _fixext16) {
+      if (!_hasBytes(2)) {
+        return -1;
+      }
+      if (_input[_position + 1] != code) {
+        _fail(WireReason.extMismatch);
+        return -1;
+      }
+      if (first != marker) {
+        _fail(WireReason.length);
+        return -1;
+      }
+      final length = 1 << (first - 0xd4);
+      if (!_hasBytes(2 + length)) {
+        return -1;
+      }
+      final offset = _position + 2;
+      _position += 2 + length;
+      return offset;
+    }
+    if (first == 0xc7 || first == 0xc8 || first == 0xc9 || first == 0xd4) {
+      _fail(WireReason.extMismatch);
+    } else {
+      _failOther(first);
+    }
+    return -1;
+  }
+}

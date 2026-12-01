@@ -1,0 +1,14 @@
+.dart_tool/
+.packages
+build/
+coverage/
+**/doc/api/
+*.log
+.DS_Store
+.worktrees/
+# vectors and spec files copied for browser tests (tool/embed_vectors.dart); never committed
+**/test/generated/
+# benchmark scratch output
+benchmark/results/
+pubspec.lock
+.scratch/

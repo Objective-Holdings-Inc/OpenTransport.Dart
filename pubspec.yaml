@@ -1,0 +1,9 @@
+name: open_transport_workspace
+description: Workspace root of the OpenTransport Dart and Flutter implementation. Not published.
+publish_to: none
+
+environment:
+  sdk: ^3.14.0
+
+workspace:
+  - packages/open_transport

@@ -1,0 +1,101 @@
+// The shared conformance vectors (design lock D2, D15): every case of every numeric vector file is
+// run against the codecs, on the Dart VM and on dart2wasm. A case this package cannot run is
+// counted as out-of-scope or pending-owner and printed, never passed.
+/// The VM and dart2wasm are the correctness targets (design lock D15); under dart2js the
+/// readers refuse to start, which `dart2js_refusal_test.dart` proves.
+@TestOn('vm || wasm')
+library;
+
+import 'dart:convert';
+
+import 'package:test/test.dart';
+
+import 'support/spec_source.dart';
+import 'support/spec_source_loader.dart';
+import 'support/vector_file.dart';
+import 'support/vector_runner.dart';
+
+/// The files whose every case must run and pass.
+const List<String> _numericFiles = [
+  'ieee.json',
+  'decimal.json',
+  'json-numbers.json',
+  'decimal-arith.json',
+];
+
+/// The files of later slices: their cases are counted as out-of-scope.
+const List<String> _laterFiles = ['wire.json', 'objects.json'];
+
+void main() {
+  late SpecSource source;
+  final reports = <String, FileReport>{};
+
+  setUpAll(() async {
+    source = await openSpecSource();
+    for (final name in [..._numericFiles, ..._laterFiles]) {
+      final file = await VectorFile.load(source, name);
+      reports[name] = runVectorFile(file);
+    }
+    print('spec files: ${source.description}');
+    for (final report in reports.values) {
+      print(report.summary());
+    }
+  });
+
+  for (final name in _numericFiles) {
+    test('$name: every case passes and none is skipped', () {
+      final report = reports[name]!;
+      expect(report.failures, isEmpty, reason: report.failures.join('\n'));
+      expect(report.outOfScope, 0, reason: '$name has out-of-scope cases');
+      expect(report.pending, 0, reason: '$name has pending-owner cases');
+      expect(
+        report.passed,
+        report.total,
+        reason: '$name has cases that did not pass',
+      );
+      expect(report.total, greaterThan(0));
+    });
+  }
+
+  test(
+    'every case the manifest plans is in the file and was counted',
+    () async {
+      final manifest = jsonDecode(
+        await source.read('manifest.json'),
+      ) as Map<String, Object?>;
+      for (final entry in manifest['files']! as List<Object?>) {
+        final file = entry! as Map<String, Object?>;
+        final name = file['file']! as String;
+        final report = reports[name];
+        if (report == null) {
+          continue;
+        }
+        var planned = 0;
+        for (final kind in file['planned']! as List<Object?>) {
+          final counts = kind! as Map<String, Object?>;
+          planned +=
+              (counts['golden']! as int) +
+              (counts['refuse']! as int) +
+              (counts['write']! as int);
+        }
+        expect(
+          report.total,
+          planned,
+          reason: '$name: cases run against cases the manifest plans',
+        );
+      }
+    },
+  );
+
+  for (final name in _laterFiles) {
+    test(
+      '$name: cases of later slices are reported out-of-scope, none fails',
+      () {
+        final report = reports[name]!;
+        expect(report.failures, isEmpty);
+        expect(report.passed, 0);
+        expect(report.outOfScope + report.pending, report.total);
+      },
+    );
+  }
+}

@@ -1,0 +1,86 @@
+# One analysis configuration for the whole workspace. No rule is ignored anywhere: not in this file,
+# not with an `ignore` comment.
+include: package:lints/recommended.yaml
+
+analyzer:
+  language:
+    strict-casts: true
+    strict-inference: true
+    strict-raw-types: true
+  errors:
+    # Anything the analyzer can prove wrong is an error, not a hint.
+    unused_import: error
+    unused_local_variable: error
+    dead_code: error
+    missing_return: error
+
+linter:
+  rules:
+    # Every public member is documented (`dart doc` is part of the gate).
+    - public_member_api_docs
+    # Wire code never relies on dynamic dispatch or implicit conversions.
+    - avoid_dynamic_calls
+    - avoid_catches_without_on_clauses
+    - only_throw_errors
+    - avoid_type_to_string
+    - no_runtimeType_toString
+    - avoid_returning_this
+    # Values are final unless a field must change; locals that never change are final.
+    - prefer_final_fields
+    - prefer_final_locals
+    - prefer_final_in_for_each
+    # Constants are constants.
+    - prefer_const_constructors
+    - prefer_const_declarations
+    - prefer_const_literals_to_create_immutables
+    # One style, so reviews read the code and not the formatting.
+    - always_declare_return_types
+    - always_put_required_named_parameters_first
+    - directives_ordering
+    - prefer_single_quotes
+    - sort_constructors_first
+    - sort_unnamed_constructors_first
+    - use_super_parameters
+    - use_enums
+    - use_named_constants
+    - use_string_buffers
+    - cascade_invocations
+    - join_return_with_assignment
+    - noop_primitive_operations
+    - unnecessary_lambdas
+    - unnecessary_parenthesis
+    - unnecessary_breaks
+    - unnecessary_null_aware_operator_on_extension_on_nullable
+    - unnecessary_statements
+    - avoid_unused_constructor_parameters
+    - avoid_void_async
+    - avoid_redundant_argument_values
+    - missing_code_block_language_in_doc_comment
+    - comment_references
+    - document_ignores
+    - invalid_case_patterns
+    - prefer_foreach
+    - prefer_expression_function_bodies
+    - parameter_assignments
+    - literal_only_boolean_expressions
+    - flutter_style_todos
+    - use_is_even_rather_than_modulo
+    - use_late_for_private_fields_and_variables
+    - use_test_throws_matchers
+    - test_types_in_equals
+    - no_adjacent_strings_in_list
+    - no_literal_bool_comparisons
+    - no_self_assignments
+    - null_check_on_nullable_type_parameter
+    - prefer_asserts_in_initializer_lists
+    - prefer_mixin
+    - prefer_null_aware_method_calls
+    - slash_for_doc_comments
+    - type_literal_in_constant_pattern
+    - unintended_html_in_doc_comment
+    - unnecessary_library_directive
+    - unnecessary_to_list_in_spreads
+    - unnecessary_ignore
+    - unnecessary_null_checks
+    - unnecessary_string_escapes
+    - unnecessary_string_interpolations
