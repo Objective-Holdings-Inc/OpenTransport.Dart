@@ -152,7 +152,8 @@ void main() {
   test('cohorts are distinct data of equal value', () {
     final a = Decimal128.parse('1.50');
     final b = Decimal128.parse('1.5');
-    expect(a, isNot(b));
+    expect(a, b);
+    expect(a.sameDatum(b), isFalse);
     expect(a.compareTo(b), 0);
     expect(a.coefficient, BigInt.from(150));
     expect(a.exponent, -2);
@@ -161,14 +162,15 @@ void main() {
       ..writeDecimal128(a)
       ..writeDecimal128(b);
     final reader = MessagePackReader(writer.toBytes());
-    expect(reader.readDecimal128(), a);
-    expect(reader.readDecimal128(), b);
+    expect(reader.readDecimal128()!.sameDatum(a), isTrue);
+    expect(reader.readDecimal128()!.sameDatum(b), isTrue);
   });
 
   test('the all-zero bit pattern is the datum 0E-6176, not the value zero with exponent 0', () {
     final zeroBits = Decimal128.fromBits(0, 0);
     expect(zeroBits.exponent, -6176);
-    expect(zeroBits, isNot(Decimal128.zero));
+    expect(zeroBits, Decimal128.zero);
+    expect(zeroBits.sameDatum(Decimal128.zero), isFalse);
     expect(Decimal128.zero.toString(), '0');
     expect(zeroBits.toString(), '0E-6176');
   });

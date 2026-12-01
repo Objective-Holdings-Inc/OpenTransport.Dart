@@ -5,6 +5,7 @@ import 'decimal32.dart';
 import 'decimal64.dart';
 import 'decimal_format.dart';
 import 'decimal_text.dart';
+import 'decimal_value.dart';
 import 'exact_integers.dart';
 import 'int128.dart';
 import 'json_number_reader.dart';
@@ -22,9 +23,10 @@ const DecimalFormat _format = DecimalFormat.decimal128;
 /// Held as the two 64-bit patterns of the 128 bits, [hi] first. A datum is a sign, a coefficient of
 /// at most 34 digits and an exponent from -6176 to 6111; data of equal value and different
 /// exponents (`1.50` and `1.5`, one cohort) are distinct data and both survive every read and
-/// write. `==` is therefore equality of datum, which is what a round trip must keep; [compareTo]
-/// is equality of value. The wrapper can hold NaN, infinities and other patterns that are no
-/// datum; the wire refuses them.
+/// write. `==`, [hashCode] and [compareTo] are by value, as in C#: `1.50 == 1.5`, and a negative
+/// zero equals zero. [sameDatum] is the identity of the bits, which is what a round trip must keep.
+/// The wrapper can hold NaN, infinities and other patterns that are no datum (the wire refuses
+/// them); such a pattern equals only the very same bits, and [compareTo] throws for it.
 ///
 /// The arithmetic is exact: an operation returns the exact result, rounds once with the mode it is
 /// given, or throws a [WireException] that names why it cannot: `range` when the result needs more
@@ -251,12 +253,17 @@ final class Decimal128 implements Comparable<Decimal128> {
     return left.compareTo(right).sign;
   }
 
+  /// Whether [other] is the very same datum, the bits included: `1.50` is not the same datum as
+  /// `1.5`, and a negative zero is not the same datum as zero, though they are equal by `==`.
+  bool sameDatum(Decimal128 other) => other.hi == hi && other.lo == lo;
+
+  /// Equal by value (see [compareTo]); a pattern that holds no datum equals only the same bits.
   @override
   bool operator ==(Object other) =>
-      other is Decimal128 && other.hi == hi && other.lo == lo;
+      other is Decimal128 && decimalValueEquals(_format, bits, other.bits);
 
   @override
-  int get hashCode => Object.hash(hi, lo);
+  int get hashCode => decimalValueHash(_format, bits);
 
   /// The canonical JSON text (a negative zero is written as zero), or `NaN`, `Infinity`,
   /// `-Infinity` or `invalid(0x...)` for a pattern the wire refuses.

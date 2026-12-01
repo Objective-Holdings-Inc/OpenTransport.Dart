@@ -315,6 +315,7 @@ final Map<String, KindCodec> _codecs = {
     readMsgPack: (r) => r.readDecimal32(),
     writeJson: (w, v) => w.writeDecimal32(v as Decimal32),
     readJson: (r, j) => r.parseDecimal32(j),
+    same: (a, b) => (a as Decimal32).sameDatum(b as Decimal32),
   ),
   'decimal64': KindCodec(
     parse: (v) {
@@ -332,6 +333,7 @@ final Map<String, KindCodec> _codecs = {
     readMsgPack: (r) => r.readDecimal64(),
     writeJson: (w, v) => w.writeDecimal64(v as Decimal64),
     readJson: (r, j) => r.parseDecimal64(j),
+    same: (a, b) => (a as Decimal64).sameDatum(b as Decimal64),
   ),
   'decimal128': KindCodec(
     parse: decimal128Of,
@@ -339,5 +341,6 @@ final Map<String, KindCodec> _codecs = {
     readMsgPack: (r) => r.readDecimal128(),
     writeJson: (w, v) => w.writeDecimal128(v as Decimal128),
     readJson: (r, j) => r.parseDecimal128(j),
+    same: (a, b) => (a as Decimal128).sameDatum(b as Decimal128),
   ),
 };

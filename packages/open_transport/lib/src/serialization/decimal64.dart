@@ -4,6 +4,7 @@ import 'bits.dart';
 import 'decimal128.dart';
 import 'decimal_format.dart';
 import 'decimal_text.dart';
+import 'decimal_value.dart';
 import 'exact_integers.dart';
 import 'json_number_reader.dart';
 import 'wire_exception.dart';
@@ -13,10 +14,11 @@ import 'wire_reason.dart';
 ///
 /// A zero-cost wrapper over the 64 bits (as an `int` pattern). A datum is a sign, a coefficient of
 /// at most 16 digits and an exponent from -398 to 369; data of equal value and different exponents
-/// (`1.50` and `1.5`) are distinct data. Equality is by bits, so it is by datum: use
-/// [Decimal128.compareTo] for equality of value. The wrapper can hold NaN, infinities and other
-/// patterns that are no datum; the wire refuses them.
-final class Decimal64 {
+/// (`1.50` and `1.5`) are distinct data. `==`, [hashCode] and [compareTo] are by value, as in C#
+/// (`1.50 == 1.5`), and [sameDatum] is the identity of the bits that a round trip keeps. The wrapper
+/// can hold NaN, infinities and other patterns that are no datum; the wire refuses them, and such a
+/// pattern equals only the very same bits.
+final class Decimal64 implements Comparable<Decimal64> {
   /// The value with exactly these 64 [bits], as an `int` pattern.
   const Decimal64.fromBits(this.bits);
 
@@ -80,11 +82,29 @@ final class Decimal64 {
   ({bool negative, BigInt coefficient, int exponent}) get _datum =>
       DecimalFormat.decimal64.datumOf(unsignedToBigInt(bits));
 
+  /// Compares by value, not by datum: `1.50` and `1.5` compare equal. Throws a [WireException]
+  /// when either value holds no datum.
   @override
-  bool operator ==(Object other) => other is Decimal64 && other.bits == bits;
+  int compareTo(Decimal64 other) =>
+      toDecimal128().compareTo(other.toDecimal128());
+
+  /// Whether [other] is the very same datum, the bits included: `1.50` is not the same datum as
+  /// `1.5`, and a negative zero is not the same datum as zero, though they are equal by `==`.
+  bool sameDatum(Decimal64 other) => other.bits == bits;
+
+  /// Equal by value (see [compareTo]); a pattern that holds no datum equals only the same bits.
+  @override
+  bool operator ==(Object other) =>
+      other is Decimal64 &&
+      decimalValueEquals(
+        DecimalFormat.decimal64,
+        unsignedToBigInt(bits),
+        unsignedToBigInt(other.bits),
+      );
 
   @override
-  int get hashCode => bits.hashCode;
+  int get hashCode =>
+      decimalValueHash(DecimalFormat.decimal64, unsignedToBigInt(bits));
 
   /// The canonical JSON text (a negative zero is written as zero), or `NaN`, `Infinity`,
   /// `-Infinity` or `invalid(0x...)` for a pattern the wire refuses.
