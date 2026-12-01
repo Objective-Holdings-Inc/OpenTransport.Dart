@@ -103,7 +103,7 @@ void main() {
   test(
     'the JSON text of the 128-bit kinds is the whole integer, never a double',
     () {
-      final writer = JsonNumberWriter()
+      final writer = JsonWriter()
         ..writeInt128(Int128.fromBigInt(-(BigInt.one << 127)))
         ..writeUint128(Uint128.fromBigInt((BigInt.one << 128) - BigInt.one));
       expect(
@@ -135,7 +135,7 @@ void main() {
     const duration = Duration(microseconds: 9007199254740993);
     final writer = MessagePackWriter()..writeDuration(duration);
     expect(MessagePackReader(writer.toBytes()).readDuration(), duration);
-    final json = JsonNumberWriter()..writeDuration(duration);
+    final json = JsonWriter()..writeDuration(duration);
     expect(json.toText(), '9007199254740993');
     expect(JsonNumberReader().parseDuration(json.toBytes()), duration);
     expect(

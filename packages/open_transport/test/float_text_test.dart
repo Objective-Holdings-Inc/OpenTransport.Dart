@@ -97,7 +97,7 @@ void main() {
   test('binary64: the digits are those of the runtime formatter, over random patterns', () {
     final random = Random(20261201);
     final reader = JsonNumberReader();
-    final writer = JsonNumberWriter();
+    final writer = JsonWriter();
     final data = ByteData(8);
     var checked = 0;
     for (var i = 0; i < 30000; i++) {
@@ -246,7 +246,7 @@ void main() {
       );
       expect(writer.writeBinary64(double.nan), WireReason.nonFinite);
       expect(writer.writeBinary64(double.infinity), WireReason.nonFinite);
-      final json = JsonNumberWriter();
+      final json = JsonWriter();
       expect(json.writeBinary64(-0.0), WireReason.none);
       expect(json.toText(), '-0');
       expect(

@@ -42,7 +42,7 @@ void main() {
 
   test('decimal128 timings', () {
     final msgPackWriter = MessagePackWriter();
-    final jsonWriter = JsonNumberWriter();
+    final jsonWriter = JsonWriter();
     final jsonReader = JsonNumberReader();
     final results = <String, double>{
       'msgpack write decimal128 (money)': _measure(() {

@@ -25,7 +25,7 @@ void main() {
 
   test('every reader and writer refuses to start', () {
     expect(MessagePackWriter.new, throwsUnsupportedError);
-    expect(JsonNumberWriter.new, throwsUnsupportedError);
+    expect(JsonWriter.new, throwsUnsupportedError);
     expect(JsonNumberReader.new, throwsUnsupportedError);
     expect(() => MessagePackReader(Uint8List(1)), throwsUnsupportedError);
     expect(() => Decimal128.fromBits(0, 0), throwsUnsupportedError);

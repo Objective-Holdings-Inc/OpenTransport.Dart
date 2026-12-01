@@ -14,6 +14,7 @@ final class VectorCase {
   String get id => _json['id']! as String;
   String get kind => _json['kind']! as String;
   String get expect => _json['expect']! as String;
+  String? get slot => _json['slot'] as String?;
   String? get status => _json['status'] as String?;
   String? get wire => _json['wire'] as String?;
   String? get input => _json['input'] as String?;

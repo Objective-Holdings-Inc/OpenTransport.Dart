@@ -255,7 +255,7 @@ void main() {
 }
 
 String _canonicalText(String kind, Random random) {
-  final writer = JsonNumberWriter();
+  final writer = JsonWriter();
   switch (kind) {
     case 'int8':
       writer.writeInt8(random.nextInt(256) - 128);

@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:open_transport/open_transport.dart';
 
 import 'kind_codecs.dart';
+import 'slot_codecs.dart';
 import 'vector_file.dart';
 
 /// The outcome counts of one kind in one file.
@@ -117,7 +118,7 @@ String? _outOfScopeReason(VectorCase vector) {
         ? 'fixed96 has no Dart type (the shape of System.Decimal: a 96-bit coefficient with a scale of 0 to 28)'
         : null;
   }
-  return kindCodec(vector.kind) == null
+  return slotCodec(vector.kind, vector.slot) == null
       ? 'the kind ${vector.kind} is not implemented in this slice'
       : null;
 }
@@ -126,7 +127,7 @@ String? _execute(VectorCase vector) {
   try {
     return vector.op != null
         ? _executeArithmetic(vector)
-        : _executeWire(vector, kindCodec(vector.kind)!);
+        : _executeWire(vector, slotCodec(vector.kind, vector.slot)!);
   } on WireException catch (e) {
     return 'unexpected refusal: $e';
   } on FormatException catch (e) {
@@ -214,21 +215,18 @@ String? _refuse(VectorCase vector, KindCodec codec) {
       : 'the refused read still returned a value';
 }
 
+/// write(value) is refused with the reason. The value types of the time kinds and `duration` hold
+/// whole microseconds, so a finer value is refused where it enters, in the conversion that builds
+/// the value (OT-WIRE-415), and the writers never see it.
 String? _writeRefuse(VectorCase vector, KindCodec codec) {
-  final value = vector.value!;
-  if (value.containsKey('nanoseconds')) {
-    try {
-      WireDuration.fromNanoseconds(
-        BigInt.parse(value['nanoseconds']! as String),
-      );
-      return 'the duration conversion did not refuse';
-    } on WireException catch (e) {
-      return e.reason.code == vector.reason
-          ? null
-          : 'duration conversion gave ${e.reason.code}, expected ${vector.reason}';
-    }
+  final Object parsed;
+  try {
+    parsed = codec.parse(vector.value!);
+  } on WireException catch (e) {
+    return e.reason.code == vector.reason
+        ? null
+        : 'the conversion gave ${e.reason.code}, expected ${vector.reason}';
   }
-  final parsed = codec.parse(value);
   final msgPack = codec.toMsgPack(parsed);
   if (msgPack.reason.code != vector.reason) {
     return 'msgpack write gave ${msgPack.reason.code}, expected ${vector.reason}';

@@ -22,7 +22,7 @@ void main() {
     // Nothing to refuse on this platform; the constructors must at least run the check without
     // throwing here, and the probe is the same function the constructors call.
     expect(MessagePackWriter.new, returnsNormally);
-    expect(JsonNumberWriter.new, returnsNormally);
+    expect(JsonWriter.new, returnsNormally);
     expect(JsonNumberReader.new, returnsNormally);
   });
 }

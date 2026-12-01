@@ -1,0 +1,470 @@
+import 'dart:typed_data';
+
+import 'base64_text.dart';
+import 'binary_format.dart';
+import 'bits.dart';
+import 'decimal128.dart';
+import 'decimal32.dart';
+import 'decimal64.dart';
+import 'decimal_format.dart';
+import 'decimal_text.dart';
+import 'double_bits.dart';
+import 'exact_integers.dart';
+import 'float128.dart';
+import 'float16.dart';
+import 'float32.dart';
+import 'int128.dart';
+import 'local_date.dart';
+import 'local_time.dart';
+import 'map_key_order.dart';
+import 'offset_date_time.dart';
+import 'uint128.dart';
+import 'uint64.dart';
+import 'utf8_text.dart';
+import 'wire_reason.dart';
+import 'wire_uuid.dart';
+
+/// A strict JSON writer for every kind: the canonical text of each value (`spec/number-text.md`,
+/// OT-WIRE-022) with no whitespace anywhere.
+///
+/// Each `write` method appends the one text of a value and refuses a value outside the kind instead
+/// of rounding or replacing it: it returns the [WireReason] and appends nothing. The one replacement
+/// is the decimal negative-zero fold (OT-WIRE-305). The writer places the commas and colons of lists
+/// and maps itself; the caller writes the values in order. The text collects in a buffer; [toBytes]
+/// copies it out and [clear] makes the buffer reusable.
+final class JsonWriter {
+  /// Starts an empty writer.
+  ///
+  /// Throws an [UnsupportedError] on a platform without an exact 64-bit `int` (dart2js).
+  JsonWriter() {
+    ensureExactIntegers();
+  }
+
+  Uint8List _buffer = Uint8List(128);
+  int _length = 0;
+
+  // The open lists and maps: whether each level holds an item yet, whether a key has just been
+  // written (its value takes no comma), and the last key written at each level of a map.
+  int _depth = 0;
+  final Uint8List _hasItems = Uint8List(maxWireDepth + 1);
+  bool _afterKey = false;
+  List<String?>? _previousKeys;
+
+  /// The number of bytes written.
+  int get length => _length;
+
+  /// A copy of the text written so far, as ASCII bytes.
+  Uint8List toBytes() =>
+      Uint8List.fromList(Uint8List.sublistView(_buffer, 0, _length));
+
+  /// The text written so far.
+  String toText() => decodeUtf8(_buffer, 0, _length);
+
+  /// Forgets the text written so far and keeps the buffer.
+  void clear() {
+    _length = 0;
+    _depth = 0;
+    _afterKey = false;
+    _previousKeys = null;
+    _hasItems.fillRange(0, _hasItems.length, 0);
+  }
+
+  /// Writes an int8; a value outside -128 to 127 is `range`.
+  WireReason writeInt8(int value) => _writeChecked(value, -128, 127);
+
+  /// Writes an int16; a value outside the kind is `range`.
+  WireReason writeInt16(int value) => _writeChecked(value, -32768, 32767);
+
+  /// Writes an int32; a value outside the kind is `range`.
+  WireReason writeInt32(int value) =>
+      _writeChecked(value, -2147483648, 2147483647);
+
+  /// Writes an int64, which is also the text of a duration in microseconds.
+  void writeInt64(int value) => _writeValue(value.toString());
+
+  /// Writes a duration as its int64 count of microseconds.
+  void writeDuration(Duration value) =>
+      _writeValue(value.inMicroseconds.toString());
+
+  /// Writes a uint8; a value outside 0 to 255 is `range`.
+  WireReason writeUint8(int value) => _writeChecked(value, 0, 0xff);
+
+  /// Writes a uint16; a value outside the kind is `range`.
+  WireReason writeUint16(int value) => _writeChecked(value, 0, 0xffff);
+
+  /// Writes a uint32; a value outside the kind is `range`.
+  WireReason writeUint32(int value) => _writeChecked(value, 0, 0xffffffff);
+
+  /// Writes a uint64.
+  void writeUint64(Uint64 value) => _writeValue(value.toString());
+
+  /// Writes an int128.
+  void writeInt128(Int128 value) => _writeValue(value.toString());
+
+  /// Writes a uint128.
+  void writeUint128(Uint128 value) => _writeValue(value.toString());
+
+  /// Writes a binary16; negative zero is `-0`, NaN and the infinities are `non-finite`.
+  WireReason writeBinary16(Float16 value) => _writeFloat(
+    value.isFinite,
+    BinaryFormat.binary16,
+    BigInt.from(value.bits),
+  );
+
+  /// Writes a binary32; negative zero is `-0`, NaN and the infinities are `non-finite`.
+  WireReason writeBinary32(Float32 value) => _writeFloat(
+    value.isFinite,
+    BinaryFormat.binary32,
+    BigInt.from(value.bits),
+  );
+
+  /// Writes a binary64; negative zero is `-0`, NaN and the infinities are `non-finite`.
+  WireReason writeBinary64(double value) => _writeFloat(
+    value.isFinite,
+    BinaryFormat.binary64,
+    doubleToBigIntBits(value),
+  );
+
+  /// Writes a binary128; negative zero is `-0`, NaN and the infinities are `non-finite`.
+  WireReason writeBinary128(Float128 value) =>
+      _writeFloat(value.isFinite, BinaryFormat.binary128, value.bits);
+
+  /// Writes a decimal32 in its to-scientific-string text, keeping its exponent; a negative zero is
+  /// written as zero. NaN and the infinities are `non-finite`, bits that are no datum `range`.
+  WireReason writeDecimal32(Decimal32 value) {
+    final bits = value.bits;
+    final reason = validateDecimal32(bits);
+    if (reason != WireReason.none && reason != WireReason.negativeZero) {
+      return _toWriteRefusal(reason);
+    }
+    final large = ((bits >> 26) & 0x1f) >= 24;
+    final coefficient = large ? (1 << 23) | (bits & 0x1fffff) : bits & 0x7fffff;
+    final exponent = (large ? (bits >> 21) & 0xff : (bits >> 23) & 0xff) - 101;
+    _writeValue(
+      decimalText(
+        (bits >> 31) != 0 && coefficient != 0,
+        coefficient.toString(),
+        exponent,
+      ),
+    );
+    return WireReason.none;
+  }
+
+  /// Writes a decimal64 in its to-scientific-string text, keeping its exponent; a negative zero is
+  /// written as zero. NaN and the infinities are `non-finite`, bits that are no datum `range`.
+  WireReason writeDecimal64(Decimal64 value) {
+    final bits = value.bits;
+    final reason = validateDecimal64(bits);
+    if (reason != WireReason.none && reason != WireReason.negativeZero) {
+      return _toWriteRefusal(reason);
+    }
+    final large = ((bits >>> 58) & 0x1f) >= 24;
+    final coefficient = large
+        ? (1 << 53) | (bits & 0x7ffffffffffff)
+        : bits & 0x1fffffffffffff;
+    final exponent =
+        (large ? (bits >>> 51) & 0x3ff : (bits >>> 53) & 0x3ff) - 398;
+    _writeValue(
+      decimalText(
+        bits < 0 && coefficient != 0,
+        coefficient.toString(),
+        exponent,
+      ),
+    );
+    return WireReason.none;
+  }
+
+  /// Writes a decimal128 in its to-scientific-string text, keeping its exponent; a negative zero is
+  /// written as zero. NaN and the infinities are `non-finite`, bits that are no datum `range`.
+  WireReason writeDecimal128(Decimal128 value) {
+    final hi = value.hi;
+    final lo = value.lo;
+    final reason = validateDecimal128(hi, lo);
+    if (reason != WireReason.none && reason != WireReason.negativeZero) {
+      return _toWriteRefusal(reason);
+    }
+    final exponent = ((hi >>> 49) & 0x3fff) - 6176;
+    final coefficientHi = hi & 0x1ffffffffffff;
+    final digits = coefficientHi == 0 && lo >= 0
+        ? lo.toString()
+        : ((BigInt.from(coefficientHi) << 64) | unsignedToBigInt(lo))
+              .toString();
+    final zero = coefficientHi == 0 && lo == 0;
+    _writeValue(decimalText(hi < 0 && !zero, digits, exponent));
+    return WireReason.none;
+  }
+
+  /// Writes `true` or `false`.
+  void writeBoolean(bool value) => _writeValue(value ? 'true' : 'false');
+
+  /// Writes `null`, the null of a nullable slot.
+  void writeNull() => _writeValue('null');
+
+  /// Writes a string with the canonical escapes of OT-WIRE-022; a string with an unpaired
+  /// surrogate is `unpaired-surrogate` and nothing is written (OT-WIRE-024).
+  WireReason writeString(String value) {
+    final length = _jsonStringLength(value);
+    if (length < 0) {
+      return WireReason.unpairedSurrogate;
+    }
+    _beginValue();
+    _appendString(value, length);
+    return WireReason.none;
+  }
+
+  /// Writes bytes as a string of padded standard base64 (OT-WIRE-403).
+  void writeBytes(Uint8List value) {
+    _beginValue();
+    final length = base64TextLength(value.length);
+    _reserve(length + 2);
+    _buffer[_length++] = 0x22;
+    _length = base64EncodeInto(value, _buffer, _length);
+    _buffer[_length++] = 0x22;
+  }
+
+  /// Writes a uuid as its lowercase RFC 9562 text in a string.
+  void writeUuid(WireUuid value) {
+    _beginValue();
+    _reserve(uuidTextLength + 2);
+    _buffer[_length++] = 0x22;
+    formatUuidInto(value, _buffer, _length);
+    _length += uuidTextLength;
+    _buffer[_length++] = 0x22;
+  }
+
+  /// Writes a date as the string `yyyy-MM-dd`.
+  void writeDate(LocalDate value) {
+    _beginValue();
+    _reserve(dateTextLength + 2);
+    _buffer[_length++] = 0x22;
+    formatDateInto(value, _buffer, _length);
+    _length += dateTextLength;
+    _buffer[_length++] = 0x22;
+  }
+
+  /// Writes a time of day as the string `HH:mm:ss.ffffff`.
+  void writeTime(LocalTime value) {
+    _beginValue();
+    _reserve(timeTextLength + 2);
+    _buffer[_length++] = 0x22;
+    formatTimeInto(value, _buffer, _length);
+    _length += timeTextLength;
+    _buffer[_length++] = 0x22;
+  }
+
+  /// Writes a date and time as the string of its strict RFC 3339 text with its offset.
+  void writeDateTime(OffsetDateTime value) {
+    _beginValue();
+    _reserve(dateTimeOffsetTextLength + 2);
+    _buffer[_length++] = 0x22;
+    _length += formatDateTimeInto(value, _buffer, _length);
+    _buffer[_length++] = 0x22;
+  }
+
+  /// Writes the `[` of a list and opens one level of nesting; close it with [writeArrayEnd]. The
+  /// 65th level is `depth` and nothing is written (OT-WIRE-600).
+  WireReason writeArrayStart() => _writeContainerStart(0x5b);
+
+  /// Writes the `]` that closes the list opened last. Throws a [StateError] when none is open: that
+  /// is a caller bug, not a value.
+  void writeArrayEnd() => _writeContainerEnd(0x5d);
+
+  /// Writes the `{` of a map and opens one level of nesting; close it with [writeObjectEnd]. The
+  /// 65th level is `depth` and nothing is written (OT-WIRE-600).
+  WireReason writeObjectStart() => _writeContainerStart(0x7b);
+
+  /// Writes the `}` that closes the map opened last. Throws a [StateError] when none is open: that
+  /// is a caller bug, not a value.
+  void writeObjectEnd() => _writeContainerEnd(0x7d);
+
+  /// Writes the key of a map entry and its `:`; the value follows. Keys go out in ascending order
+  /// of their UTF-8 bytes (OT-WIRE-511; sort with [MapKeyOrder.compare]): a key equal to the one
+  /// before it is `duplicate-key`, a lower one `unsorted-key`, a key with an unpaired surrogate
+  /// `unpaired-surrogate`, and nothing is written for a refusal.
+  ///
+  /// Throws a [StateError] when no map is open: that is a caller bug, not a value.
+  WireReason writeMapKey(String key) {
+    if (_depth == 0) {
+      throw StateError('No list or map is open.');
+    }
+    final length = _jsonStringLength(key);
+    if (length < 0) {
+      return WireReason.unpairedSurrogate;
+    }
+    final keys = _previousKeys ??= List<String?>.filled(maxWireDepth + 1, null);
+    final previous = keys[_depth];
+    if (previous != null) {
+      final order = MapKeyOrder.compare(previous, key);
+      if (order == 0) {
+        return WireReason.duplicateKey;
+      }
+      if (order > 0) {
+        return WireReason.unsortedKey;
+      }
+    }
+    keys[_depth] = key;
+    _beginValue();
+    _appendString(key, length);
+    _appendByte(0x3a);
+    _afterKey = true;
+    return WireReason.none;
+  }
+
+  WireReason _writeContainerStart(int open) {
+    if (_depth >= maxWireDepth) {
+      return WireReason.depth;
+    }
+    _beginValue();
+    _appendByte(open);
+    _depth++;
+    _hasItems[_depth] = 0;
+    _previousKeys?[_depth] = null;
+    return WireReason.none;
+  }
+
+  void _writeContainerEnd(int close) {
+    if (_depth == 0) {
+      throw StateError('No list or map is open.');
+    }
+    _appendByte(close);
+    _depth--;
+  }
+
+  /// A bit pattern that decodes to no datum is a value outside the kind on the write side.
+  static WireReason _toWriteRefusal(WireReason readReason) =>
+      readReason == WireReason.nonFinite
+      ? WireReason.nonFinite
+      : WireReason.range;
+
+  WireReason _writeChecked(int value, int min, int max) {
+    if (value < min || value > max) {
+      return WireReason.range;
+    }
+    _writeValue(value.toString());
+    return WireReason.none;
+  }
+
+  WireReason _writeFloat(bool isFinite, BinaryFormat format, BigInt bits) {
+    if (!isFinite) {
+      return WireReason.nonFinite;
+    }
+    _writeValue(format.format(bits));
+    return WireReason.none;
+  }
+
+  /// Appends the text of one value: the comma before it when it is not the first item of its list
+  /// or map, then the text.
+  void _writeValue(String text) {
+    _beginValue();
+    _append(text);
+  }
+
+  void _beginValue() {
+    if (_afterKey) {
+      _afterKey = false;
+    } else if (_depth > 0) {
+      if (_hasItems[_depth] != 0) {
+        _appendByte(0x2c);
+      } else {
+        _hasItems[_depth] = 1;
+      }
+    }
+  }
+
+  void _reserve(int count) {
+    final needed = _length + count;
+    if (needed > _buffer.length) {
+      var capacity = _buffer.length * 2;
+      while (capacity < needed) {
+        capacity *= 2;
+      }
+      _buffer = Uint8List(capacity)..setRange(0, _length, _buffer);
+    }
+  }
+
+  void _appendByte(int byte) {
+    _reserve(1);
+    _buffer[_length++] = byte;
+  }
+
+  void _append(String text) {
+    _reserve(text.length);
+    for (var i = 0; i < text.length; i++) {
+      _buffer[_length++] = text.codeUnitAt(i);
+    }
+  }
+
+  /// Appends a string token: the quotes, and the canonical escapes of OT-WIRE-022 in between.
+  /// [length] is the size of the whole token in bytes ([_jsonStringLength]).
+  void _appendString(String value, int length) {
+    _reserve(length);
+    _buffer[_length++] = 0x22;
+    for (var i = 0; i < value.length; i++) {
+      final unit = value.codeUnitAt(i);
+      if (unit < 0x20 || unit == 0x22 || unit == 0x5c) {
+        _buffer[_length++] = 0x5c;
+        switch (unit) {
+          case 0x22:
+            _buffer[_length++] = 0x22;
+          case 0x5c:
+            _buffer[_length++] = 0x5c;
+          case 0x08:
+            _buffer[_length++] = 0x62;
+          case 0x09:
+            _buffer[_length++] = 0x74;
+          case 0x0a:
+            _buffer[_length++] = 0x6e;
+          case 0x0c:
+            _buffer[_length++] = 0x66;
+          case 0x0d:
+            _buffer[_length++] = 0x72;
+          default:
+            final low = unit & 0xf;
+            _buffer[_length++] = 0x75;
+            _buffer[_length++] = 0x30;
+            _buffer[_length++] = 0x30;
+            _buffer[_length++] = 0x30 + (unit >> 4);
+            _buffer[_length++] = low < 10 ? 0x30 + low : 0x61 + low - 10;
+        }
+      } else if (unit < 0x80) {
+        _buffer[_length++] = unit;
+      } else if (unit < 0x800) {
+        _buffer[_length++] = 0xc0 | (unit >> 6);
+        _buffer[_length++] = 0x80 | (unit & 0x3f);
+      } else if (unit >= 0xd800 && unit <= 0xdbff) {
+        final scalar =
+            0x10000 + ((unit & 0x3ff) << 10) + (value.codeUnitAt(++i) & 0x3ff);
+        _buffer[_length++] = 0xf0 | (scalar >> 18);
+        _buffer[_length++] = 0x80 | ((scalar >> 12) & 0x3f);
+        _buffer[_length++] = 0x80 | ((scalar >> 6) & 0x3f);
+        _buffer[_length++] = 0x80 | (scalar & 0x3f);
+      } else {
+        _buffer[_length++] = 0xe0 | (unit >> 12);
+        _buffer[_length++] = 0x80 | ((unit >> 6) & 0x3f);
+        _buffer[_length++] = 0x80 | (unit & 0x3f);
+      }
+    }
+    _buffer[_length++] = 0x22;
+  }
+
+  /// The size in bytes of the string token of [value] (quotes and escapes included), or -1 when it
+  /// holds an unpaired surrogate.
+  static int _jsonStringLength(String value) {
+    final utf8 = utf8LengthOf(value);
+    if (utf8 < 0) {
+      return -1;
+    }
+    var extra = 2;
+    for (var i = 0; i < value.length; i++) {
+      final unit = value.codeUnitAt(i);
+      if (unit == 0x22 || unit == 0x5c || unit == 0x08 || unit == 0x09) {
+        extra++;
+      } else if (unit == 0x0a || unit == 0x0c || unit == 0x0d) {
+        extra++;
+      } else if (unit < 0x20) {
+        extra += 5;
+      }
+    }
+    return utf8 + extra;
+  }
+}

@@ -120,6 +120,7 @@ void main() {
   test('the exported names are exactly the intended surface', () async {
     final library = await _publicLibrary();
     expect(library.exportNamespace.definedNames2.keys.toList()..sort(), [
+      'DateTimeToWire',
       'Decimal128',
       'Decimal32',
       'Decimal64',
@@ -129,14 +130,23 @@ void main() {
       'Float32',
       'Int128',
       'JsonNumberReader',
-      'JsonNumberWriter',
+      'JsonReader',
+      'JsonWriter',
+      'LocalDate',
+      'LocalDateToDart',
+      'LocalTime',
+      'MapKeyOrder',
       'MessagePackReader',
       'MessagePackWriter',
+      'OffsetDateTime',
+      'OffsetDateTimeToDart',
       'Uint128',
       'Uint64',
       'WireDuration',
+      'WireEnums',
       'WireException',
       'WireReason',
+      'WireUuid',
       'ensureExactIntegers',
     ]);
   });

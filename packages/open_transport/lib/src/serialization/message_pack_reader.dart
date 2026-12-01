@@ -10,12 +10,23 @@ import 'float128.dart';
 import 'float16.dart';
 import 'float32.dart';
 import 'int128.dart';
+import 'local_date.dart';
+import 'local_time.dart';
+import 'map_key_order.dart';
+import 'offset_date_time.dart';
 import 'uint128.dart';
 import 'uint64.dart';
+import 'utf8_text.dart';
 import 'wire_reason.dart';
+import 'wire_uuid.dart';
 
 const int _nil = 0xc0;
 const int _neverUsed = 0xc1;
+const int _false = 0xc2;
+const int _true = 0xc3;
+const int _bin8 = 0xc4;
+const int _bin16 = 0xc5;
+const int _bin32 = 0xc6;
 const int _float32 = 0xca;
 const int _float64 = 0xcb;
 const int _fixext2 = 0xd5;
@@ -23,6 +34,11 @@ const int _fixext4 = 0xd6;
 const int _fixext8 = 0xd7;
 const int _fixext16 = 0xd8;
 
+const int _str8 = 0xd9;
+const int _str16 = 0xda;
+const int _str32 = 0xdb;
+
+const int _extUuid = 0x11;
 const int _extInt128 = 0x15;
 const int _extUint128 = 0x16;
 const int _extBinary128 = 0x17;
@@ -31,7 +47,7 @@ const int _extDecimal128 = 0x12;
 const int _extDecimal64 = 0x13;
 const int _extDecimal32 = 0x14;
 
-/// A strict MessagePack reader over one body, for the numeric kinds.
+/// A strict MessagePack reader over one body, for every scalar kind and for lists and maps.
 ///
 /// Every read either returns the value, or returns null and sets [reason] to the one reason the
 /// bytes are refused; nothing is converted, defaulted or skipped. After a refusal the reader is
@@ -60,6 +76,14 @@ final class MessagePackReader {
   // The last integer token: its sign and its magnitude as an unsigned 64-bit pattern.
   bool _negative = false;
   int _magnitude = 0;
+
+  // The open lists and maps, and the last key read at each level of a map (null before the first).
+  int _depth = 0;
+  List<String?>? _previousKeys;
+
+  // The payload of the last str token read: its first and last byte.
+  int _payloadStart = 0;
+  int _payloadEnd = 0;
 
   /// The reason of the first refusal, or [WireReason.none] while every read has succeeded.
   WireReason get reason => _reason;
@@ -227,6 +251,158 @@ final class MessagePackReader {
     return reason == WireReason.none
         ? Decimal128.fromBits(hi, lo)
         : _fail(reason);
+  }
+
+  /// Reads a boolean (`c2` or `c3`).
+  bool? readBoolean() {
+    if (_finished) {
+      return null;
+    }
+    if (_position >= _input.length) {
+      return _fail(WireReason.underRead);
+    }
+    final marker = _input[_position];
+    if (marker != _false && marker != _true) {
+      _failOther(marker);
+      return null;
+    }
+    _position++;
+    return marker == _true;
+  }
+
+  /// Looks at a nullable slot (OT-WIRE-550): consumes the nil (`c0`) and returns true when it is
+  /// next, and returns false and leaves the bytes for the inner kind's reader when anything else is.
+  /// Returns false and refuses with `under-read` when no byte is left.
+  bool consumeNull() {
+    if (_finished) {
+      return false;
+    }
+    if (_position >= _input.length) {
+      _fail(WireReason.underRead);
+      return false;
+    }
+    if (_input[_position] != _nil) {
+      return false;
+    }
+    _position++;
+    return true;
+  }
+
+  /// Reads a string: a `str` in its shortest header whose payload is well-formed UTF-8
+  /// (OT-WIRE-014).
+  String? readString() => _readStringPayload()
+      ? decodeUtf8(_input, _payloadStart, _payloadEnd)
+      : null;
+
+  /// Reads bytes: a `bin` in its shortest header. The result is a copy.
+  Uint8List? readBytes() {
+    final length = _readLength(0, 0, _bin8, _bin16, _bin32);
+    if (length < 0) {
+      return null;
+    }
+    if (length > _input.length - _position) {
+      return _fail(WireReason.underRead);
+    }
+    final bytes = Uint8List.fromList(
+      Uint8List.sublistView(_input, _position, _position + length),
+    );
+    _position += length;
+    return bytes;
+  }
+
+  /// Reads a uuid (fixext 16, code 0x11, 16 bytes in RFC 9562 order).
+  WireUuid? readUuid() {
+    final offset = _readFixext(_fixext16, _extUuid);
+    return offset < 0
+        ? null
+        : WireUuid.fromParts(
+            _data.getInt64(offset),
+            _data.getInt64(offset + 8),
+          );
+  }
+
+  /// Reads a date: a `str` holding `yyyy-MM-dd` (OT-WIRE-412, OT-WIRE-414).
+  LocalDate? readDate() {
+    if (!_readStringPayload()) {
+      return null;
+    }
+    return parseDateText(_input, _payloadStart, _payloadEnd) ??
+        _fail(WireReason.nonCanonicalText);
+  }
+
+  /// Reads a time of day: a `str` holding `HH:mm:ss.ffffff` (OT-WIRE-413, OT-WIRE-414).
+  LocalTime? readTime() {
+    if (!_readStringPayload()) {
+      return null;
+    }
+    return parseTimeText(_input, _payloadStart, _payloadEnd) ??
+        _fail(WireReason.nonCanonicalText);
+  }
+
+  /// Reads a date and time: a `str` holding the strict RFC 3339 text with its offset (OT-WIRE-410,
+  /// OT-WIRE-411, OT-WIRE-414).
+  OffsetDateTime? readDateTime() {
+    if (!_readStringPayload()) {
+      return null;
+    }
+    final result = parseDateTimeText(_input, _payloadStart, _payloadEnd);
+    return result.value ?? _fail(result.reason);
+  }
+
+  /// Reads the header of a list (`array`) in its shortest form and opens one level of nesting.
+  /// Read exactly the returned number of items, then call [endContainer].
+  ///
+  /// A count that needs more bytes than remain (one per item) is `under-read` before the caller
+  /// allocates anything (OT-WIRE-601); the 65th level is `depth`, before its contents (OT-WIRE-600).
+  int? readArrayHeader() => _readContainerHeader(0x90, 16, 0xdc, 0xdd, 1);
+
+  /// Reads the header of a map (`map`) in its shortest form and opens one level of nesting. Read
+  /// exactly the returned number of entries, each a [readMapKey] and a value, then call
+  /// [endContainer]. A count needs two bytes per entry; the refusals are those of [readArrayHeader].
+  int? readMapHeader() {
+    final count = _readContainerHeader(0x80, 16, 0xde, 0xdf, 2);
+    if (count != null) {
+      _previousKeys?[_depth] = null;
+    }
+    return count;
+  }
+
+  /// Reads the key of a map entry: a `str`, in ascending order of the keys' UTF-8 bytes
+  /// (OT-WIRE-511). A key equal to the one before it is `duplicate-key`, a lower one `unsorted-key`.
+  ///
+  /// Throws a [StateError] when no map is open: that is a caller bug, not an input.
+  String? readMapKey() {
+    if (_depth == 0) {
+      throw StateError('No list or map is open.');
+    }
+    final key = readString();
+    if (key == null) {
+      return null;
+    }
+    final keys = _previousKeys ??= List<String?>.filled(maxWireDepth + 1, null);
+    final previous = keys[_depth];
+    if (previous != null) {
+      final order = MapKeyOrder.compare(previous, key);
+      if (order == 0) {
+        return _fail(WireReason.duplicateKey);
+      }
+      if (order > 0) {
+        return _fail(WireReason.unsortedKey);
+      }
+    }
+    keys[_depth] = key;
+    return key;
+  }
+
+  /// Closes the list or map that the last unclosed [readArrayHeader] or [readMapHeader] opened.
+  ///
+  /// Throws a [StateError] when none is open: that is a caller bug, not an input.
+  void endContainer() {
+    if (_depth == 0) {
+      throw StateError('No list or map is open.');
+    }
+    _previousKeys?[_depth] = null;
+    _depth--;
   }
 
   /// Records the refusal and returns null, so a read can `return _fail(...)`.
@@ -468,5 +644,102 @@ final class MessagePackReader {
       _failOther(first);
     }
     return -1;
+  }
+
+  /// Reads the header of a `str` and its payload, which is well-formed UTF-8, into [_payloadStart]
+  /// and [_payloadEnd]. A payload longer than the bytes left is `under-read`, judged before the
+  /// bytes are decoded.
+  bool _readStringPayload() {
+    final length = _readLength(0xa0, 32, _str8, _str16, _str32);
+    if (length < 0) {
+      return false;
+    }
+    if (length > _input.length - _position) {
+      _fail(WireReason.underRead);
+      return false;
+    }
+    if (!isWellFormedUtf8(_input, _position, _position + length)) {
+      _fail(WireReason.invalidUtf8);
+      return false;
+    }
+    _payloadStart = _position;
+    _payloadEnd = _position + length;
+    _position = _payloadEnd;
+    return true;
+  }
+
+  int? _readContainerHeader(
+    int fixBase,
+    int fixCount,
+    int marker16,
+    int marker32,
+    int bytesPerItem,
+  ) {
+    final length = _readLength(fixBase, fixCount, 0, marker16, marker32);
+    if (length < 0) {
+      return null;
+    }
+    if (length > (_input.length - _position) ~/ bytesPerItem) {
+      return _fail(WireReason.underRead);
+    }
+    if (_depth >= maxWireDepth) {
+      return _fail(WireReason.depth);
+    }
+    _depth++;
+    return length;
+  }
+
+  /// Reads the header of a `str`, `bin`, `array` or `map` and returns the length it declares, or -1
+  /// after a refusal. The shortest header that holds the length is the only one accepted
+  /// (OT-WIRE-011): a fix form for the [fixCount] lengths from 0, then the 8 bit form when the
+  /// family has one ([marker8] is 0 when it has not), then 16 and 32 bits.
+  int _readLength(
+    int fixBase,
+    int fixCount,
+    int marker8,
+    int marker16,
+    int marker32,
+  ) {
+    if (_finished) {
+      return -1;
+    }
+    if (_position >= _input.length) {
+      _fail(WireReason.underRead);
+      return -1;
+    }
+    final marker = _input[_position];
+    if (fixCount > 0 && marker >= fixBase && marker < fixBase + fixCount) {
+      _position++;
+      return marker - fixBase;
+    }
+    final int headerLength;
+    final int shortest;
+    if (marker8 != 0 && marker == marker8) {
+      headerLength = 2;
+      shortest = fixCount;
+    } else if (marker == marker16) {
+      headerLength = 3;
+      shortest = marker8 != 0 ? 256 : fixCount;
+    } else if (marker == marker32) {
+      headerLength = 5;
+      shortest = 65536;
+    } else {
+      _failOther(marker);
+      return -1;
+    }
+    if (!_hasBytes(headerLength)) {
+      return -1;
+    }
+    final declared = headerLength == 2
+        ? _input[_position + 1]
+        : (headerLength == 3
+              ? _data.getUint16(_position + 1)
+              : _data.getUint32(_position + 1));
+    if (declared < shortest) {
+      _fail(WireReason.nonShortest);
+      return -1;
+    }
+    _position += headerLength;
+    return declared;
   }
 }
