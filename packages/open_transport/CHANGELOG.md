@@ -2,6 +2,8 @@
 
 ## 0.1.0
 
+- `JsonWriter.writeJsonValue` refuses a whole number of magnitude 2^63 or more with `range` (OT-WIRE-542), and
+  `JsonReader.readUnionStart` gives `wrong-type` or `null-not-allowed` for a `$type` that is not a string (OT-WIRE-531).
 - Objects, unions and `json` values on JSON: `JsonReader.beginObject`, `readMemberName`, `endObject`, `readUnionStart`,
   `readJsonValue` and `refuse`, `JsonWriter.writeMemberName`, `writeUnionStart` and `writeJsonValue`, and the immutable
   `JsonValue` tree. The MessagePack layout of objects and unions is pending the owner and not built.

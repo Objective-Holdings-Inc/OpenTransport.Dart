@@ -96,6 +96,18 @@ final class TypeDecl {
   final List<MemberDecl> members;
 }
 
+/// A union as a diagnostics case declares it: its name and the id and object type of each case.
+final class UnionDecl {
+  /// Creates a union declaration.
+  const UnionDecl(this.name, this.cases);
+
+  /// The union's name.
+  final String name;
+
+  /// The case ids and the names of the object types they hold.
+  final List<({String id, String type})> cases;
+}
+
 /// The members of [type] in position order (OT-WIRE-523), whole chain included, root first: per level
 /// the members with an explicit order, ascending by order, then the others, ascending by the bytes of
 /// their name. A wire name is ASCII (OT-WIRE-527), so comparing code units is comparing bytes.
@@ -123,18 +135,26 @@ List<MemberDecl> memberOrder(String type, Map<String, TypeDecl> types) {
 
 final RegExp _wireName = RegExp(r'^[a-z][A-Za-z0-9]*$');
 
-/// What a generator refuses when it builds a catalog from [types] (OT-WIRE-523, 524, 527): the code
-/// of the first diagnostic, or null when the types are accepted. The order of the checks is: a wire
-/// name outside `^[a-z][A-Za-z0-9]*$` (`invalid-member-name`), a negative order (`negative-order`),
+/// What a generator refuses when it builds a catalog from [types] and [unions] (OT-WIRE-523, 524,
+/// 527): the code of the first diagnostic, or null when the types are accepted. The order of the
+/// checks is: a wire name outside `^[a-z][A-Za-z0-9]*$` (`invalid-member-name`), a union case id
+/// outside it (`invalid-case-id`, the id of a case is a wire name too), a negative order (`negative-order`),
 /// two members of one level with the same order (`duplicate-order`), a wire name twice in one
 /// inheritance chain (`duplicate-member-name`), then the positions the catalog carries
 /// (`invalid-position`: any member has one and they differ from the ranks).
-String? diagnose(List<TypeDecl> types) {
+String? diagnose(List<TypeDecl> types, {List<UnionDecl> unions = const []}) {
   final byName = {for (final t in types) t.name: t};
   for (final type in types) {
     for (final m in type.members) {
       if (!_wireName.hasMatch(m.name)) {
         return 'invalid-member-name';
+      }
+    }
+  }
+  for (final union in unions) {
+    for (final c in union.cases) {
+      if (!_wireName.hasMatch(c.id)) {
+        return 'invalid-case-id';
       }
     }
   }

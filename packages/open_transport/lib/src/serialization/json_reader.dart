@@ -432,7 +432,9 @@ final class JsonReader {
   /// Reads the `{`, the first key and its value of a union value (OT-WIRE-530, OT-WIRE-531) and opens
   /// one level of nesting. The first key must be `$type`, holding one of the [caseIds] as a string.
   /// Returns the index of that case in [caseIds], or null after a refusal: a value whose first key is
-  /// another, or none, a `$type` that is no string, and a case id that is not declared are `union-tag`.
+  /// another, or none, and a case id that is not declared (a string that is no valid case id included)
+  /// are `union-tag`. The value of `$type` is a string slot (OT-WIRE-531): a token that is not a string
+  /// is `wrong-type`, and `null` is `null-not-allowed`.
   ///
   /// Read the members of the case that follows as those of an object, with [readMemberName] and
   /// [endObject]; they take the comma that follows the tag themselves.
@@ -464,12 +466,7 @@ final class JsonReader {
     }
     final first = _input[_position];
     if (first != _quote) {
-      final reason = _otherTokenReason(first);
-      return _fail(
-        reason == WireReason.wrongType || reason == WireReason.nullNotAllowed
-            ? WireReason.unionTag
-            : reason,
-      );
+      return _fail(_otherTokenReason(first));
     }
     if (!_scanString()) {
       return null;

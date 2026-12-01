@@ -184,7 +184,7 @@ and passed on the VM and on dart2wasm); `ieee.json` 488, `json-numbers.json` 170
 
 ## Slice S4c: objects, unions and `json` values on JSON
 
-The spec repository was not edited. Spec commit `fe43dc9`. The MessagePack layout of objects, unions and `json` trees is
+The spec repository was not edited. Spec commit `fe43dc9`; P25 to P27 were checked against `0ba2b1b`. The MessagePack layout of objects, unions and `json` trees is
 pending the owner (P15), so this slice builds only what does not depend on it; the decision of the owner thread is that
 every `objects.json` case whose wire is MessagePack, or that is marked `pending-owner`, is reported as pending-owner and
 never run.
@@ -209,16 +209,17 @@ never run.
   level and has no key order, which the wire fixes.
 - **S4c-F2, `slots.json` `valueSet` for `json` says "finite binary64 non-integral values", OT-WIRE-541 says "an integer within
   int64".** The two differ for a whole number of 2^63 or more (every double from 2^53 up is whole). This implementation
-  follows OT-WIRE-541 and the vectors. See S4c-3.
-- **S4c-F3, vectors that are missing** (each is built in and has a test here; a vector would pin it for the other
-  languages): a `$type` that is not a string (S4c-4); a union whose first key is escaped (`escaped-name`); a canonical
+  follows OT-WIRE-541 and the vectors. Resolved by OT-WIRE-542 (S4c-3): the writer refuses a whole number of 2^63 or more.
+- **S4c-F3, vectors that were missing** (each is built in and has a test here; a vector would pin it for the other
+  languages). Spec commit `0ba2b1b` added the `$type` that is not a string (S4c-4), the member-name escapes and the trailing
+  comma; the rest of the list is as it was: a union whose first key is escaped (`escaped-name`); a canonical
   escape (`\n`) and a solidus escape (`\/`) in a member name, where only `\u0061` is covered; an empty object where a
   non-empty one is needed (`{}` for `Flat5` is `missing-member`) and an object of a type with no members that is not
   empty; a trailing comma and a missing comma inside an object; an enum or flags member inside an object; a member name
   that is a prefix of, or extends, the expected one; a `list<Shape>` item with a case member out of order.
 - **S4c-F4, `generator-diagnostics.json` does not say which diagnostic wins when a type has two faults.** Each case has
-  one. The test code checks in this order: `invalid-member-name`, `negative-order`, `duplicate-order`,
-  `duplicate-member-name`, `invalid-position`.
+  one. The test code checks in this order: `invalid-member-name`, `invalid-case-id`, `negative-order`,
+  `duplicate-order`, `duplicate-member-name`, `invalid-position`.
 - **S4c-F5, the fixture holds no generic type with two parameters, no generic parent and no recursive type.** The test
   interpreter supports parameters by name, binds the members of a type on first use (so a recursive type works) and
   refuses a generic parent; none of it is exercised by a vector.
@@ -231,17 +232,15 @@ never run.
 - **S4c-2, the comma is found by the byte before.** After `{` no comma is expected; after anything else one is. The reader
   looks at the byte it consumed last (`{` only ever ends an object opening, never a value), so it keeps no flag and a
   reader that starts in the middle of a nested value cannot disagree with itself.
-- **S4c-3, a whole number of 2^63 or more has no round trip.** OT-WIRE-541 refuses only an integral value within int64, so
-  `JsonNumber(2^63)` is a legal tree, and its shortest-digits text in the ECMAScript layout is `9223372036854776000`, which
-  has no fraction and no exponent. The rules for a reader (OT-WIRE-102, 541) make that token an integer outside int64:
-  `range`. The writer writes it and no reader accepts it, which breaks OT-WIRE-001 for this one family (2^63 to just below
-  1e21; from 1e21 the text is `1e+21` and round trips). `json_value_test.dart` pins this on purpose. Options: refuse
-  every integral double on write (`integral-double`, as `slots.json` `valueSet` says), or admit an integer-looking token above
-  int64 as a float on read. Either is one rule and one vector; owner or spec thread to decide.
-- **S4c-4, a `$type` that is no string is `union-tag`.** OT-WIRE-531 says a MessagePack tag of another kind is `union-tag`
-  and names the same reason on JSON for a `$type` that is absent or undeclared; a number, `null`, `true`, an array or an
-  object as the value of `$type` is read the same way on JSON. Under P24 it could be `wrong-type`. A token that cannot
-  start any JSON token keeps its own reason (`syntax`, or `under-read` for a cut literal).
+- **S4c-3, resolved by OT-WIRE-542 (P25): the writer refuses every whole number of 2^63 or more.** A `JsonNumber` that is
+  whole and of magnitude 2^63 or more is `range` on write, judged after `non-finite` and `integral-double`; the refusal
+  writes nothing (`writeJsonValue` stays atomic). Every tree the writer accepts reads back identical. Only the JSON writer
+  is built; the MessagePack side of `json` trees waits for P15. Vectors `json.write-refuse.integral-*` pass, and the old
+  test that pinned the non-round-trip is replaced.
+- **S4c-4, resolved by OT-WIRE-531 (P26): `$type` is a `string` slot.** A `$type` token that is not a string is
+  `wrong-type` (number, `true`, `false`, array, object), `null` is `null-not-allowed`, and a string that names no declared
+  case (`Square`, the empty string) is `union-tag`. A token that cannot start any JSON token keeps its own reason (`syntax`,
+  or `under-read` for a cut literal). Vectors `union.refuse.json-type-is-*` pass.
 - **S4c-5, a first key that is not `$type` is `union-tag` whatever it is,** the empty object included; a first key with an
   escape is `escaped-name` first because the name is scanned before it is compared (the first fault in the bytes wins).
 - **S4c-6, a member name with any well-formed escape is `escaped-name`,** the canonical ones (`\n`, `\"`), the solidus and every

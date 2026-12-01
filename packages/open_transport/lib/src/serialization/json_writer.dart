@@ -355,7 +355,8 @@ final class JsonWriter {
   /// Writes one value of the `json` kind (OT-WIRE-540): null, a boolean, an integer, a number, a
   /// string, an array or an object, whole, with the keys of every object in ascending order of their
   /// UTF-8 bytes. A number that is NaN or an infinity is `non-finite`, one that is an integer within
-  /// int64 (negative zero included) `integral-double` (OT-WIRE-541), a string or key with an unpaired
+  /// int64 (negative zero included) `integral-double` (OT-WIRE-541), a whole number of magnitude 2^63
+  /// or more `range` (OT-WIRE-542), a string or key with an unpaired
   /// surrogate `unpaired-surrogate`, and a tree deeper than the 64 levels that remain (the levels
   /// already open count) is `depth`, judged where the 65th container would open (OT-WIRE-604).
   ///
@@ -412,17 +413,18 @@ final class JsonWriter {
     return WireReason.none;
   }
 
-  /// A number of a `json` tree: a finite binary64 that is no integer within int64, in its
-  /// shortest-digits text.
+  /// A number of a `json` tree: a finite binary64 that is not whole, in its shortest-digits text. A
+  /// whole number within int64 is `integral-double` (OT-WIRE-541), one of magnitude 2^63 or more is
+  /// `range` (OT-WIRE-542): its text would read back as an integer outside int64.
   WireReason _writeTreeNumber(double value) {
     if (!value.isFinite) {
       return WireReason.nonFinite;
     }
-    // -2^63 is an int64; 2^63 is not.
-    if (value == value.truncateToDouble() &&
-        value >= -9223372036854775808.0 &&
-        value < 9223372036854775808.0) {
-      return WireReason.integralDouble;
+    if (value == value.truncateToDouble()) {
+      // -2^63 is an int64; 2^63 is not.
+      return value >= -9223372036854775808.0 && value < 9223372036854775808.0
+          ? WireReason.integralDouble
+          : WireReason.range;
     }
     return writeBinary64(value);
   }
