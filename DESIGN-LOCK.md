@@ -1,0 +1,78 @@
+---
+lockVersion: 1
+date: 2026-12-01
+owner: the repository owner
+built: false
+---
+
+# OpenTransport.Dart design lock
+
+Decisions here change only with the owner's say-so. The language-neutral decisions (wire forms, slot
+table, hard-coded serialization, IEEE decimals, member order, JSON numbers) are locked in the
+`OpenTransport` repository (`DESIGN-LOCK.md` D4 and D9 to D18); this file records only the decisions
+that are specific to the Dart implementation and points at those. A change needs `lockVersion + 1`, a
+change record with the owner's quoted instruction, and the guard tests kept. `built: false` means no
+guard exists yet.
+
+## Locked decisions
+
+### D1. One strict wire form, no serialization configuration
+
+- Decision: the Dart codecs have no option, resolver, converter, naming policy, context, switch or
+  annotation that can alter a wire form; readers refuse every other form, and the codecs are our own
+  (no third-party decimal or MessagePack package on the wire path).
+- Owner words: "every type has exactly one strict wire form, the same in and out, on every wire ... readers refuse every other form" (relayed 2026-11-15, quoted in `OpenTransport` D4) and "We want hard coded always consistent serialization and deserialization. No flexibility in how it's done on client or server. So we need these libraries to force it to our standard." (relayed by the Orchestrator, 2026-11-30, `OpenTransport` D10)
+- Date: 2026-12-01
+- Ports: `OpenTransport` DESIGN-LOCK D4, D10
+- Guard: `packages/open_transport/test/no_configuration_points_test.dart::PublicSurfaceHasNoOptions`
+- Status: LOCKED
+
+### D2. The shared vectors are the proof
+
+- Decision: every wire behaviour is proven by the vectors of the pinned `OpenTransport` spec tag, on the
+  Dart VM and on dart2wasm; the vector runner passes every vector that is not marked `pending-owner`, and
+  a failure is a bug here or a spec error, never a reason to relax a reader.
+- Owner words: "It's perfect or refused." (relayed by the Orchestrator, 2026-12-01, `OpenTransport` D16)
+- Date: 2026-12-01
+- Ports: `OpenTransport` DESIGN-LOCK D16
+- Guard: `packages/open_transport/test/vector_runner_test.dart::every case passes and none is skipped`
+- Status: LOCKED
+
+### D3. IEEE decimals and the full IEEE type set, with a wrapper per kind
+
+- Decision: the decimal slot is IEEE 754 decimal (`Decimal128` general, `Decimal32` and `Decimal64` as
+  their own kinds); Dart has no native type for a kind beyond `int`, `double`, `bool` and `Duration`, so
+  every other kind is a typed wrapper over the raw IEEE bits with exact conversions; money is never a
+  `double`.
+- Owner words: "No. Use Decimal128, support all of the DecimalXX for ieee standards. You'll have to convert for RavenDb." and "make sure you have a good solid surface area for all major languages of data types fully supported on IEEE standards." (relayed by the Orchestrator, 2026-11-30, `OpenTransport` D11)
+- Date: 2026-12-01
+- Ports: `OpenTransport` DESIGN-LOCK D11, D12, D14
+- Guard: `packages/open_transport/test/vector_runner_test.dart::decimal.json: every case passes and none is skipped`
+- Status: LOCKED
+
+### D4. Dart targets native and dart2wasm
+
+- Decision: the package targets the Dart VM and dart2wasm. A debug dart2js path is not a correctness
+  target: it refuses the 64-bit and wider kinds at start-up with a clear error (`ensureExactIntegers`).
+- Owner words: "all apps compile to wasm, just debug not. Functionally not an issue, but for correctness production will get you the real deal." (relayed by the Orchestrator, 2026-11-30, `OpenTransport` D15)
+- Date: 2026-12-01
+- Ports: `OpenTransport` DESIGN-LOCK D15
+- Guard: `packages/open_transport/test/exact_integers_test.dart::passes on the VM and on dart2wasm`
+- Status: LOCKED
+
+### D5. No wire profiles
+
+- Decision: there is no wire-profile extension point; the Dart adopters migrate to the package in one cut.
+- Owner words: "Q2 drop the profile: YES (single #815 cut)." (relayed by the Orchestrator, 2026-11-30, `OpenTransport` D13)
+- Date: 2026-12-01
+- Ports: `OpenTransport` DESIGN-LOCK D13, D18
+- Guard: `packages/open_transport/test/no_configuration_points_test.dart::PublicSurfaceHasNoOptions`
+- Status: LOCKED
+
+## Change records
+
+### C1. Initial lock
+
+- Date: 2026-12-01
+- Owner instruction: the quotations under D1 to D5.
+- Evidence: none (pre-build)

@@ -1,0 +1,110 @@
+# OpenTransport.Dart contract
+
+This is the binding contract for everyone working in this repository, human or agent. Closer files
+win on detail; nothing here is weakened by a child file.
+
+## NO HACKS (binding, not negotiable)
+
+Hacks are never allowed. If you cannot fix the actual problem, stop and report the full story to
+your human: what you tried, the root cause (file:line, log line, command output), the evidence, why
+you cannot fix it, the options you see, and ask for help. Never ship, run or leave behind a
+workaround.
+
+Examples of hacks: swallowed or ignored exceptions; disabling or relaxing a check, guard, analyzer
+rule, lint, test or certificate validation, and `// ignore` comments of any kind; sleeps and retry
+loops that hide a race; hard-coded ids, ports or paths; reflection, `dart:mirrors` or runtime
+inspection of types; lenient readers that accept a second wire form; configuration points in
+serialization; copies of third-party code without its licence header and an entry in
+`THIRD-PARTY-NOTICES.md`; special cases for a vector or a test in product code; killing processes
+you did not start.
+
+## What this repository is
+
+The Dart and Flutter implementation of OpenTransport: the strict serialization (MessagePack and JSON
+with no options), and in later slices the client, the transports and the generator output. The
+language-neutral contract (spec, slot table, vectors, conformance, draft matrix) lives in the sibling
+repository `OpenTransport`; this repository pins a spec tag and passes its vectors. The .NET
+implementation lives in `OpenTransport.NET` and is the byte-for-byte reference for what this
+repository must reproduce.
+
+## Rules
+
+1. **Spec first.** Behaviour every language shares starts as a change to `OpenTransport` (spec text,
+   vectors, scenario). This repository implements it and proves it with the shared vectors. A vector
+   that fails is a bug here or an error in the spec; it is never a reason to relax a reader or to
+   special-case a vector.
+2. **No serialization configuration (OpenTransport design lock D10, D13, D16).** No options,
+   resolvers, converters, naming policies, contexts, switches, annotations or parameters that alter a
+   wire form; readers refuse every form but the one. No dependency decodes or encodes the wire for
+   us: the numeric codecs are our own (`dart:convert`'s `jsonDecode`, `package:decimal`,
+   `msgpack_dart`, `pro_mpack` and `dart_mappable` stay off the wire path).
+3. **Exact numbers.** Integers and decimals are never parsed or held through a `double`; a
+   conversion to `double` is lossy and its name says so (`toDoubleRounded`). Money is
+   `Decimal128`. Floats are rounded and printed with exact big-integer arithmetic.
+4. **Targets (design lock D15).** The Dart VM and dart2wasm are the correctness targets. A debug
+   build compiled with dart2js is not: `ensureExactIntegers()` refuses to start there with a clear
+   error. No reflection and no `dart:mirrors`: the generated code of later slices replaces it.
+5. **Anti-slop.** No filler layers, no helper whose only job is to forward a call with the same
+   signature, no speculative abstraction.
+6. **Anti-complexity.** The smallest change that matches the existing pattern.
+7. **Evidence first.** Prove behaviour with a test that fails without the change; a test run that
+   reports no test count is a failure. Wire behaviour is proven by the shared vectors, on the VM and
+   on dart2wasm.
+8. **Naming and style.** Dart effective style: `UpperCamelCase` types, `lowerCamelCase` members,
+   locals and constants, `snake_case` file names. `dart format` formats. Every public member is
+   documented. Warnings and infos are errors (`dart analyze --fatal-infos`).
+9. **No product, tenant or personal names** in files, tests or commit messages
+   (`dotnet Scripts/BannedTerms.cs`; the pattern comes from `OT_BANNED_TERMS`).
+10. **No secrets** in the repository, ever. Registry keys live in repository secrets that the owner
+    adds; agents never create registry accounts or keys.
+
+## Git identity (before the first commit in any new clone)
+
+Run `git config user.email noreply@objective.holdings` in every clone and worktree you use before
+your first commit. Keep the configured name. Every commit's author and committer email must be that
+address; CI fails otherwise, and no personal email address belongs in any file.
+
+## Commands
+
+The repository is a pub workspace; the runtime package is `packages/open_transport`.
+
+```text
+dart pub get
+dart format --set-exit-if-changed .
+dart analyze --fatal-infos .
+cd packages/open_transport
+dart test                                             # native VM
+dart run tool/embed_vectors.dart                      # copies the spec files for the browser run
+dart test -p chrome --compiler dart2wasm test/vector_runner_test.dart
+dart doc --validate-links
+dart pub publish --dry-run
+cd ../..
+OT_BANNED_TERMS='<pattern>' dotnet Scripts/BannedTerms.cs
+markdownlint '**/*.md'
+```
+
+The vector runner reads the spec from the folder in `OPENTRANSPORT_SPEC`, else from the sibling
+`OpenTransport` checkout (searched upward from the package, so a worktree finds it), and fails
+naming every path it tried; it never skips.
+
+Heavy jobs (a `dart2wasm` or `dart compile` build, a browser test) run one at a time per agent and
+go through the machine's slot runner where there is one. Build outputs never go to `/tmp`.
+
+## Review
+
+Internal and agent-driven: a quality review (`ot-review-quality`) and a security review
+(`ot-review-security`, on a different and stronger model) per PR; ledgers are posted as COMMENT
+reviews. No GitHub review bot, no Copilot review. A change merges after green local gates and an
+APPROVE ledger.
+
+## Process hygiene
+
+Keep a ledger of every process you start (PID, what, why, Chrome included); tear everything down
+when the task ends and list what you started, stopped and left running in your report.
+
+## Releases
+
+`main` is development and never publishes. `beta` publishes `X.Y.Z-beta.N` automatically;
+`production` is only ever fast-forwarded to a commit that already carries a beta tag. Publishing to
+pub.dev runs only when the registry credential exists. GitHub Actions are disabled on this repository
+by the owner until he switches them on; every gate runs locally.

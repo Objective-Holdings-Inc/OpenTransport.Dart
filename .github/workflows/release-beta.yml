@@ -1,0 +1,54 @@
+name: release-beta
+# Runs on every push to the beta branch. Publishes X.Y.Z-beta.N where X.Y.Z is the VERSION file and N is
+# the next number after the highest existing vX.Y.Z-beta.* tag, then tags the commit. Publishing happens
+# only when the registry credential exists (automated publishing from GitHub Actions to pub.dev uses
+# OIDC, which the package admin enables on pub.dev for this repository and the tag pattern); without it
+# the job verifies the package with a dry run and succeeds. Actions are disabled by the owner for now.
+on:
+  push:
+    branches: [beta]
+permissions:
+  contents: write
+  id-token: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dart-lang/setup-dart@v1
+        with:
+          sdk: stable
+      - name: Check the registry credential
+        id: gate
+        env:
+          PUB_PUBLISH_ENABLED: ${{ vars.PUB_PUBLISH_ENABLED }}
+        run: echo "pub=$([ "$PUB_PUBLISH_ENABLED" = "true" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+      - name: Compute version
+        id: version
+        run: |
+          base="$(tr -d '[:space:]' < VERSION)"
+          last="$(git tag --list "v${base}-beta.*" | sed 's/.*-beta\.//' | sort -n | tail -1)"
+          next=$(( ${last:-0} + 1 ))
+          echo "version=${base}-beta.${next}" >> "$GITHUB_OUTPUT"
+      - name: Set the package version
+        run: sed -i "s/^version: .*/version: ${{ steps.version.outputs.version }}/" packages/open_transport/pubspec.yaml
+      - name: Verify the package
+        working-directory: packages/open_transport
+        run: dart pub publish --dry-run
+      - name: Publish to pub.dev
+        if: ${{ steps.gate.outputs.pub == 'true' }}
+        working-directory: packages/open_transport
+        run: dart pub publish --force
+      - name: Publish skipped
+        if: ${{ steps.gate.outputs.pub != 'true' }}
+        run: echo "publish skipped: the repository variable PUB_PUBLISH_ENABLED is not true"
+      - name: Tag and release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="v${{ steps.version.outputs.version }}"
+          git tag "$tag"
+          git push origin "$tag"
+          gh release create "$tag" --prerelease --generate-notes

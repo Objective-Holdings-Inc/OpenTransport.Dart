@@ -1,0 +1,67 @@
+name: ci
+# GitHub Actions are disabled on this repository by the owner until he switches them on; every gate
+# also runs locally (see AGENTS.md). There is no review bot in this workflow (design lock D6).
+on:
+  push:
+    branches: [main, beta, production]
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Check out the spec repository beside this one
+        uses: actions/checkout@v4
+        with:
+          repository: Objective-Holdings-Inc/OpenTransport
+          path: ../OpenTransport
+          token: ${{ secrets.SPEC_READ_TOKEN || github.token }}
+      - uses: dart-lang/setup-dart@v1
+        with:
+          sdk: stable
+      - name: Resolve
+        run: dart pub get
+      - name: Format check
+        run: dart format --output=none --set-exit-if-changed .
+      - name: Analyze
+        run: dart analyze --fatal-infos .
+      - name: Commit email
+        if: ${{ matrix.os == 'ubuntu-latest' }}
+        run: |
+          bad="$(git log --format='%ae%n%ce' | sort -u | grep -vx 'noreply@objective.holdings' || true)"
+          if [ -n "$bad" ]; then
+            echo "commits must use noreply@objective.holdings as author and committer email; found:" >&2
+            echo "$bad" >&2
+            exit 1
+          fi
+      - name: Banned terms
+        if: ${{ matrix.os == 'ubuntu-latest' && vars.BANNED_TERMS != '' }}
+        env:
+          OT_BANNED_TERMS: ${{ vars.BANNED_TERMS }}
+        run: |
+          dotnet --version
+          dotnet Scripts/BannedTerms.cs
+      - name: Test on the Dart VM
+        working-directory: packages/open_transport
+        run: dart test
+      - name: Test on dart2wasm
+        if: ${{ matrix.os == 'ubuntu-latest' }}
+        working-directory: packages/open_transport
+        run: |
+          dart run tool/embed_vectors.dart
+          dart test -p chrome --compiler dart2wasm test/vector_runner_test.dart
+      - name: Documentation
+        working-directory: packages/open_transport
+        run: dart doc --validate-links
