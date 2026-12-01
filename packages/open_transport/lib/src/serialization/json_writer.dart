@@ -14,6 +14,7 @@ import 'float128.dart';
 import 'float16.dart';
 import 'float32.dart';
 import 'int128.dart';
+import 'json_value.dart';
 import 'local_date.dart';
 import 'local_time.dart';
 import 'map_key_order.dart';
@@ -23,6 +24,9 @@ import 'uint64.dart';
 import 'utf8_text.dart';
 import 'wire_reason.dart';
 import 'wire_uuid.dart';
+
+/// The size of the string token `"$type"` in bytes, quotes included.
+const int _typeKeyLength = 7;
 
 /// A strict JSON writer for every kind: the canonical text of each value (`spec/number-text.md`,
 /// OT-WIRE-022) with no whitespace anywhere.
@@ -303,11 +307,130 @@ final class JsonWriter {
       }
     }
     keys[_depth] = key;
+    _writeKey(key, length);
+    return WireReason.none;
+  }
+
+  /// Writes the name of a member of an object of a declared type and its `:`; the value follows
+  /// (OT-WIRE-525). Open the object with [writeObjectStart] and write every member, in position order
+  /// (OT-WIRE-523), whatever its value: a null member is [writeNull], never omitted (OT-WIRE-551).
+  /// Close it with [writeObjectEnd].
+  ///
+  /// [name] is a wire name of the generated code, `^[a-z][A-Za-z0-9]*$` (OT-WIRE-527), so it needs no
+  /// escape and no order check: the order is the type's, not the bytes'. A name with an unpaired
+  /// surrogate is `unpaired-surrogate` and nothing is written.
+  ///
+  /// Throws a [StateError] when no object is open: that is a caller bug, not a value.
+  WireReason writeMemberName(String name) {
+    if (_depth == 0) {
+      throw StateError('No object is open.');
+    }
+    final length = _jsonStringLength(name);
+    if (length < 0) {
+      return WireReason.unpairedSurrogate;
+    }
+    _writeKey(name, length);
+    return WireReason.none;
+  }
+
+  /// Writes the `{` and the `"$type":"<caseId>"` of a union value and opens one level of nesting
+  /// (OT-WIRE-530); the 65th level is `depth` and nothing is written. Write the members of the case
+  /// that follows as those of an object, with [writeMemberName], and close it with [writeObjectEnd].
+  WireReason writeUnionStart(String caseId) {
+    final length = _jsonStringLength(caseId);
+    if (length < 0) {
+      return WireReason.unpairedSurrogate;
+    }
+    final reason = writeObjectStart();
+    if (reason != WireReason.none) {
+      return reason;
+    }
+    _writeKey(r'$type', _typeKeyLength);
+    _beginValue();
+    _appendString(caseId, length);
+    return WireReason.none;
+  }
+
+  /// Writes one value of the `json` kind (OT-WIRE-540): null, a boolean, an integer, a number, a
+  /// string, an array or an object, whole, with the keys of every object in ascending order of their
+  /// UTF-8 bytes. A number that is NaN or an infinity is `non-finite`, one that is an integer within
+  /// int64 (negative zero included) `integral-double` (OT-WIRE-541), a string or key with an unpaired
+  /// surrogate `unpaired-surrogate`, and a tree deeper than the 64 levels that remain (the levels
+  /// already open count) is `depth`, judged where the 65th container would open (OT-WIRE-604).
+  ///
+  /// A refusal writes nothing: the text is as it was before the call.
+  WireReason writeJsonValue(JsonValue value) {
+    final length = _length;
+    final depth = _depth;
+    final afterKey = _afterKey;
+    final hadItems = _hasItems[depth];
+    final reason = _writeTree(value);
+    if (reason != WireReason.none) {
+      _length = length;
+      _depth = depth;
+      _afterKey = afterKey;
+      _hasItems[depth] = hadItems;
+    }
+    return reason;
+  }
+
+  WireReason _writeTree(JsonValue value) {
+    switch (value) {
+      case JsonNull():
+        writeNull();
+      case JsonBoolean(:final value):
+        writeBoolean(value);
+      case JsonInteger(:final value):
+        writeInt64(value);
+      case JsonNumber(:final value):
+        return _writeTreeNumber(value);
+      case JsonString(:final value):
+        return writeString(value);
+      case JsonArray(:final items):
+        var reason = writeArrayStart();
+        for (var i = 0; reason == WireReason.none && i < items.length; i++) {
+          reason = _writeTree(items[i]);
+        }
+        if (reason == WireReason.none) {
+          writeArrayEnd();
+        }
+        return reason;
+      case JsonObject(:final entries):
+        var reason = writeObjectStart();
+        for (var i = 0; reason == WireReason.none && i < entries.length; i++) {
+          reason = writeMapKey(entries[i].key);
+          if (reason == WireReason.none) {
+            reason = _writeTree(entries[i].value);
+          }
+        }
+        if (reason == WireReason.none) {
+          writeObjectEnd();
+        }
+        return reason;
+    }
+    return WireReason.none;
+  }
+
+  /// A number of a `json` tree: a finite binary64 that is no integer within int64, in its
+  /// shortest-digits text.
+  WireReason _writeTreeNumber(double value) {
+    if (!value.isFinite) {
+      return WireReason.nonFinite;
+    }
+    // -2^63 is an int64; 2^63 is not.
+    if (value == value.truncateToDouble() &&
+        value >= -9223372036854775808.0 &&
+        value < 9223372036854775808.0) {
+      return WireReason.integralDouble;
+    }
+    return writeBinary64(value);
+  }
+
+  void _writeKey(String key, int length) {
     _beginValue();
     _appendString(key, length);
     _appendByte(0x3a);
     _afterKey = true;
-    return WireReason.none;
   }
 
   WireReason _writeContainerStart(int open) {

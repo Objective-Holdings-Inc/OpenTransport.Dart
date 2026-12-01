@@ -1,6 +1,8 @@
 import 'package:open_transport/open_transport.dart';
 
+import 'catalog.dart';
 import 'kind_codecs.dart';
+import 'object_codecs.dart';
 
 /// The value of a nullable slot that holds null (the vector value `{"null": true}`).
 final class NullValue {
@@ -39,38 +41,53 @@ final class MapValue {
   final List<(String, Object)> entries;
 }
 
-/// The codec of the slot a vector names: a scalar kind, or `list<T>`, `map<T>` or `nullable<T>` of
-/// another slot, or the `list<json>` and `map<json>` of the depth vectors. Null when this package has
-/// none.
-KindCodec? slotCodec(String kind, String? slot) => _ofExpression(slot ?? kind);
+/// The codec of the slot a vector names: a scalar kind, `list<T>`, `map<T>` or `nullable<T>` of
+/// another slot, the `list<json>` and `map<json>` of the depth vectors, the `json` kind, and with a
+/// [catalog] its enums, flags, objects, generics and unions. Null when this package has none.
+KindCodec? slotCodec(String kind, String? slot, [Catalog? catalog]) =>
+    codecOf(TypeExpr.parse(slot ?? kind), catalog);
 
-KindCodec? _ofExpression(String expression) {
-  if (expression == 'list<json>') {
-    return _nestedTree(isMap: false);
+/// The codec of the type expression [expr], or null when this package has none.
+KindCodec? codecOf(TypeExpr expr, Catalog? catalog) {
+  final args = expr.args;
+  if (args.length == 1 && args.single.name == 'json') {
+    switch (expr.name) {
+      case 'list':
+        return _nestedTree(isMap: false);
+      case 'map':
+        return _nestedTree(isMap: true);
+    }
   }
-  if (expression == 'map<json>') {
-    return _nestedTree(isMap: true);
+  switch (expr.name) {
+    case 'list' || 'map' || 'nullable':
+      final inner = args.length == 1 ? codecOf(args.single, catalog) : null;
+      if (inner == null) {
+        return null;
+      }
+      return switch (expr.name) {
+        'list' => _list(inner),
+        'map' => _map(inner),
+        _ => _nullable(inner),
+      };
+    case 'json':
+      return jsonTreeCodec();
   }
-  final open = expression.indexOf('<');
-  if (open < 0) {
-    return kindCodec(expression);
+  if (catalog == null) {
+    return args.isEmpty ? kindCodec(expr.name) : null;
   }
-  final inner = _ofExpression(
-    expression.substring(open + 1, expression.length - 1),
-  );
-  if (inner == null) {
-    return null;
+  final object = catalog.object(expr.name);
+  if (object != null) {
+    return objectCodec(catalog, object, args);
   }
-  switch (expression.substring(0, open)) {
-    case 'list':
-      return _list(inner);
-    case 'map':
-      return _map(inner);
-    case 'nullable':
-      return _nullable(inner);
-    default:
-      return null;
+  final enumType = catalog.enumType(expr.name);
+  if (enumType != null && args.isEmpty) {
+    return enumCodec(enumType);
   }
+  final union = catalog.union(expr.name);
+  if (union != null && args.isEmpty) {
+    return unionCodec(catalog, union);
+  }
+  return args.isEmpty ? kindCodec(expr.name) : null;
 }
 
 /// The container the vector value `{"nested": n}` of a typed slot holds: one item or member per
@@ -104,6 +121,7 @@ List<Map<String, Object?>> _nestedChild(
 }
 
 KindCodec _list(KindCodec element) => KindCodec(
+  hasMsgPack: element.hasMsgPack,
   parse: (v) => [
     for (final item
         in v.containsKey('nested')
@@ -172,6 +190,7 @@ KindCodec _list(KindCodec element) => KindCodec(
 );
 
 KindCodec _map(KindCodec element) => KindCodec(
+  hasMsgPack: element.hasMsgPack,
   parse: (v) => MapValue([
     if (v.containsKey('nested'))
       for (final child in _nestedChild(v, isMap: true))
@@ -256,6 +275,7 @@ KindCodec _map(KindCodec element) => KindCodec(
 );
 
 KindCodec _nullable(KindCodec element) => KindCodec(
+  hasMsgPack: element.hasMsgPack,
   parse: (v) => v.containsKey('null') ? NullValue.instance : element.parse(v),
   writeMsgPack: (w, v) {
     if (v is NullValue) {

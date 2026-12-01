@@ -10,6 +10,7 @@ import 'dart:convert';
 
 import 'package:test/test.dart';
 
+import 'support/catalog.dart';
 import 'support/spec_source.dart';
 import 'support/spec_source_loader.dart';
 import 'support/vector_file.dart';
@@ -27,8 +28,9 @@ const List<String> _numericFiles = [
 /// The out-of-scope cases a numeric file may hold, with the reason that makes them so.
 const Map<String, int> _declaredOutOfScope = {'decimal-arith.json': 12};
 
-/// The files of later slices: their cases are counted as out-of-scope.
-const List<String> _laterFiles = ['objects.json'];
+/// The file of objects, unions, enums and `json` trees: its JSON side runs against the fixture catalog;
+/// its MessagePack object layout is pending the owner (P15).
+const String _objectsFile = 'objects.json';
 
 void main() {
   late SpecSource source;
@@ -36,9 +38,12 @@ void main() {
 
   setUpAll(() async {
     source = await openSpecSource();
-    for (final name in [..._numericFiles, ..._laterFiles]) {
+    final catalog = Catalog.parse(
+      await source.read('fixture.opentransport.json'),
+    );
+    for (final name in [..._numericFiles, _objectsFile]) {
       final file = await VectorFile.load(source, name);
-      reports[name] = runVectorFile(file);
+      reports[name] = runVectorFile(file, catalog: catalog);
     }
     print('spec files: ${source.description}');
     for (final report in reports.values) {
@@ -122,16 +127,20 @@ void main() {
     },
   );
 
-  for (final name in _laterFiles) {
-    // The scalar nullable slots of objects.json run with the codecs of this slice; the object,
-    // enum, flags, generic, union and json cases belong to later slices and are counted, not run.
-    test('$name: the cases of later slices are counted, none fails', () {
-      final report = reports[name]!;
+  test(
+    '$_objectsFile: every JSON case passes, the MessagePack object layout is pending',
+    () {
+      final report = reports[_objectsFile]!;
       expect(report.failures, isEmpty, reason: report.failures.join('\n'));
+      expect(report.outOfScope, 0, reason: '${report.outOfScopeReasons}');
+      expect(report.passed + report.pending, report.total);
       expect(report.passed, greaterThan(0));
-      expect(report.passed + report.outOfScope + report.pending, report.total);
-    });
-  }
+      expect(report.pendingReasons.keys.toSet(), {
+        markedPendingReason,
+        msgPackPendingReason,
+      });
+    },
+  );
 }
 
 /// A spec source that holds one file's text, for the tests of the runner itself.
