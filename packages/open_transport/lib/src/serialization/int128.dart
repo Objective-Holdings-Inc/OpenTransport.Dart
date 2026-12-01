@@ -1,0 +1,68 @@
+import 'dart:convert';
+
+import 'bits.dart';
+import 'exact_integers.dart';
+import 'json_number_reader.dart';
+import 'wire_exception.dart';
+import 'wire_reason.dart';
+
+final BigInt _minValue = -(BigInt.one << 127);
+final BigInt _maxValue = (BigInt.one << 127) - BigInt.one;
+
+/// A signed 128-bit integer: the `int128` slot kind.
+///
+/// Held as two 64-bit patterns. The value is the two's complement number whose high 64 bits are
+/// [hi] and whose low 64 bits are [lo]. There is no arithmetic: convert with [toBigInt] and back
+/// with [Int128.fromBigInt].
+final class Int128 {
+  /// The value with these 64-bit patterns: [hi] is the signed high half, [lo] the low half.
+  Int128.fromParts(this.hi, this.lo) {
+    ensureExactIntegers();
+  }
+
+  /// The value of [value]; throws a [WireException] (`range`) outside -2^127 to 2^127 - 1.
+  factory Int128.fromBigInt(BigInt value) {
+    if (value < _minValue || value > _maxValue) {
+      throw WireException(WireReason.range, '$value is not an int128');
+    }
+    return Int128.fromParts(highBits(value), lowBits(value));
+  }
+
+  /// The value of [value].
+  factory Int128.fromInt(int value) =>
+      Int128.fromParts(value < 0 ? -1 : 0, value);
+
+  /// Reads the canonical JSON integer text of an int128 and refuses every other text with a
+  /// [WireException] that carries the reason.
+  factory Int128.parse(String text) {
+    final reader = JsonNumberReader();
+    final value = reader.parseInt128(utf8.encode(text));
+    if (value == null) {
+      throw WireException(reader.reason, 'not a canonical int128 text: $text');
+    }
+    return value;
+  }
+
+  /// The signed high 64 bits.
+  final int hi;
+
+  /// The low 64 bits, as an `int` pattern.
+  final int lo;
+
+  /// The exact value as a [BigInt].
+  BigInt toBigInt() => signed128(hi, lo);
+
+  /// Orders by value: negative, zero or positive.
+  int compareTo(Int128 other) => toBigInt().compareTo(other.toBigInt());
+
+  @override
+  bool operator ==(Object other) =>
+      other is Int128 && other.hi == hi && other.lo == lo;
+
+  @override
+  int get hashCode => Object.hash(hi, lo);
+
+  /// The canonical JSON text, the decimal digits of the value.
+  @override
+  String toString() => toBigInt().toString();
+}
