@@ -3,6 +3,8 @@
 @TestOn('vm || wasm')
 library;
 
+import 'dart:typed_data';
+
 import 'package:open_transport/open_transport.dart';
 import 'package:test/test.dart';
 
@@ -24,5 +26,8 @@ void main() {
     expect(MessagePackWriter.new, returnsNormally);
     expect(JsonWriter.new, returnsNormally);
     expect(JsonNumberReader.new, returnsNormally);
+    expect(() => JsonReader(Uint8List(0)), returnsNormally);
+    expect(() => WireUuid.fromBytes(Uint8List(16)), returnsNormally);
+    expect(() => OffsetDateTime.fromEpochMicroseconds(0, 0), returnsNormally);
   });
 }

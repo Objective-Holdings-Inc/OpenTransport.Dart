@@ -119,7 +119,7 @@ String? _outOfScopeReason(VectorCase vector) {
         : null;
   }
   return slotCodec(vector.kind, vector.slot) == null
-      ? 'the kind ${vector.kind} is not implemented in this slice'
+      ? 'the slot ${vector.slot ?? vector.kind} is not implemented in this slice'
       : null;
 }
 
