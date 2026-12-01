@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:open_transport/open_transport.dart';
 
 import 'kind_codecs.dart';
+import 'slot_codecs.dart';
 import 'vector_file.dart';
 
 /// The outcome counts of one kind in one file.
@@ -42,6 +43,9 @@ final class FileReport {
   /// The number of out-of-scope cases.
   int outOfScope = 0;
 
+  /// The out-of-scope cases by the reason they are out of scope, so that none is skipped silently.
+  final Map<String, int> outOfScopeReasons = {};
+
   /// One message per failed case.
   final List<String> failures = [];
 
@@ -68,6 +72,9 @@ final class FileReport {
         'failed ${'${c.failed}'.padLeft(3)}',
       );
     }
+    for (final entry in outOfScopeReasons.entries) {
+      text.write('\n    out-of-scope (${entry.value}): ${entry.key}');
+    }
     if (pendingIds.isNotEmpty) {
       text.write('\n    pending-owner ids: ${pendingIds.join(', ')}');
     }
@@ -86,8 +93,9 @@ FileReport runVectorFile(VectorFile file) {
     if (vector.status == 'pending-owner') {
       report.pendingIds.add(vector.id);
       counts.pending++;
-    } else if (!_inScope(vector)) {
+    } else if (_outOfScopeReason(vector) case final reason?) {
       report.outOfScope++;
+      report.outOfScopeReasons.update(reason, (n) => n + 1, ifAbsent: () => 1);
       counts.outOfScope++;
     } else {
       final failure = _execute(vector);
@@ -103,15 +111,23 @@ FileReport runVectorFile(VectorFile file) {
   return report;
 }
 
-bool _inScope(VectorCase vector) => vector.file == 'decimal-arith.json'
-    ? vector.kind == 'decimal128'
-    : kindCodec(vector.kind) != null;
+/// Why this package does not run the case, or null when it does.
+String? _outOfScopeReason(VectorCase vector) {
+  if (vector.file == 'decimal-arith.json') {
+    return vector.from == 'fixed96' || vector.to == 'fixed96'
+        ? 'fixed96 has no Dart type (the shape of System.Decimal: a 96-bit coefficient with a scale of 0 to 28)'
+        : null;
+  }
+  return slotCodec(vector.kind, vector.slot) == null
+      ? 'the slot ${vector.slot ?? vector.kind} is not implemented in this slice'
+      : null;
+}
 
 String? _execute(VectorCase vector) {
   try {
     return vector.op != null
         ? _executeArithmetic(vector)
-        : _executeWire(vector, kindCodec(vector.kind)!);
+        : _executeWire(vector, slotCodec(vector.kind, vector.slot)!);
   } on WireException catch (e) {
     return 'unexpected refusal: $e';
   } on FormatException catch (e) {
@@ -199,21 +215,18 @@ String? _refuse(VectorCase vector, KindCodec codec) {
       : 'the refused read still returned a value';
 }
 
+/// write(value) is refused with the reason. The value types of the time kinds and `duration` hold
+/// whole microseconds, so a finer value is refused where it enters, in the conversion that builds
+/// the value (OT-WIRE-415), and the writers never see it.
 String? _writeRefuse(VectorCase vector, KindCodec codec) {
-  final value = vector.value!;
-  if (value.containsKey('nanoseconds')) {
-    try {
-      WireDuration.fromNanoseconds(
-        BigInt.parse(value['nanoseconds']! as String),
-      );
-      return 'the duration conversion did not refuse';
-    } on WireException catch (e) {
-      return e.reason.code == vector.reason
-          ? null
-          : 'duration conversion gave ${e.reason.code}, expected ${vector.reason}';
-    }
+  final Object parsed;
+  try {
+    parsed = codec.parse(vector.value!);
+  } on WireException catch (e) {
+    return e.reason.code == vector.reason
+        ? null
+        : 'the conversion gave ${e.reason.code}, expected ${vector.reason}';
   }
-  final parsed = codec.parse(value);
   final msgPack = codec.toMsgPack(parsed);
   if (msgPack.reason.code != vector.reason) {
     return 'msgpack write gave ${msgPack.reason.code}, expected ${vector.reason}';
@@ -337,21 +350,6 @@ DecimalDatum _convert(VectorCase vector, Map<String, Object?> operand) {
           exponent: d.exponent,
         ).toDecimal128(),
       );
-    case ('decimal128', 'fixed96'):
-      // fixed96 is the shape of a 96-bit coefficient with a scale of 0 to 28 (System.Decimal); Dart
-      // has no such type, so the runner applies the rule of the vector format to the datum.
-      final d = _datumOfDecimal128(decimal128Of(operand));
-      if (d.exponent > 0 ||
-          d.exponent < -28 ||
-          d.coefficient >= (BigInt.one << 96)) {
-        throw const WireException(
-          WireReason.range,
-          'the datum does not fit a fixed96',
-        );
-      }
-      return d;
-    case ('fixed96', 'decimal128'):
-      return _datumOfDecimal128(decimal128Of(operand));
     case ('int128', 'decimal128'):
       return _datumOfDecimal128(
         Decimal128.fromInt128(Int128.fromBigInt(_bigInt(operand))),

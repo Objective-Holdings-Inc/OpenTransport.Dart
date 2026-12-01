@@ -3,14 +3,21 @@
 The runtime package of [OpenTransport](https://github.com/Objective-Holdings-Inc/OpenTransport) for Dart
 and Flutter. Targets the Dart VM and dart2wasm.
 
-This release holds the strict numeric core:
+This release holds the strict value codecs: numbers, booleans, strings, bytes, uuids, dates and times, lists, maps
+and nullables, on MessagePack and JSON.
+
+The numeric core:
 
 - IEEE 754 value types for the kinds Dart has no native type for: `Uint64`, `Int128`, `Uint128`,
   `Float16`, `Float32`, `Float128`, `Decimal32`, `Decimal64` and `Decimal128`, with exact conversions.
 - Exact `Decimal128` arithmetic with one rounding (`addExact`, `subtractExact`, `multiplyExact`,
   `divide`, `quantize`, `round`, `compareTo`) that never goes through a `double`.
 - A strict MessagePack reader and writer (`MessagePackReader`, `MessagePackWriter`) and a lossless
-  strict JSON number reader and writer (`JsonNumberReader`, `JsonNumberWriter`).
+  strict JSON reader and writer (`JsonReader`, `JsonWriter`, with `JsonNumberReader` as the judge of one
+  number token).
+- Value types with no `DateTime` and no uuid package behind them: `LocalDate`, `LocalTime`, `OffsetDateTime`
+  and `WireUuid`. Decimals compare and hash by value (`1.50 == 1.5`); `sameDatum` is the identity of the bits.
+  `package:open_transport_uuid_value` converts `WireUuid` to and from `UuidValue`.
 
 Every type has exactly one wire form. A reader returns null and sets a named `WireReason` for every
 other form; nothing is configurable.
@@ -20,6 +27,12 @@ final writer = MessagePackWriter()..writeDecimal128(Decimal128.parse('1.50'));
 final reader = MessagePackReader(writer.toBytes());
 final price = reader.readDecimal128(); // 1.50, the exponent included
 assert(reader.finish() == WireReason.none);
+```
+
+```dart
+final writer = MessagePackWriter()
+  ..writeString('héllo')
+  ..writeDateTime(OffsetDateTime.parse('2026-11-15T14:30:00.000000Z'));
 ```
 
 A debug build compiled with dart2js is not supported: its `int` is a double. Call

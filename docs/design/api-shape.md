@@ -1,4 +1,4 @@
-# API shape of the strict numeric core (slice S4a)
+# API shape of the strict codecs (slices S4a and S4b)
 
 Status: decided for `open_transport` 0.1; the object, string and collection layers of later slices follow the same
 shape. It mirrors the .NET implementation (`OpenTransport.NET`, `docs/design/api-shape.md`) so that the two read the
@@ -50,8 +50,8 @@ the width of its wrapper) throws a `RangeError`.
 
 Wrappers can hold bit patterns the wire refuses (NaN, infinities, a decimal coefficient of 10^p or more): the
 writers refuse them by name, which is what the `write-refuse` vectors assert. `==` on a float wrapper is by bits
-(negative zero is not positive zero); `==` on a decimal is by datum (`1.50` and `1.5` are two data), and
-`compareTo` is by value.
+(negative zero is not positive zero); `==`, `hashCode` and `compareTo` on a decimal are by value, as in C# (`1.50 == 1.5`),
+and `sameDatum` is the identity of the bits that a round trip keeps.
 
 ## No configuration
 
@@ -67,3 +67,51 @@ once; every reader, writer and 128-bit type calls it when it is created. Under d
 
 No reflection, no `dart:mirrors`, no `dart:convert` on the wire path (the tests use it to read the vector files),
 no `package:decimal`, `msgpack_dart`, `pro_mpack` or `dart_mappable`.
+
+## Slice S4b: strings, bytes, uuid, dates and times, lists, maps and nullables
+
+The shape of S4a holds: a read returns the value or null with `reason` set and the reader finished; a write that can
+refuse returns the `WireReason` and writes nothing.
+
+| Kind | Dart type | Representation |
+| --- | --- | --- |
+| `boolean` | `bool` | `c2` / `c3`, `false` / `true` |
+| `string` | `String` | `str` in the shortest header (strict UTF-8), a JSON string with the canonical escapes |
+| `bytes` | `Uint8List` | `bin` in the shortest header, padded standard base64 |
+| `uuid` | `WireUuid` | two 64-bit patterns; fixext 16 code `0x11`, lowercase canonical text |
+| `date` | `LocalDate` | year, month, day; the text `yyyy-MM-dd` |
+| `time` | `LocalTime` | microseconds since midnight; the text `HH:mm:ss.ffffff` |
+| `datetime` | `OffsetDateTime` | UTC epoch microseconds and offset minutes; strict RFC 3339 text with 6 fraction digits |
+| `duration` | `Duration` | int64 microseconds (S4a) |
+| `list`, `map`, `nullable` | `List<T>`, `Map<String, T>`, `T?` | headers and items in the readers and writers below |
+
+`MessagePackReader` and `JsonReader` have the same names for every scalar (`readBoolean`, `readString`, `readBytes`,
+`readUuid`, `readDate`, `readTime`, `readDateTime`, `readInt32` ... `readDecimal128`), and so do `MessagePackWriter` and
+`JsonWriter` (`writeX`).
+
+```dart
+// MessagePack                                    // JSON
+final count = reader.readArrayHeader();           var more = reader.readArrayStart();
+for (var i = 0; i < count!; i++) { ... }          while (more!) { ...; more = reader.readArrayNext(); }
+reader.endContainer();                            // readArrayNext closes the list at `]`
+```
+
+- **Nullable.** `consumeNull()` consumes `c0` or `null` and returns true; on false the bytes are left for the inner
+  reader, and an `under-read` is recorded when no byte is left. The writers have `writeNull()`.
+- **Maps.** `readMapKey()` and `writeMapKey(key)` judge the order against the previous key of their level (kept by the
+  reader or writer), `MapKeyOrder.compare` orders keys by UTF-8 bytes. `readObjectStart` / `readObjectNext` and
+  `writeObjectStart` / `writeObjectEnd` are the JSON braces.
+- **Depth.** Every list and map opens one level; the 65th is `depth`, judged at the header (MessagePack, after the header
+  checks of OT-WIRE-007) or at the bracket (JSON), on write with nothing written (OT-WIRE-600, 603).
+- **Counts.** A header whose count needs more bytes than remain is `under-read` before anything is allocated
+  (OT-WIRE-601).
+- **Misuse.** A close with nothing open, or a map key outside a map, throws a `StateError`.
+- **Enums.** `WireEnums.checkEnum(value, declared)` and `checkFlags(value, declared)` judge the integer read with the
+  underlying kind's reader.
+- **The date and time types hold no `DateTime`.** `LocalDate.epochDays`, `LocalTime.microsecondOfDay`,
+  `OffsetDateTime.utcEpochMicroseconds` and `offsetMinutes` are the exact conversions; a finer value is refused where it
+  is built (`fromNanosecondOfDay`, `fromEpochNanoseconds`). `DateTimeToWire`, `OffsetDateTimeToDart` and `LocalDateToDart`
+  are the one named place where a `DateTime` appears.
+- **The uuid type holds no uuid package.** `package:open_transport_uuid_value` converts to and from `UuidValue`.
+- **Public surface.** `JsonNumberWriter` is now `JsonWriter` (one buffer, every kind); `JsonNumberReader` stays as the
+  judge of one number token that `JsonReader` calls.

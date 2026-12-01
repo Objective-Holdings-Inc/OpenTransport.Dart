@@ -9,11 +9,17 @@ import 'float128.dart';
 import 'float16.dart';
 import 'float32.dart';
 import 'int128.dart';
+import 'local_date.dart';
+import 'local_time.dart';
+import 'map_key_order.dart';
+import 'offset_date_time.dart';
 import 'uint128.dart';
 import 'uint64.dart';
+import 'utf8_text.dart';
 import 'wire_reason.dart';
+import 'wire_uuid.dart';
 
-/// A strict MessagePack writer for the numeric kinds.
+/// A strict MessagePack writer for every scalar kind and for lists and maps.
 ///
 /// It writes exactly one form per value (the shortest integer format, the ext codes of OT-WIRE-013,
 /// BID decimals) and refuses a value outside the kind instead of rounding or replacing it
@@ -38,6 +44,10 @@ final class MessagePackWriter {
   late ByteData _data;
   int _length = 0;
 
+  // The open lists and maps, and the last key written at each level of a map (null before the first).
+  int _depth = 0;
+  List<String?>? _previousKeys;
+
   /// The number of bytes written.
   int get length => _length;
 
@@ -48,6 +58,8 @@ final class MessagePackWriter {
   /// Forgets the bytes written so far and keeps the buffer.
   void clear() {
     _length = 0;
+    _depth = 0;
+    _previousKeys = null;
   }
 
   /// Writes an int8 in its shortest form; a value outside -128 to 127 is `range`.
@@ -184,6 +196,127 @@ final class MessagePackWriter {
     return WireReason.none;
   }
 
+  /// Writes a boolean as `c2` or `c3`.
+  void writeBoolean(bool value) {
+    _reserve(1);
+    _buffer[_length++] = value ? 0xc3 : 0xc2;
+  }
+
+  /// Writes nil (`c0`), the null of a nullable slot.
+  void writeNull() {
+    _reserve(1);
+    _buffer[_length++] = 0xc0;
+  }
+
+  /// Writes a string as a `str` in its shortest header; a string with an unpaired surrogate is
+  /// `unpaired-surrogate` and nothing is written (OT-WIRE-024).
+  WireReason writeString(String value) {
+    final length = utf8LengthOf(value);
+    if (length < 0) {
+      return WireReason.unpairedSurrogate;
+    }
+    _writeStringCore(value, length);
+    return WireReason.none;
+  }
+
+  /// Writes bytes as a `bin` in its shortest header.
+  void writeBytes(Uint8List value) {
+    _writeLength(0, 0, 0xc4, 0xc5, 0xc6, value.length);
+    _reserve(value.length);
+    _buffer.setRange(_length, _length + value.length, value);
+    _length += value.length;
+  }
+
+  /// Writes a uuid as fixext 16 with code 0x11 and the 16 bytes in RFC 9562 order.
+  void writeUuid(WireUuid value) => _writeFixext16(0x11, value.hi, value.lo);
+
+  /// Writes a date as the `str` `yyyy-MM-dd`.
+  void writeDate(LocalDate value) {
+    _writeLength(0xa0, 32, 0xd9, 0xda, 0xdb, dateTextLength);
+    _reserve(dateTextLength);
+    formatDateInto(value, _buffer, _length);
+    _length += dateTextLength;
+  }
+
+  /// Writes a time of day as the `str` `HH:mm:ss.ffffff`.
+  void writeTime(LocalTime value) {
+    _writeLength(0xa0, 32, 0xd9, 0xda, 0xdb, timeTextLength);
+    _reserve(timeTextLength);
+    formatTimeInto(value, _buffer, _length);
+    _length += timeTextLength;
+  }
+
+  /// Writes a date and time as the `str` of its strict RFC 3339 text with its offset.
+  void writeDateTime(OffsetDateTime value) {
+    final length = value.offsetMinutes == 0
+        ? dateTimeUtcTextLength
+        : dateTimeOffsetTextLength;
+    _writeLength(0xa0, 32, 0xd9, 0xda, 0xdb, length);
+    _reserve(length);
+    formatDateTimeInto(value, _buffer, _length);
+    _length += length;
+  }
+
+  /// Writes the header of a list (`array`) in its shortest form for [count] items and opens one
+  /// level of nesting. Write exactly [count] items, then call [endContainer].
+  ///
+  /// The 65th level is `depth` and nothing is written (OT-WIRE-600). Throws a [RangeError] for a
+  /// [count] below 0 or above 2^32 - 1.
+  WireReason writeArrayHeader(int count) =>
+      _writeContainerHeader(0x90, 0xdc, 0xdd, count);
+
+  /// Writes the header of a map (`map`) in its shortest form for [count] entries and opens one level
+  /// of nesting. Write exactly [count] entries, each a [writeMapKey] and a value, then call
+  /// [endContainer]. The refusals are those of [writeArrayHeader].
+  WireReason writeMapHeader(int count) {
+    final reason = _writeContainerHeader(0x80, 0xde, 0xdf, count);
+    if (reason == WireReason.none) {
+      _previousKeys?[_depth] = null;
+    }
+    return reason;
+  }
+
+  /// Writes the key of a map entry. Keys go out in ascending order of their UTF-8 bytes
+  /// (OT-WIRE-511; sort with [MapKeyOrder.compare]): a key equal to the one before it is
+  /// `duplicate-key`, a lower one `unsorted-key`, a key with an unpaired surrogate
+  /// `unpaired-surrogate`, and nothing is written for a refusal.
+  ///
+  /// Throws a [StateError] when no map is open: that is a caller bug, not a value.
+  WireReason writeMapKey(String key) {
+    if (_depth == 0) {
+      throw StateError('No list or map is open.');
+    }
+    final length = utf8LengthOf(key);
+    if (length < 0) {
+      return WireReason.unpairedSurrogate;
+    }
+    final keys = _previousKeys ??= List<String?>.filled(maxWireDepth + 1, null);
+    final previous = keys[_depth];
+    if (previous != null) {
+      final order = MapKeyOrder.compare(previous, key);
+      if (order == 0) {
+        return WireReason.duplicateKey;
+      }
+      if (order > 0) {
+        return WireReason.unsortedKey;
+      }
+    }
+    keys[_depth] = key;
+    _writeStringCore(key, length);
+    return WireReason.none;
+  }
+
+  /// Closes the list or map that the last unclosed [writeArrayHeader] or [writeMapHeader] opened.
+  ///
+  /// Throws a [StateError] when none is open: that is a caller bug, not a value.
+  void endContainer() {
+    if (_depth == 0) {
+      throw StateError('No list or map is open.');
+    }
+    _previousKeys?[_depth] = null;
+    _depth--;
+  }
+
   /// A bit pattern that decodes to no datum is a value outside the kind on the write side.
   static WireReason _toWriteRefusal(WireReason readReason) =>
       readReason == WireReason.nonFinite
@@ -284,6 +417,60 @@ final class MessagePackWriter {
       _buffer[_length] = 0xcf;
       _data.setInt64(_length + 1, value);
       _length += 9;
+    }
+  }
+
+  WireReason _writeContainerHeader(
+    int fixBase,
+    int marker16,
+    int marker32,
+    int count,
+  ) {
+    RangeError.checkValueInInterval(count, 0, 0xffffffff, 'count');
+    if (_depth >= maxWireDepth) {
+      return WireReason.depth;
+    }
+    _depth++;
+    _writeLength(fixBase, 16, 0, marker16, marker32, count);
+    return WireReason.none;
+  }
+
+  void _writeStringCore(String value, int length) {
+    _writeLength(0xa0, 32, 0xd9, 0xda, 0xdb, length);
+    _reserve(length);
+    encodeUtf8Into(value, _buffer, _length);
+    _length += length;
+  }
+
+  /// Writes the shortest header of a `str`, `bin`, `array` or `map` for [length] (OT-WIRE-011): a fix
+  /// form below [fixCount], the 8 bit form when the family has one ([marker8] is 0 when it has not),
+  /// then 16 and 32 bits.
+  void _writeLength(
+    int fixBase,
+    int fixCount,
+    int marker8,
+    int marker16,
+    int marker32,
+    int length,
+  ) {
+    if (length < fixCount) {
+      _reserve(1);
+      _buffer[_length++] = fixBase + length;
+    } else if (marker8 != 0 && length <= 0xff) {
+      _reserve(2);
+      _buffer[_length] = marker8;
+      _buffer[_length + 1] = length;
+      _length += 2;
+    } else if (length <= 0xffff) {
+      _reserve(3);
+      _buffer[_length] = marker16;
+      _data.setUint16(_length + 1, length);
+      _length += 3;
+    } else {
+      _reserve(5);
+      _buffer[_length] = marker32;
+      _data.setUint32(_length + 1, length);
+      _length += 5;
     }
   }
 }
