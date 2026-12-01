@@ -10,6 +10,7 @@ import 'float128.dart';
 import 'float16.dart';
 import 'float32.dart';
 import 'int128.dart';
+import 'json_value.dart';
 import 'local_date.dart';
 import 'local_time.dart';
 import 'map_key_order.dart';
@@ -404,6 +405,166 @@ final class MessagePackReader {
     _previousKeys?[_depth] = null;
     _depth--;
   }
+
+  /// Reads the header of an object of a declared type (OT-WIRE-520): an `array` of exactly
+  /// [memberCount] items, one per member in position order (OT-WIRE-523, OT-WIRE-524), and opens one
+  /// level of nesting. Read the members in turn, each with its own reader (a nullable one starts with
+  /// [consumeNull]), then call [endContainer]. A type without members has the header `90`.
+  ///
+  /// Returns false after a refusal. The header checks come first (`under-read`, `non-shortest`, an
+  /// `array` longer than the bytes left, then `depth`, OT-WIRE-007, 601, 603), then the count: fewer
+  /// than [memberCount] items is `missing-member`, more is `unknown-member`, and no item is read or
+  /// skipped (OT-WIRE-521). Another token is `wrong-type`, a `map` included, and `c0` is
+  /// `null-not-allowed`.
+  bool beginObject(int memberCount) {
+    final count = readArrayHeader();
+    if (count == null) {
+      return false;
+    }
+    if (count != memberCount) {
+      _fail(
+        count < memberCount
+            ? WireReason.missingMember
+            : WireReason.unknownMember,
+      );
+      return false;
+    }
+    return true;
+  }
+
+  /// Reads the header and the tag of a union value (OT-WIRE-530, OT-WIRE-531): an `array` of 1 + N
+  /// items whose first is the case tag, the rank of the case id among the union's case ids by UTF-8
+  /// bytes, in the uint family. Opens one level of nesting; read the N members of the case in turn,
+  /// then call [endContainer].
+  ///
+  /// [memberCounts] holds the number of members of each case, indexed by tag. Returns the tag, or null
+  /// after a refusal. After the header checks of [beginObject], an empty array, a tag token that is
+  /// no integer and a tag that names no case in [memberCounts] (a negative one included) are
+  /// `union-tag`; a tag that is cut or not shortest is refused for that reason. Then the count: fewer
+  /// than the N of the case is `missing-member`, more is `unknown-member`. Another token than an
+  /// `array` is `wrong-type`.
+  int? readUnionStart(List<int> memberCounts) {
+    final count = readArrayHeader();
+    if (count == null) {
+      return null;
+    }
+    if (count == 0) {
+      return _fail(WireReason.unionTag);
+    }
+    // The header check of 601 left at least one byte, the first of the tag.
+    final marker = _input[_position];
+    if (!_isIntegerMarker(marker)) {
+      return _fail(
+        marker == _neverUsed ? WireReason.syntax : WireReason.unionTag,
+      );
+    }
+    if (!_readIntegerToken()) {
+      return null;
+    }
+    if (_negative || _magnitude < 0 || _magnitude >= memberCounts.length) {
+      return _fail(WireReason.unionTag);
+    }
+    final tag = _magnitude;
+    final members = count - 1;
+    final declared = memberCounts[tag];
+    if (members != declared) {
+      return _fail(
+        members < declared
+            ? WireReason.missingMember
+            : WireReason.unknownMember,
+      );
+    }
+    return tag;
+  }
+
+  /// Reads one value of the `json` kind (OT-WIRE-540): a MessagePack value tree of `nil`, `c2` / `c3`,
+  /// the int family within int64, `cb`, `str`, `array` and `map`, whole. The keys of a map are unique
+  /// and ascend by their UTF-8 bytes (`duplicate-key`, `unsorted-key`, OT-WIRE-512), and every array
+  /// and map is a level of nesting (`depth`, OT-WIRE-600).
+  ///
+  /// An integer above int64 is `range`. A float that is NaN or an infinity is `non-finite`, one that
+  /// holds an integer within int64 (`cb 3ff0000000000000`, negative zero too) is `integral-double`
+  /// (OT-WIRE-541), and one that holds an integer of magnitude 2^63 or more is `range`: the writer
+  /// refuses it (OT-WIRE-542), so a reader that took it would break `write(read(bytes)) == bytes`
+  /// (OT-WIRE-001). `bin`, every ext and a float 32 are `wrong-type`; `c1` is `syntax`. Returns null
+  /// after a refusal.
+  JsonValue? readJsonValue() {
+    if (_finished) {
+      return null;
+    }
+    if (_position >= _input.length) {
+      return _fail(WireReason.underRead);
+    }
+    final marker = _input[_position];
+    if (_isIntegerMarker(marker)) {
+      final value = readInt64();
+      return value == null ? null : JsonInteger(value);
+    }
+    switch (marker) {
+      case _nil:
+        _position++;
+        return JsonNull.instance;
+      case _false || _true:
+        final value = readBoolean();
+        return value == null ? null : JsonBoolean(value);
+      case _float64:
+        final value = readBinary64();
+        if (value == null) {
+          return null;
+        }
+        final refusal = jsonNumberRefusal(value);
+        return refusal == null ? JsonNumber(value) : _fail(refusal);
+      case >= 0xa0 && <= 0xbf || _str8 || _str16 || _str32:
+        final value = readString();
+        return value == null ? null : JsonString(value);
+      case >= 0x90 && <= 0x9f || 0xdc || 0xdd:
+        return _readJsonArray();
+      case >= 0x80 && <= 0x8f || 0xde || 0xdf:
+        return _readJsonObject();
+      default:
+        _failOther(marker);
+        return null;
+    }
+  }
+
+  JsonValue? _readJsonArray() {
+    final count = readArrayHeader();
+    if (count == null) {
+      return null;
+    }
+    final items = <JsonValue>[];
+    for (var i = 0; i < count; i++) {
+      final item = readJsonValue();
+      if (item == null) {
+        return null;
+      }
+      items.add(item);
+    }
+    endContainer();
+    return JsonArray(items);
+  }
+
+  JsonValue? _readJsonObject() {
+    final count = readMapHeader();
+    if (count == null) {
+      return null;
+    }
+    final entries = <MapEntry<String, JsonValue>>[];
+    for (var i = 0; i < count; i++) {
+      final key = readMapKey();
+      final value = key == null ? null : readJsonValue();
+      if (value == null) {
+        return null;
+      }
+      entries.add(MapEntry(key!, value));
+    }
+    endContainer();
+    return JsonObject(entries);
+  }
+
+  /// Whether [marker] starts a token of the int family: a fixint, uint 8 to 64 or int 8 to 64.
+  static bool _isIntegerMarker(int marker) =>
+      marker <= 0x7f || marker >= 0xe0 || (marker >= 0xcc && marker <= 0xd3);
 
   /// Records a refusal that the caller found by judging a value this reader returned, such as an enum
   /// value that no member declares (`WireEnums.checkEnum`). The reader is finished from here on, like

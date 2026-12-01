@@ -323,6 +323,16 @@ void main() {
       'an integer above int64': ('9223372036854775808', WireReason.range),
       'an integer below int64': ('-9223372036854775809', WireReason.range),
       'a float that is an infinity': ('1e+309', WireReason.range),
+      // The writer refuses these (OT-WIRE-542); a reader that took one would break OT-WIRE-001.
+      'a whole float of 2^63 or more in exponent text': (
+        '1e+21',
+        WireReason.range,
+      ),
+      'a whole float below -2^63 in exponent text': (
+        '-1.5e+300',
+        WireReason.range,
+      ),
+      'the largest finite float': ('1.7976931348623157e+308', WireReason.range),
       'NaN': ('NaN', WireReason.syntax),
       'Infinity': ('Infinity', WireReason.syntax),
       'a quoted number read as a string': ('"1', WireReason.underRead),

@@ -482,7 +482,8 @@ final class JsonReader {
   ///
   /// A number without a fraction or an exponent is an integer in the int64 range (`range` outside it,
   /// `non-canonical-text` for `-0`); any other number is a binary64 in its shortest-digits text
-  /// (`non-canonical-text` for `1.50`, `range` for an infinity). A float whose text is canonical is never
+  /// (`non-canonical-text` for `1.50`, `range` for an infinity and for a whole number of 2^63 or more
+  /// such as `1e+21`, which the writer refuses, OT-WIRE-542). A float whose text is canonical is never
   /// an integer within int64, so `integral-double` cannot happen on JSON (it is a MessagePack and a
   /// writer refusal, OT-WIRE-541). Returns null after a refusal.
   JsonValue? readJsonValue() {
@@ -564,6 +565,11 @@ final class JsonReader {
     final JsonValue? value;
     if (isFloat) {
       final number = _numbers.parseBinary64(token);
+      if (number != null && jsonNumberRefusal(number) == WireReason.range) {
+        // A whole number of 2^63 or more in its exponent text (`1e+21`): the writer refuses it
+        // (OT-WIRE-542), so a reader that took it would break `write(read(bytes)) == bytes`.
+        return _fail(WireReason.range);
+      }
       value = number == null ? null : JsonNumber(number);
     } else {
       final integer = _numbers.parseInt64(token);

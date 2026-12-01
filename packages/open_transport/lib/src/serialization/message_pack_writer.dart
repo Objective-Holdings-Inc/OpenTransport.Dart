@@ -9,6 +9,7 @@ import 'float128.dart';
 import 'float16.dart';
 import 'float32.dart';
 import 'int128.dart';
+import 'json_value.dart';
 import 'local_date.dart';
 import 'local_time.dart';
 import 'map_key_order.dart';
@@ -315,6 +316,80 @@ final class MessagePackWriter {
     }
     _previousKeys?[_depth] = null;
     _depth--;
+  }
+
+  /// Writes the header of a union value (OT-WIRE-530): an `array` of 1 + [memberCount] items and the
+  /// case [tag] in the uint family, and opens one level of nesting. Write the [memberCount] members of
+  /// the case in position order, then call [endContainer]. An object of a declared type is
+  /// [writeArrayHeader] with its member count, then its members in position order (OT-WIRE-520).
+  ///
+  /// [tag] is the rank of the case id among the union's case ids by UTF-8 bytes. The 65th level is
+  /// `depth` and nothing is written. Throws a [RangeError] for a [tag] below 0 or a [memberCount]
+  /// outside the array header's range: those are bugs of the generated code, not values.
+  WireReason writeUnionStart(int tag, int memberCount) {
+    RangeError.checkNotNegative(tag, 'tag');
+    final reason = writeArrayHeader(1 + memberCount);
+    if (reason == WireReason.none) {
+      _writeUnsigned(tag);
+    }
+    return reason;
+  }
+
+  /// Writes one value of the `json` kind (OT-WIRE-540): null, a boolean, an integer, a number, a
+  /// string, an array or an object, whole, with the keys of every object in ascending order of their
+  /// UTF-8 bytes. A number that is NaN or an infinity is `non-finite`, one that is an integer within
+  /// int64 (negative zero included) `integral-double` (OT-WIRE-541), a whole number of magnitude 2^63
+  /// or more `range` (OT-WIRE-542), a string or key with an unpaired surrogate `unpaired-surrogate`,
+  /// and a tree deeper than the 64 levels that remain (the levels already open count) is `depth`,
+  /// judged where the 65th container would open (OT-WIRE-604).
+  ///
+  /// A refusal writes nothing: the bytes and the open levels are as they were before the call.
+  WireReason writeJsonValue(JsonValue value) {
+    final length = _length;
+    final depth = _depth;
+    final reason = _writeTree(value);
+    if (reason != WireReason.none) {
+      _length = length;
+      _depth = depth;
+    }
+    return reason;
+  }
+
+  WireReason _writeTree(JsonValue value) {
+    switch (value) {
+      case JsonNull():
+        writeNull();
+      case JsonBoolean(:final value):
+        writeBoolean(value);
+      case JsonInteger(:final value):
+        writeInt64(value);
+      case JsonNumber(:final value):
+        return jsonNumberRefusal(value) ?? writeBinary64(value);
+      case JsonString(:final value):
+        return writeString(value);
+      case JsonArray(:final items):
+        var reason = writeArrayHeader(items.length);
+        for (var i = 0; reason == WireReason.none && i < items.length; i++) {
+          reason = _writeTree(items[i]);
+        }
+        if (reason == WireReason.none) {
+          endContainer();
+        }
+        return reason;
+      case JsonObject(:final entries):
+        var reason = writeMapHeader(entries.length);
+        for (var i = 0; reason == WireReason.none && i < entries.length; i++) {
+          reason = writeMapKey(entries[i].key);
+          if (reason == WireReason.none) {
+            reason = _writeTree(entries[i].value);
+          }
+        }
+        if (reason == WireReason.none) {
+          endContainer();
+        }
+        return reason;
+    }
+    return WireReason.none;
   }
 
   /// A bit pattern that decodes to no datum is a value outside the kind on the write side.

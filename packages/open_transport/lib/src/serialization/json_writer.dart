@@ -385,7 +385,7 @@ final class JsonWriter {
       case JsonInteger(:final value):
         writeInt64(value);
       case JsonNumber(:final value):
-        return _writeTreeNumber(value);
+        return jsonNumberRefusal(value) ?? writeBinary64(value);
       case JsonString(:final value):
         return writeString(value);
       case JsonArray(:final items):
@@ -411,22 +411,6 @@ final class JsonWriter {
         return reason;
     }
     return WireReason.none;
-  }
-
-  /// A number of a `json` tree: a finite binary64 that is not whole, in its shortest-digits text. A
-  /// whole number within int64 is `integral-double` (OT-WIRE-541), one of magnitude 2^63 or more is
-  /// `range` (OT-WIRE-542): its text would read back as an integer outside int64.
-  WireReason _writeTreeNumber(double value) {
-    if (!value.isFinite) {
-      return WireReason.nonFinite;
-    }
-    if (value == value.truncateToDouble()) {
-      // -2^63 is an int64; 2^63 is not.
-      return value >= -9223372036854775808.0 && value < 9223372036854775808.0
-          ? WireReason.integralDouble
-          : WireReason.range;
-    }
-    return writeBinary64(value);
   }
 
   void _writeKey(String key, int length) {

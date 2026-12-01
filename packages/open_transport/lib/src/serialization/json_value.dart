@@ -1,4 +1,24 @@
 import 'map_key_order.dart';
+import 'wire_reason.dart';
+
+/// Why a `json` tree has no wire form for the binary64 [value], or null when it has one (OT-WIRE-541,
+/// OT-WIRE-542). The judgement is in the order of the rule: NaN and the infinities are `non-finite`, a
+/// whole number within int64 (negative zero included) is `integral-double` because it is an integer
+/// on the wire, and a whole number of magnitude 2^63 or more is `range` because its text would read
+/// back as an integer outside int64. Both writers refuse with it and the MessagePack reader refuses
+/// `integral-double` with it, so the rule is in one place.
+WireReason? jsonNumberRefusal(double value) {
+  if (!value.isFinite) {
+    return WireReason.nonFinite;
+  }
+  if (value == value.truncateToDouble()) {
+    // -2^63 is an int64; 2^63 is not.
+    return value >= -9223372036854775808.0 && value < 9223372036854775808.0
+        ? WireReason.integralDouble
+        : WireReason.range;
+  }
+  return null;
+}
 
 /// A value of the `json` kind (OT-WIRE-540): a tree of null, boolean, integer, binary64 number, string,
 /// array and string-keyed object. Every node is immutable, and `==` is by value.
