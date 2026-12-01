@@ -355,10 +355,26 @@ void main() {
       ),
       r'a $type that is a number': (
         r'{"$type":1,"side":3}',
-        WireReason.unionTag,
+        WireReason.wrongType,
+      ),
+      r'a $type that is true': (
+        r'{"$type":true,"side":3}',
+        WireReason.wrongType,
+      ),
+      r'a $type that is an array': (
+        r'{"$type":["square"],"side":3}',
+        WireReason.wrongType,
+      ),
+      r'a $type that is an object': (
+        r'{"$type":{},"side":3}',
+        WireReason.wrongType,
       ),
       r'a $type that is null': (
         r'{"$type":null,"side":3}',
+        WireReason.nullNotAllowed,
+      ),
+      r'a $type that is the empty string': (
+        r'{"$type":"","side":3}',
         WireReason.unionTag,
       ),
       r'a $type with an escape': (

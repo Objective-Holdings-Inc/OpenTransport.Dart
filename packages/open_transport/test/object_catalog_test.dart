@@ -82,22 +82,34 @@ void main() {
     var refused = 0;
     var accepted = 0;
     for (final c in cases) {
+      final entries = (c['types']! as List<Object?>)
+          .cast<Map<String, Object?>>();
       final types = [
-        for (final t
-            in (c['types']! as List<Object?>).cast<Map<String, Object?>>())
-          TypeDecl(t['name']! as String, [
-            for (final m
-                in (t['members']! as List<Object?>)
-                    .cast<Map<String, Object?>>())
-              MemberDecl(
-                m['name']! as String,
-                m['type']! as String,
-                order: m['order'] as int?,
-                position: m['position'] as int?,
-              ),
-          ], parent: t['parent'] as String?),
+        for (final t in entries)
+          if (t['entry'] != 'union')
+            TypeDecl(t['name']! as String, [
+              for (final m
+                  in (t['members']! as List<Object?>)
+                      .cast<Map<String, Object?>>())
+                MemberDecl(
+                  m['name']! as String,
+                  m['type']! as String,
+                  order: m['order'] as int?,
+                  position: m['position'] as int?,
+                ),
+            ], parent: t['parent'] as String?),
       ];
-      final diagnostic = diagnose(types);
+      final unions = [
+        for (final t in entries)
+          if (t['entry'] == 'union')
+            UnionDecl(t['name']! as String, [
+              for (final k
+                  in (t['cases']! as List<Object?>)
+                      .cast<Map<String, Object?>>())
+                (id: k['id']! as String, type: k['type']! as String),
+            ]),
+      ];
+      final diagnostic = diagnose(types, unions: unions);
       if (c['expect'] == 'refuse') {
         refused++;
         if (diagnostic != c['diagnostic']) {
@@ -138,6 +150,51 @@ void main() {
     ];
     expect(diagnose(types), 'duplicate-order');
     expect(diagnose(types), isNot('negative-order'));
+  });
+
+  test('a union case id outside the wire-name pattern is invalid-case-id', () {
+    const objects = [
+      TypeDecl('A', [MemberDecl('a', 'int32')]),
+    ];
+    for (final id in ['Square', '', 'a_b', '1a', '\u00e9lan']) {
+      expect(
+        diagnose(
+          objects,
+          unions: [
+            UnionDecl('U', [(id: 'circle', type: 'A'), (id: id, type: 'A')]),
+          ],
+        ),
+        'invalid-case-id',
+        reason: id,
+      );
+    }
+    expect(
+      diagnose(
+        objects,
+        unions: [
+          const UnionDecl('U', [(id: 'aB9', type: 'A')]),
+        ],
+      ),
+      isNull,
+    );
+  });
+
+  test('the case ids of the fixture unions are accepted', () {
+    final catalog = Catalog.parse(fixtureText);
+    final fixture = jsonDecode(fixtureText) as Map<String, Object?>;
+    final unions = [
+      for (final t
+          in (fixture['types']! as List<Object?>).cast<Map<String, Object?>>())
+        if (t['entry'] == 'union') catalog.union(t['name']! as String)!,
+    ];
+    expect(unions, isNotEmpty);
+    expect(
+      diagnose(
+        const [],
+        unions: [for (final u in unions) UnionDecl(u.name, u.cases)],
+      ),
+      isNull,
+    );
   });
 
   test('a fixture type is accepted by the diagnostics it is held to', () {

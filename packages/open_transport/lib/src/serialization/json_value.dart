@@ -63,7 +63,8 @@ final class JsonInteger extends JsonValue {
 /// A binary64 number of a `json` tree.
 ///
 /// It may hold any `double`; the writer refuses what the wire has no text for: NaN and the infinities
-/// (`non-finite`) and a value that is an integer within int64, negative zero included (`integral-double`).
+/// (`non-finite`), a value that is an integer within int64, negative zero included (`integral-double`),
+/// and a whole value of magnitude 2^63 or more (`range`, OT-WIRE-542).
 /// `==` is by bits, so `-0.0` is not `0.0`.
 final class JsonNumber extends JsonValue {
   /// Creates the number [value].

@@ -62,9 +62,8 @@ void main() {
         '-9223372036854775808',
       );
       expect(_written(const JsonNumber(0.5)), '0.5');
-      expect(_written(const JsonNumber(-1.5e300)), '-1.5e+300');
+      expect(_written(const JsonNumber(-1.5e-300)), '-1.5e-300');
       expect(_written(const JsonNumber(5e-324)), '5e-324');
-      expect(_written(const JsonNumber(1e21)), '1e+21');
       expect(_written(const JsonString('a"b\\c\n')), r'"a\"b\\c\n"');
       expect(_written(JsonArray(const [])), '[]');
       expect(_written(JsonObject(const [])), '{}');
@@ -222,20 +221,58 @@ void main() {
       expect(writer.writeJsonValue(_arrays(2)), WireReason.depth);
     });
 
-    test('a whole number of 2^63 or more has the text of an integer (open point S4c-3)', () {
-      // OT-WIRE-541 refuses only an integral value within int64, so 2^63 is a float and its
-      // shortest-digits text has no fraction and no exponent. The same spec text makes a reader take
-      // that text for an integer outside int64 and refuse it (`range`). write(read(x)) == x holds
-      // for every accepted body, but this value has no body. The test pins the behaviour so that the
-      // owner's answer changes it on purpose.
-      final writer = JsonWriter();
-      expect(
-        writer.writeJsonValue(const JsonNumber(9223372036854775808.0)),
-        WireReason.none,
-      );
-      expect(writer.toText(), '9223372036854776000');
-      expect(_read(writer.toText()).reason, WireReason.range);
+    test('a whole number of 2^63 or more is range and writes nothing (OT-WIRE-542)', () {
+      // Its canonical text has no fraction and, below 1e21, no exponent, so a reader would take it
+      // for an integer outside int64. The writer refuses every such value, so every written tree
+      // reads back identical.
+      for (final value in const [
+        9223372036854775808.0,
+        -9223372036854777856.0,
+        1e20,
+        -1e20,
+        1e21,
+        1.7976931348623157e308,
+        -1.7976931348623157e308,
+      ]) {
+        final writer = JsonWriter()..writeArrayStart();
+        final before = writer.toText();
+        expect(
+          writer.writeJsonValue(JsonNumber(value)),
+          WireReason.range,
+          reason: '$value',
+        );
+        expect(
+          writer.writeJsonValue(JsonArray([JsonNumber(value)])),
+          WireReason.range,
+          reason: 'in an array: $value',
+        );
+        expect(writer.toText(), before, reason: 'a refusal writes nothing');
+      }
     });
+
+    test(
+      'the writer judges non-finite, then within int64, then outside it',
+      () {
+        final writer = JsonWriter();
+        expect(
+          writer.writeJsonValue(const JsonNumber(double.infinity)),
+          WireReason.nonFinite,
+        );
+        expect(
+          writer.writeJsonValue(const JsonNumber(-9223372036854775808.0)),
+          WireReason.integralDouble,
+        );
+        expect(
+          writer.writeJsonValue(const JsonNumber(9223372036854774784.0)),
+          WireReason.integralDouble,
+        );
+        expect(
+          writer.writeJsonValue(const JsonNumber(9223372036854775808.0)),
+          WireReason.range,
+        );
+        expect(writer.toText(), isEmpty);
+      },
+    );
   });
 
   group('reads', () {
@@ -247,10 +284,8 @@ void main() {
         const JsonInteger(-9223372036854775808),
         const JsonInteger(9223372036854775807),
         const JsonNumber(0.5),
-        const JsonNumber(-1.5e300),
+        const JsonNumber(-1.5e-300),
         const JsonNumber(5e-324),
-        const JsonNumber(1.7976931348623157e308),
-        const JsonNumber(1e21),
         const JsonString(''),
         const JsonString('é\u{1F600}'),
         JsonArray([
