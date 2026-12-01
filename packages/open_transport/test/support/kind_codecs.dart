@@ -1,6 +1,7 @@
 import 'dart:typed_data';
 
 import 'package:open_transport/open_transport.dart';
+import 'package:uuid/uuid_value.dart';
 
 /// The bytes of a lowercase hex string.
 Uint8List hexToBytes(String hex) {
@@ -206,16 +207,10 @@ final Map<String, KindCodec> _codecs = {
     same: (a, b) => bytesToHex(a as Uint8List) == bytesToHex(b as Uint8List),
   ),
   'uuid': KindCodec(
-    parse: (v) => WireUuid.parse(v['text']! as String),
-    writeMsgPack: (w, v) {
-      w.writeUuid(v as WireUuid);
-      return WireReason.none;
-    },
+    parse: (v) => UuidValue.raw(v['text']! as String),
+    writeMsgPack: (w, v) => w.writeUuid(v as UuidValue),
     readMsgPack: (r) => r.readUuid(),
-    writeJson: (w, v) {
-      w.writeUuid(v as WireUuid);
-      return WireReason.none;
-    },
+    writeJson: (w, v) => w.writeUuid(v as UuidValue),
     readJson: (r) => r.readUuid(),
   ),
   'date': KindCodec(

@@ -1,5 +1,7 @@
 import 'dart:typed_data';
 
+import 'package:uuid/uuid_value.dart';
+
 import 'base64_text.dart';
 import 'decimal128.dart';
 import 'decimal32.dart';
@@ -18,8 +20,8 @@ import 'offset_date_time.dart';
 import 'uint128.dart';
 import 'uint64.dart';
 import 'utf8_text.dart';
+import 'uuid_text.dart';
 import 'wire_reason.dart';
-import 'wire_uuid.dart';
 
 const int _quote = 0x22;
 const int _backslash = 0x5c;
@@ -202,13 +204,14 @@ final class JsonReader {
         _fail(WireReason.nonCanonicalText);
   }
 
-  /// Reads a uuid: the lowercase RFC 9562 text (OT-WIRE-405).
-  WireUuid? readUuid() {
+  /// Reads a uuid: the lowercase RFC 9562 text (OT-WIRE-405), as the `UuidValue` of `package:uuid`.
+  UuidValue? readUuid() {
     if (!_scanPlainText()) {
       return null;
     }
-    return parseUuidText(_input, _textStart, _textEnd) ??
-        _fail(WireReason.nonCanonicalText);
+    return isCanonicalUuidText(_input, _textStart, _textEnd)
+        ? UuidValue.raw(String.fromCharCodes(_input, _textStart, _textEnd))
+        : _fail(WireReason.nonCanonicalText);
   }
 
   /// Reads a date: `yyyy-MM-dd` (OT-WIRE-412).
@@ -291,15 +294,69 @@ final class JsonReader {
         return _fail(WireReason.unsortedKey);
       }
     }
+    if (!_readColon()) {
+      return null;
+    }
+    keys[_depth] = key;
+    return key;
+  }
+
+  /// Reads the key of an entry of a map whose keys are uuids and its `:` (OT-WIRE-513). The key is
+  /// judged as a uuid is: a string that is not the canonical lowercase text, or holds an escape, is
+  /// `non-canonical-text`, and a token that is not a string is `syntax`. Then it must ascend by its
+  /// 16 bytes, which is the order of the canonical texts: a key equal to the one before it is
+  /// `duplicate-key`, a lower one `unsorted-key`. Both are judged before the colon.
+  ///
+  /// Throws a [StateError] when no map is open: that is a caller bug, not an input.
+  UuidValue? readMapUuidKey() {
+    if (_depth == 0) {
+      throw StateError('No list or map is open.');
+    }
+    if (_finished) {
+      return null;
+    }
     if (_position >= _input.length) {
       return _fail(WireReason.underRead);
     }
-    if (_input[_position] != _colon) {
+    if (_input[_position] != _quote) {
       return _fail(WireReason.syntax);
     }
-    _position++;
-    keys[_depth] = key;
+    final key = readUuid();
+    if (key == null) {
+      return null;
+    }
+    final keys = _previousKeys ??= List<String?>.filled(maxWireDepth + 1, null);
+    final previous = keys[_depth];
+    if (previous != null) {
+      // The canonical lowercase texts of two uuids are as long as each other, with the hyphens in the
+      // same places, so the first difference is one hex digit, and the digits ascend as their values.
+      final order = previous.compareTo(key.uuid);
+      if (order == 0) {
+        return _fail(WireReason.duplicateKey);
+      }
+      if (order > 0) {
+        return _fail(WireReason.unsortedKey);
+      }
+    }
+    if (!_readColon()) {
+      return null;
+    }
+    keys[_depth] = key.uuid;
     return key;
+  }
+
+  /// Reads the `:` after a map key; false after a refusal.
+  bool _readColon() {
+    if (_position >= _input.length) {
+      _fail(WireReason.underRead);
+      return false;
+    }
+    if (_input[_position] != _colon) {
+      _fail(WireReason.syntax);
+      return false;
+    }
+    _position++;
+    return true;
   }
 
   /// Records a refusal that the caller found by judging a value this reader returned, such as an enum

@@ -1,5 +1,8 @@
 import 'dart:typed_data';
 
+import 'package:meta/meta.dart';
+import 'package:uuid/uuid_value.dart';
+
 import 'base64_text.dart';
 import 'binary_format.dart';
 import 'bits.dart';
@@ -22,8 +25,8 @@ import 'offset_date_time.dart';
 import 'uint128.dart';
 import 'uint64.dart';
 import 'utf8_text.dart';
+import 'uuid_text.dart';
 import 'wire_reason.dart';
-import 'wire_uuid.dart';
 
 /// The size of the string token `"$type"` in bytes, quotes included.
 const int _typeKeyLength = 7;
@@ -227,13 +230,28 @@ final class JsonWriter {
   }
 
   /// Writes a uuid as its lowercase RFC 9562 text in a string.
-  void writeUuid(WireUuid value) {
+  ///
+  /// The text is made from the 128 bits of the text the `UuidValue` of `package:uuid` holds, whatever
+  /// the case it was built with; a value whose text is no uuid (braces, no hyphens, a wrong length)
+  /// is `non-canonical-text` and nothing is written.
+  ///
+  /// A value built from uppercase text (`UuidValue.raw('A0000000-...')`) is written as the lowercase uuid
+  /// and reads back as the lowercase `UuidValue`, which is not equal to the original (`UuidValue` compares
+  /// its text): the wire has one form, and the writer never writes the caller's text (design lock D7). The
+  /// result must be checked.
+  @useResult
+  WireReason writeUuid(UuidValue value) {
+    final bits = uuidBitsOf(value);
+    if (bits == null) {
+      return WireReason.nonCanonicalText;
+    }
     _beginValue();
     _reserve(uuidTextLength + 2);
     _buffer[_length++] = 0x22;
-    formatUuidInto(value, _buffer, _length);
+    formatUuidInto(bits.$1, bits.$2, _buffer, _length);
     _length += uuidTextLength;
     _buffer[_length++] = 0x22;
+    return WireReason.none;
   }
 
   /// Writes a date as the string `yyyy-MM-dd`.
@@ -309,6 +327,46 @@ final class JsonWriter {
     }
     keys[_depth] = key;
     _writeKey(key, length);
+    return WireReason.none;
+  }
+
+  /// Writes the key of an entry of a map whose keys are uuids (OT-WIRE-513) as the canonical
+  /// lowercase text of a uuid, and its `:`; the value follows. Keys go out in strictly ascending order
+  /// of their 16 bytes, which is the order of their canonical texts: a key equal to the one before it
+  /// (by its bytes, so `ABC...` and `abc...` are one key) is `duplicate-key`, a lower one
+  /// `unsorted-key`, a value whose text is no uuid `non-canonical-text`, and nothing is written for a
+  /// refusal.
+  ///
+  /// Sort the keys of a `Map<UuidValue, V>` with [MapKeyOrder.compareUuid], never by `UuidValue.uuid`: the
+  /// text a `UuidValue` was built with does not sort like its bytes once a key was built in uppercase. A
+  /// key built from uppercase text is written as the lowercase uuid and reads back as the lowercase
+  /// `UuidValue`, which is not equal to the original (design lock D7); two keys of the same bits are
+  /// `duplicate-key`. The result must be checked.
+  ///
+  /// Throws a [StateError] when no map is open: that is a caller bug, not a value.
+  @useResult
+  WireReason writeMapUuidKey(UuidValue key) {
+    if (_depth == 0) {
+      throw StateError('No list or map is open.');
+    }
+    final bits = uuidBitsOf(key);
+    if (bits == null) {
+      return WireReason.nonCanonicalText;
+    }
+    final text = uuidTextOf(bits.$1, bits.$2);
+    final keys = _previousKeys ??= List<String?>.filled(maxWireDepth + 1, null);
+    final previous = keys[_depth];
+    if (previous != null) {
+      final order = previous.compareTo(text);
+      if (order == 0) {
+        return WireReason.duplicateKey;
+      }
+      if (order > 0) {
+        return WireReason.unsortedKey;
+      }
+    }
+    keys[_depth] = text;
+    _writeKey(text, uuidTextLength + 2);
     return WireReason.none;
   }
 

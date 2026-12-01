@@ -154,7 +154,6 @@ void main() {
       'WireEnums',
       'WireException',
       'WireReason',
-      'WireUuid',
       'ensureExactIntegers',
     ]);
   });

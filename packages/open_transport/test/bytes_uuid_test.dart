@@ -11,6 +11,7 @@ import 'dart:typed_data';
 
 import 'package:open_transport/open_transport.dart';
 import 'package:test/test.dart';
+import 'package:uuid/uuid_value.dart';
 
 import 'support/kind_codecs.dart';
 
@@ -28,7 +29,7 @@ Uint8List _jsonBytes(Uint8List value) {
   );
 }
 
-({WireUuid? value, WireReason reason}) _readJsonUuid(String text) {
+({UuidValue? value, WireReason reason}) _readJsonUuid(String text) {
   final reader = JsonReader(Uint8List.fromList(utf8.encode(text)));
   final value = reader.readUuid();
   return (
@@ -141,20 +142,21 @@ void main() {
       final bytes = Uint8List.fromList([
         for (var j = 0; j < 16; j++) random.nextInt(256),
       ]);
-      final value = WireUuid.fromBytes(bytes);
-      expect(bytesToHex(value.toBytes()), bytesToHex(bytes));
+      final value = UuidValue.fromByteList(bytes);
       final text = bytesToHex(bytes);
       final canonical =
           '${text.substring(0, 8)}-${text.substring(8, 12)}-${text.substring(12, 16)}-${text.substring(16, 20)}-${text.substring(20)}';
-      expect(value.toString(), canonical);
-      expect(WireUuid.parse(canonical), value);
-      final msgPack = (MessagePackWriter()..writeUuid(value)).toBytes();
+      expect(value.uuid, canonical);
+      final msgPackWriter = MessagePackWriter();
+      expect(msgPackWriter.writeUuid(value), WireReason.none);
+      final msgPack = msgPackWriter.toBytes();
       expect(bytesToHex(msgPack), 'd811$text');
       final reader = MessagePackReader(msgPack);
       expect(reader.readUuid(), value);
       expect(reader.finish(), WireReason.none);
-      final json = (JsonWriter()..writeUuid(value)).toBytes();
-      expect(utf8.decode(json), '"$canonical"');
+      final jsonWriter = JsonWriter();
+      expect(jsonWriter.writeUuid(value), WireReason.none);
+      expect(utf8.decode(jsonWriter.toBytes()), '"$canonical"');
       expect(_readJsonUuid('"$canonical"').value, value);
     }
   });
@@ -190,7 +192,7 @@ void main() {
           expect(read.reason, WireReason.nonCanonicalText, reason: text);
         } else {
           accepted++;
-          expect(read.value.toString(), text);
+          expect(read.value!.uuid, text);
         }
       }
       expect(accepted, greaterThan(1000));
@@ -201,9 +203,11 @@ void main() {
         'urn:uuid:123e4567-e89b-42d3-a456-426614174000',
         '123e4567-e89b-42d3-a456-42661417400',
         '123e4567-e89b-42d3-a456-4266141740000',
+        '123e4567-e89b-42d3-a456-42661417400\\u0030',
       ]) {
-        expect(_readJsonUuid('"$text"').reason, WireReason.nonCanonicalText);
-        expect(() => WireUuid.parse(text), throwsA(isA<WireException>()));
+        final read = _readJsonUuid('"$text"');
+        expect(read.value, isNull, reason: text);
+        expect(read.reason, WireReason.nonCanonicalText, reason: text);
       }
     },
   );
@@ -238,18 +242,95 @@ void main() {
     expect(read('d811${zeros}00'), WireReason.trailingBytes);
   });
 
-  test('uuid: ordering is by the unsigned bytes, equality by value', () {
-    final low = WireUuid.parse('00000000-0000-0000-0000-000000000001');
-    final high = WireUuid.parse('80000000-0000-0000-0000-000000000000');
-    final max = WireUuid.parse('ffffffff-ffff-ffff-ffff-ffffffffffff');
-    expect(low.compareTo(high), lessThan(0));
-    expect(high.compareTo(max), lessThan(0));
-    expect(max.compareTo(low), greaterThan(0));
-    expect(low.compareTo(WireUuid.parse(low.toString())), 0);
-    expect(low, WireUuid.parse(low.toString()));
-    expect(low.hashCode, WireUuid.parse(low.toString()).hashCode);
-    expect(WireUuid.nil.toString(), '00000000-0000-0000-0000-000000000000');
-    expect(() => WireUuid.fromBytes(Uint8List(15)), throwsRangeError);
-    expect(() => WireUuid.fromBytes(Uint8List(17)), throwsRangeError);
+  test('uuid: the writer writes the canonical form from the 128 bits however the value was built', () {
+    const canonical = '123e4567-e89b-42d3-a456-426614174000';
+    final built = [
+      UuidValue.fromString(canonical),
+      UuidValue.fromString(canonical.toUpperCase()),
+      // UuidValue.raw takes the text as it is: uppercase is a valid uuid text there
+      UuidValue.raw(canonical.toUpperCase()),
+      UuidValue.fromByteList(hexToBytes(canonical.replaceAll('-', ''))),
+      const UuidValue.raw('123E4567-e89b-42D3-a456-426614174000'),
+    ];
+    for (final value in built) {
+      final msgPack = MessagePackWriter();
+      expect(msgPack.writeUuid(value), WireReason.none);
+      expect(
+        bytesToHex(msgPack.toBytes()),
+        'd811123e4567e89b42d3a456426614174000',
+      );
+      final json = JsonWriter();
+      expect(json.writeUuid(value), WireReason.none);
+      expect(utf8.decode(json.toBytes()), '"$canonical"');
+    }
+    // A value whose text is no uuid is refused and nothing is written; it is never repaired.
+    for (final text in [
+      '{123e4567-e89b-42d3-a456-426614174000}',
+      '123e4567e89b42d3a456426614174000',
+      'urn:uuid:123e4567-e89b-42d3-a456-426614174000',
+      '123e4567-e89b-42d3-a456-42661417400',
+      '123e4567-e89b-42d3-a456-4266141740000',
+      '123e4567-e89b-42d3-a456-42661417400g',
+      '123e4567_e89b-42d3-a456-426614174000',
+      '',
+    ]) {
+      final msgPack = MessagePackWriter();
+      expect(
+        msgPack.writeUuid(UuidValue.raw(text)),
+        WireReason.nonCanonicalText,
+      );
+      expect(msgPack.length, 0);
+      final json = JsonWriter();
+      expect(json.writeUuid(UuidValue.raw(text)), WireReason.nonCanonicalText);
+      expect(json.length, 0);
+    }
   });
+
+  test('uuid: a value read is equal to, and hashes like, the value built from its canonical text', () {
+    const canonical = '80000000-0000-0000-0000-00000000000a';
+    final read = MessagePackReader(
+      hexToBytes('d8118000000000000000000000000000000a'),
+    ).readUuid();
+    expect(read, UuidValue.fromString(canonical));
+    expect(read.hashCode, UuidValue.fromString(canonical).hashCode);
+    expect(
+      read,
+      UuidValue.fromByteList(hexToBytes(canonical.replaceAll('-', ''))),
+    );
+    expect(_readJsonUuid('"$canonical"').value, read);
+  });
+
+  test(
+    'uuid: the order of the 16 bytes is the order of the canonical texts',
+    () {
+      // OT-WIRE-513: a key is compared by its bytes on both wires, and the text order is the same order.
+      final random = Random(15);
+      int byBytes(Uint8List a, Uint8List b) {
+        for (var i = 0; i < 16; i++) {
+          if (a[i] != b[i]) {
+            return a[i] < b[i] ? -1 : 1;
+          }
+        }
+        return 0;
+      }
+
+      Uint8List randomBytes() => Uint8List.fromList([
+        for (var j = 0; j < 16; j++)
+          // many equal prefixes and bytes at both ends of the range
+          random.nextInt(4) == 0
+              ? random.nextInt(256)
+              : [0, 0x7f, 0x80, 0xff][random.nextInt(4)],
+      ]);
+      for (var i = 0; i < 50000; i++) {
+        final a = randomBytes();
+        final b = randomBytes();
+        expect(
+          UuidValue.fromByteList(a).uuid
+              .compareTo(UuidValue.fromByteList(b).uuid)
+              .sign,
+          byBytes(a, b),
+        );
+      }
+    },
+  );
 }

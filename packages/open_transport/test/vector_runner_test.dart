@@ -125,11 +125,11 @@ void main() {
     },
   );
 
-  test('objects.json: all 188 cases pass on both wires', () {
+  test('objects.json: all 192 cases pass on both wires', () {
     final report = reports['objects.json']!;
     expect(report.failures, isEmpty, reason: report.failures.join('\n'));
-    expect(report.total, 188);
-    expect(report.passed, 188);
+    expect(report.total, 192);
+    expect(report.passed, 192);
     expect(report.pending, 0);
     expect(report.outOfScope, 0);
   });

@@ -1,5 +1,11 @@
-/// The order of map keys on the wire (OT-WIRE-511): ascending by the unsigned bytes of the keys'
-/// UTF-8 encoding, which is the order of their Unicode code points.
+import 'package:uuid/uuid_value.dart';
+
+import 'bits.dart';
+import 'uuid_text.dart';
+
+/// The order of map keys on the wire (OT-WIRE-511, OT-WIRE-513): ascending by the unsigned bytes of the
+/// keys' UTF-8 encoding, which is the order of their Unicode code points, and for a map with uuid keys
+/// by the 16 unsigned bytes of the uuid ([compareUuid]).
 ///
 /// A Dart `String` compares by UTF-16 code unit, which differs for a supplementary character against
 /// U+E000 to U+FFFF, so a writer that sorts the keys of a `Map` sorts with [compare].
@@ -24,5 +30,31 @@ abstract final class MapKeyOrder {
       return a < b ? -1 : 1;
     }
     return left.length.compareTo(right.length);
+  }
+
+  /// Compares two uuid keys by their 16 bytes as unsigned values, first byte first (OT-WIRE-513): negative
+  /// when [left] sorts first, zero when they hold the same 128 bits, positive when [right] sorts first.
+  ///
+  /// A writer that sorts the keys of a `Map<UuidValue, V>` sorts with this and never with `UuidValue.uuid`:
+  /// a `UuidValue` keeps the text it was built with, and the text of `B0000000-...` sorts before that of
+  /// `a0000000-...` although its bytes sort after. Two values that differ only in the case of their text
+  /// are one key (zero), and `writeMapUuidKey` refuses the second as `duplicate-key`. A value whose text
+  /// is no uuid sorts before every uuid, and two such values by their text, so a sort never throws; the
+  /// writer then refuses it as `non-canonical-text`.
+  static int compareUuid(UuidValue left, UuidValue right) {
+    final a = uuidBitsOf(left);
+    final b = uuidBitsOf(right);
+    if (a == null || b == null) {
+      return a == null && b == null
+          ? left.uuid.compareTo(right.uuid)
+          : (a == null ? -1 : 1);
+    }
+    if (a.$1 != b.$1) {
+      return unsignedLess(a.$1, b.$1) ? -1 : 1;
+    }
+    if (a.$2 != b.$2) {
+      return unsignedLess(a.$2, b.$2) ? -1 : 1;
+    }
+    return 0;
   }
 }

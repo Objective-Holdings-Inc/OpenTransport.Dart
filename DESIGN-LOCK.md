@@ -1,5 +1,5 @@
 ---
-lockVersion: 2
+lockVersion: 3
 date: 2026-12-01
 owner: the repository owner
 built: false
@@ -82,7 +82,21 @@ guard exists yet.
   (relayed by the Orchestrator, 2026-12-01 07:50 EST; the relay gives the answers, not a sentence to quote, `OpenTransport` D19).
 - Date: 2026-12-01
 - Ports: `OpenTransport` DESIGN-LOCK D17, D19
-- Guard: `packages/open_transport/test/vector_runner_test.dart::objects.json: all 188 cases pass on both wires`
+- Guard: `packages/open_transport/test/vector_runner_test.dart::objects.json: all 192 cases pass on both wires`
+- Status: LOCKED
+
+### D7. A uuid is `package:uuid` `UuidValue`, a map may have uuid keys
+
+- Decision: the Dart type of the `uuid` kind is the `UuidValue` of `package:uuid`, in the generated clients and in this package
+  itself (`readUuid`, `writeUuid`, and the keys of a map, `readMapUuidKey` and `writeMapUuidKey`); the package's own `WireUuid`
+  and the `open_transport_uuid_value` adapter are gone. The reader accepts the ext `0x11` and the canonical lowercase text
+  only and refuses every other spelling (`non-canonical-text`, and the ext reasons); the writer writes the canonical lowercase
+  text from the 128 bits however the value was built. A map has `string` or `uuid` keys (`OpenTransport` OT-WIRE-513): a
+  uuid key is the ext `0x11` on MessagePack and the canonical text on JSON, in strictly ascending order of the 16 bytes.
+- Owner words: "It's non-optional. String over the wire but strong types in every client that can represent them." and "it also means that C# gets Guids, of course, not strings, on clients that are generated from the spec file." and "OpenTransport has both Dart and C# client implementations that read the spec JSON file and generate clients from it. Both use UuidValue and Guid respectively automatically as the deserialization types." and "The OpenTransport code should require strong types where the language supports it. Dart and C# do." (relayed by the Orchestrator, 2026-12-01; owner words as relayed; `OpenTransport` D20)
+- Date: 2026-12-01
+- Ports: `OpenTransport` DESIGN-LOCK D20, D21 (generated DTOs are immutable: this package's value types stay immutable, and nothing else changes here)
+- Guard: `packages/open_transport/test/uuid_key_map_test.dart`; `packages/open_transport/test/bytes_uuid_test.dart`; `packages/open_transport/test/vector_runner_test.dart::wire.json: every case passes and none is skipped`
 - Status: LOCKED
 
 ## Change records
@@ -100,3 +114,11 @@ guard exists yet.
   2026-12-01 07:50 EST). Adds D6; D2 is unchanged (no vector is marked `pending-owner` any more).
 - Evidence: `objects.json` 188 of 188 passed (spec `85ec7c5`), 0 pending-owner, 0 failed, on the Dart VM and on dart2wasm; the other vector files keep
   their counts.
+
+### C3. `UuidValue` and uuid map keys
+
+- Date: 2026-12-01
+- Owner instruction: the four sentences quoted under D7 (`OpenTransport` lock 11, change record C11; relayed by the Orchestrator, 2026-12-01).
+- Change: adds D7. `WireUuid` and `packages/open_transport_uuid_value` are removed; the objects count in the D6 guard is 192.
+- Evidence: `wire.json` 314 of 314, `objects.json` 192 of 192, the other files unchanged, 0 pending-owner, 0 failed, on the Dart VM and on dart2wasm;
+  `generator-diagnostics.json` 30 of 30; the dart2js refusal test 2 of 2.

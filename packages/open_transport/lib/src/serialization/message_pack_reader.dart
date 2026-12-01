@@ -1,5 +1,7 @@
 import 'dart:typed_data';
 
+import 'package:uuid/uuid_value.dart';
+
 import 'bits.dart';
 import 'decimal128.dart';
 import 'decimal32.dart';
@@ -18,8 +20,8 @@ import 'offset_date_time.dart';
 import 'uint128.dart';
 import 'uint64.dart';
 import 'utf8_text.dart';
+import 'uuid_text.dart';
 import 'wire_reason.dart';
-import 'wire_uuid.dart';
 
 const int _nil = 0xc0;
 const int _neverUsed = 0xc1;
@@ -311,14 +313,14 @@ final class MessagePackReader {
     return bytes;
   }
 
-  /// Reads a uuid (fixext 16, code 0x11, 16 bytes in RFC 9562 order).
-  WireUuid? readUuid() {
+  /// Reads a uuid (fixext 16, code 0x11, 16 bytes in RFC 9562 order) as the `UuidValue` of
+  /// `package:uuid` that holds the canonical lowercase text of those bytes (OT-WIRE-404).
+  UuidValue? readUuid() {
     final offset = _readFixext(_fixext16, _extUuid);
     return offset < 0
         ? null
-        : WireUuid.fromParts(
-            _data.getInt64(offset),
-            _data.getInt64(offset + 8),
+        : UuidValue.raw(
+            uuidTextOf(_data.getInt64(offset), _data.getInt64(offset + 8)),
           );
   }
 
@@ -380,8 +382,7 @@ final class MessagePackReader {
     if (key == null) {
       return null;
     }
-    final keys = _previousKeys ??= List<String?>.filled(maxWireDepth + 1, null);
-    final previous = keys[_depth];
+    final previous = _previousKey();
     if (previous != null) {
       final order = MapKeyOrder.compare(previous, key);
       if (order == 0) {
@@ -391,9 +392,44 @@ final class MessagePackReader {
         return _fail(WireReason.unsortedKey);
       }
     }
-    keys[_depth] = key;
+    _previousKeys![_depth] = key;
     return key;
   }
+
+  /// Reads the key of an entry of a map whose keys are uuids (OT-WIRE-513): a `fixext 16` with code
+  /// 0x11, judged as a uuid is (`wrong-type` for a `str`, an integer or `bin`, `null-not-allowed` for
+  /// `c0`, `ext-mismatch` for another code, `length` for another width, `under-read`), then in
+  /// strictly ascending order of the 16 bytes, which is the order of the canonical texts: a key equal
+  /// to the one before it is `duplicate-key`, a lower one `unsorted-key`.
+  ///
+  /// Throws a [StateError] when no map is open: that is a caller bug, not an input.
+  UuidValue? readMapUuidKey() {
+    if (_depth == 0) {
+      throw StateError('No list or map is open.');
+    }
+    final key = readUuid();
+    if (key == null) {
+      return null;
+    }
+    final previous = _previousKey();
+    if (previous != null) {
+      // The canonical lowercase texts of two uuids are as long as each other, with the hyphens in the
+      // same places, so the first difference is one hex digit, and the digits ascend as their values.
+      final order = previous.compareTo(key.uuid);
+      if (order == 0) {
+        return _fail(WireReason.duplicateKey);
+      }
+      if (order > 0) {
+        return _fail(WireReason.unsortedKey);
+      }
+    }
+    _previousKeys![_depth] = key.uuid;
+    return key;
+  }
+
+  /// The last key read at the open map level, or null before the first.
+  String? _previousKey() =>
+      (_previousKeys ??= List<String?>.filled(maxWireDepth + 1, null))[_depth];
 
   /// Closes the list or map that the last unclosed [readArrayHeader] or [readMapHeader] opened.
   ///

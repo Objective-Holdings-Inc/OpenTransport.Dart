@@ -78,7 +78,7 @@ refuse returns the `WireReason` and writes nothing.
 | `boolean` | `bool` | `c2` / `c3`, `false` / `true` |
 | `string` | `String` | `str` in the shortest header (strict UTF-8), a JSON string with the canonical escapes |
 | `bytes` | `Uint8List` | `bin` in the shortest header, padded standard base64 |
-| `uuid` | `WireUuid` | two 64-bit patterns; fixext 16 code `0x11`, lowercase canonical text |
+| `uuid` | `UuidValue` (`package:uuid`) | fixext 16 code `0x11`, lowercase canonical text; the reader returns the canonical lowercase value |
 | `date` | `LocalDate` | year, month, day; the text `yyyy-MM-dd` |
 | `time` | `LocalTime` | microseconds since midnight; the text `HH:mm:ss.ffffff` |
 | `datetime` | `OffsetDateTime` | UTC epoch microseconds and offset minutes; strict RFC 3339 text with 6 fraction digits |
@@ -100,7 +100,14 @@ reader.endContainer();                            // readArrayNext closes the li
   reader, and an `under-read` is recorded when no byte is left. The writers have `writeNull()`.
 - **Maps.** `readMapKey()` and `writeMapKey(key)` judge the order against the previous key of their level (kept by the
   reader or writer), `MapKeyOrder.compare` orders keys by UTF-8 bytes. `readObjectStart` / `readObjectNext` and
-  `writeObjectStart` / `writeObjectEnd` are the JSON braces.
+  `writeObjectStart` / `writeObjectEnd` are the JSON braces. A map with uuid keys (OT-WIRE-513) uses `readMapUuidKey()`
+  and `writeMapUuidKey(UuidValue)` instead: the key is judged as a uuid, then against the previous key by its 16 bytes
+  (the order of the canonical texts), and the key of a `Map<UuidValue, V>` is the `UuidValue` itself. Sort the keys of such a map
+  with `MapKeyOrder.compareUuid`, which compares the 16 bytes as unsigned values; never by `UuidValue.uuid`, because a
+  `UuidValue` keeps the text it was built with and `B0...` sorts before `a0...` as text but after it by its bytes. Two keys of
+  the same bits are `duplicate-key`. `writeUuid` and `writeMapUuidKey` are `@useResult`: they return a `WireReason`, and a
+  value built from uppercase text is written as the lowercase uuid and reads back as the lowercase `UuidValue`, which is not
+  equal to the original (design lock D7).
 - **Depth.** Every list and map opens one level; the 65th is `depth`, judged at the header (MessagePack, after the header
   checks of OT-WIRE-007) or at the bracket (JSON), on write with nothing written (OT-WIRE-600, 603).
 - **Counts.** A header whose count needs more bytes than remain is `under-read` before anything is allocated
@@ -112,7 +119,7 @@ reader.endContainer();                            // readArrayNext closes the li
   `OffsetDateTime.utcEpochMicroseconds` and `offsetMinutes` are the exact conversions; a finer value is refused where it
   is built (`fromNanosecondOfDay`, `fromEpochNanoseconds`). `DateTimeToWire`, `OffsetDateTimeToDart` and `LocalDateToDart`
   are the one named place where a `DateTime` appears.
-- **The uuid type holds no uuid package.** `package:open_transport_uuid_value` converts to and from `UuidValue`.
+- **The uuid type is `UuidValue` of `package:uuid`** (design lock D7, `OpenTransport` D20): `WireUuid` and the adapter package are gone, and the package depends on `package:uuid`.
 - **Public surface.** `JsonNumberWriter` is now `JsonWriter` (one buffer, every kind); `JsonNumberReader` stays as the
   judge of one number token that `JsonReader` calls.
 

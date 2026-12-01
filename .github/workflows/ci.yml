@@ -56,9 +56,6 @@ jobs:
       - name: Test on the Dart VM
         working-directory: packages/open_transport
         run: dart test
-      - name: Test the uuid seam
-        working-directory: packages/open_transport_uuid_value
-        run: dart test
       - name: Test on dart2wasm
         if: ${{ matrix.os == 'ubuntu-latest' }}
         working-directory: packages/open_transport

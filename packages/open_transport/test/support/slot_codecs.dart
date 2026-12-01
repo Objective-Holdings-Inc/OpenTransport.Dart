@@ -1,4 +1,5 @@
 import 'package:open_transport/open_transport.dart';
+import 'package:uuid/uuid_value.dart';
 
 import 'catalog.dart';
 import 'kind_codecs.dart';
@@ -37,12 +38,13 @@ final class MapValue {
   /// Creates a map value.
   const MapValue(this.entries);
 
-  /// The key and value of each entry, in wire order.
-  final List<(String, Object)> entries;
+  /// The key and value of each entry, in wire order: the key is a `String` for a map with `string`
+  /// keys and a `UuidValue` for a map with `uuid` keys.
+  final List<(Object, Object)> entries;
 }
 
-/// The codec of the slot a vector names: a scalar kind, `list<T>`, `map<T>` or `nullable<T>` of
-/// another slot, the `list<json>` and `map<json>` of the depth vectors, the `json` kind, and with a
+/// The codec of the slot a vector names: a scalar kind, `list<T>`, `map<T>` (string keys),
+/// `map<uuid,T>` or `nullable<T>` of another slot, the `list<json>` and `map<json>` of the depth vectors, the `json` kind, and with a
 /// [catalog] its enums, flags, objects, generics and unions. Null when this package has none.
 KindCodec? slotCodec(String kind, String? slot, [Catalog? catalog]) =>
     codecOf(TypeExpr.parse(slot ?? kind), catalog);
@@ -57,6 +59,13 @@ KindCodec? codecOf(TypeExpr expr, Catalog? catalog) {
       case 'map':
         return _nestedTree(isMap: true);
     }
+  }
+  if (expr.name == 'map' && args.length == 2) {
+    // The only key kinds are string (the one-argument form) and uuid (OT-WIRE-511, 513, 514).
+    final value = args.first.name == 'uuid' && args.first.args.isEmpty
+        ? codecOf(args.last, catalog)
+        : null;
+    return value == null ? null : _map(value, uuidKeys: true);
   }
   switch (expr.name) {
     case 'list' || 'map' || 'nullable':
@@ -188,7 +197,7 @@ KindCodec _list(KindCodec element) => KindCodec(
   },
 );
 
-KindCodec _map(KindCodec element) => KindCodec(
+KindCodec _map(KindCodec element, {bool uuidKeys = false}) => KindCodec(
   parse: (v) => MapValue([
     if (v.containsKey('nested'))
       for (final child in _nestedChild(v, isMap: true))
@@ -196,7 +205,11 @@ KindCodec _map(KindCodec element) => KindCodec(
     else
       for (final member in v['members']! as List<Object?>)
         (
-          (member! as Map<String, Object?>)['name']! as String,
+          uuidKeys
+              ? UuidValue.raw(
+                  (member! as Map<String, Object?>)['name']! as String,
+                )
+              : (member! as Map<String, Object?>)['name']! as String,
           element.parse(
             (member as Map<String, Object?>)['value']! as Map<String, Object?>,
           ),
@@ -206,7 +219,9 @@ KindCodec _map(KindCodec element) => KindCodec(
     final entries = (v as MapValue).entries;
     var reason = w.writeMapHeader(entries.length);
     for (var i = 0; reason == WireReason.none && i < entries.length; i++) {
-      reason = w.writeMapKey(entries[i].$1);
+      reason = uuidKeys
+          ? w.writeMapUuidKey(entries[i].$1 as UuidValue)
+          : w.writeMapKey(entries[i].$1 as String);
       if (reason == WireReason.none) {
         reason = element.writeMsgPack(w, entries[i].$2);
       }
@@ -221,9 +236,9 @@ KindCodec _map(KindCodec element) => KindCodec(
     if (count == null) {
       return null;
     }
-    final entries = <(String, Object)>[];
+    final entries = <(Object, Object)>[];
     for (var i = 0; i < count; i++) {
-      final key = r.readMapKey();
+      final key = uuidKeys ? r.readMapUuidKey() : r.readMapKey();
       final value = key == null ? null : element.readMsgPack(r);
       if (value == null) {
         return null;
@@ -237,7 +252,9 @@ KindCodec _map(KindCodec element) => KindCodec(
     final entries = (v as MapValue).entries;
     var reason = w.writeObjectStart();
     for (var i = 0; reason == WireReason.none && i < entries.length; i++) {
-      reason = w.writeMapKey(entries[i].$1);
+      reason = uuidKeys
+          ? w.writeMapUuidKey(entries[i].$1 as UuidValue)
+          : w.writeMapKey(entries[i].$1 as String);
       if (reason == WireReason.none) {
         reason = element.writeJson(w, entries[i].$2);
       }
@@ -249,9 +266,9 @@ KindCodec _map(KindCodec element) => KindCodec(
   },
   readJson: (r) {
     var more = r.readObjectStart();
-    final entries = <(String, Object)>[];
+    final entries = <(Object, Object)>[];
     while (more != null && more) {
-      final key = r.readMapKey();
+      final key = uuidKeys ? r.readMapUuidKey() : r.readMapKey();
       final value = key == null ? null : element.readJson(r);
       if (value == null) {
         return null;

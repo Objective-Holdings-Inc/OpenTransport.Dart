@@ -2,6 +2,14 @@
 
 ## 0.1.0
 
+- A uuid is the `UuidValue` of `package:uuid` (OpenTransport design lock D20): `readUuid` returns it and `writeUuid`
+  takes it, and `WireUuid` and the `open_transport_uuid_value` package are gone. The reader accepts the ext `0x11` and the
+  canonical lowercase text only; the writer writes the canonical lowercase text from the 128 bits however the value was
+  built (a value whose text is no uuid is `non-canonical-text`, and `writeUuid` returns the `WireReason` now). A map may
+  have uuid keys (OT-WIRE-513): `MessagePackReader.readMapUuidKey`, `JsonReader.readMapUuidKey`,
+  `MessagePackWriter.writeMapUuidKey` and `JsonWriter.writeMapUuidKey` judge the key as a uuid, then its order by the 16
+  bytes (sort a `Map<UuidValue, V>` with `MapKeyOrder.compareUuid`, never by the text a `UuidValue` was built with). The
+  uuid writers are `@useResult`. The package depends on `package:uuid` and `package:meta`.
 - Objects, unions and `json` values on MessagePack (OpenTransport design lock D19): `MessagePackReader.beginObject`,
   `readUnionStart` and `readJsonValue`, `MessagePackWriter.writeUnionStart` and `writeJsonValue`. An object is an array of one
   item per member in position order, a union is `[case rank, members...]`, a `json` tree is a MessagePack value tree. Both

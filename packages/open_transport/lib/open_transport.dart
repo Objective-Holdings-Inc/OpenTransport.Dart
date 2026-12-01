@@ -2,7 +2,8 @@
 ///
 /// This library holds the strict value codecs: the IEEE 754 value types (integers of 64 and 128
 /// bits, binary16, binary32 and binary128 floats, decimal32, decimal64 and decimal128), the exact
-/// decimal arithmetic, the value types of the uuid, date, time and datetime kinds, and the strict
+/// decimal arithmetic, the value types of the date, time and datetime kinds (a uuid is the `UuidValue` of
+/// `package:uuid`, a map key too), and the strict
 /// MessagePack and JSON readers and writers for booleans, numbers, strings, bytes, uuids, dates and
 /// times, lists, maps and nullables. Every type has exactly one wire form; a reader refuses every
 /// other form with a named `WireReason`, and nothing is configurable (design lock D10).
@@ -47,4 +48,3 @@ export 'src/serialization/wire_duration.dart' show WireDuration;
 export 'src/serialization/wire_enums.dart' show WireEnums;
 export 'src/serialization/wire_exception.dart' show WireException;
 export 'src/serialization/wire_reason.dart' show WireReason;
-export 'src/serialization/wire_uuid.dart' show WireUuid;

@@ -141,7 +141,9 @@ final RegExp _wireName = RegExp(r'^[a-z][A-Za-z0-9]*$');
 /// outside it (`invalid-case-id`, the id of a case is a wire name too), a negative order (`negative-order`),
 /// two members of one level with the same order (`duplicate-order`), a wire name twice in one
 /// inheritance chain (`duplicate-member-name`), then the positions the catalog carries
-/// (`invalid-position`: any member has one and they differ from the ranks).
+/// (`invalid-position`: any member has one and they differ from the ranks). A map whose key is of any
+/// kind other than `string` or `uuid`, anywhere in the type expression of a member, is
+/// `invalid-map-key` (OT-WIRE-514).
 String? diagnose(List<TypeDecl> types, {List<UnionDecl> unions = const []}) {
   final byName = {for (final t in types) t.name: t};
   for (final type in types) {
@@ -179,6 +181,13 @@ String? diagnose(List<TypeDecl> types, {List<UnionDecl> unions = const []}) {
     }
   }
   for (final type in types) {
+    for (final m in type.members) {
+      if (_hasInvalidMapKey(TypeExpr.parse(m.type))) {
+        return 'invalid-map-key';
+      }
+    }
+  }
+  for (final type in types) {
     final ranked = memberOrder(type.name, byName);
     final carried = [
       for (final m in type.members)
@@ -197,6 +206,18 @@ String? diagnose(List<TypeDecl> types, {List<UnionDecl> unions = const []}) {
     }
   }
   return null;
+}
+
+/// Whether [expr] holds a `map` whose key is of a kind other than `string` (the one-argument form)
+/// or `uuid`, at any depth. A key is a kind, never a type parameter or a type with arguments.
+bool _hasInvalidMapKey(TypeExpr expr) {
+  if (expr.name == 'map' && expr.args.length == 2) {
+    final key = expr.args.first;
+    if (key.args.isNotEmpty || (key.name != 'string' && key.name != 'uuid')) {
+      return true;
+    }
+  }
+  return expr.args.any(_hasInvalidMapKey);
 }
 
 /// An enum or flags type of the fixture.

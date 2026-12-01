@@ -110,7 +110,8 @@ and passed on the VM and on dart2wasm); `ieee.json` 488, `json-numbers.json` 170
 
 ### S4b findings in the spec repository
 
-- **S4b-F1, `slots.json` names `UuidValue` as the Dart uuid type.** The owner ruling is an own codec with no
+- **S4b-F1, `slots.json` names `UuidValue` as the Dart uuid type.** (Superseded by ST1 below: the wire type is `UuidValue`.)
+  The owner ruling is an own codec with no
   `package:uuid` on the wire path, so the wire type is `WireUuid` (a value over the 16 bytes) and the Dart column should
   say so. `UuidValue` stays the application type: the optional package `open_transport_uuid_value` converts both ways
   (see S4b-8). The `datetime` note ("UTC DateTime + offset minutes") should read "UTC epoch microseconds + offset
@@ -162,7 +163,8 @@ and passed on the VM and on dart2wasm); `ieee.json` 488, `json-numbers.json` 170
   what is out of order.
 - **S4b-7, strings and bytes are copies.** `readString` decodes (after one validating pass) and `readBytes` copies, so a
   value never aliases the input buffer.
-- **S4b-8, the uuid seam is a separate package.** `packages/open_transport_uuid_value` depends on `open_transport` and
+- **S4b-8, the uuid seam is a separate package.** (Superseded by ST1: the package is removed.)
+  `packages/open_transport_uuid_value` depends on `open_transport` and
   `package:uuid` and holds two extension methods, `WireUuid.toUuidValue()` and `UuidValue.toWireUuid()`. Both go through
   the canonical lowercase text, so a `UuidValue` built with `UuidValue.raw` from another spelling is refused, not
   normalised. `open_transport` has no dependency on a uuid package.
@@ -334,3 +336,40 @@ The `Wide20` MessagePack read is bound by the 10 `String` allocations. The tree 
 value and the lists, and checks every key against its predecessor (`dart:convert`'s `jsonDecode` of the same JSON text, as a yardstick only,
 takes about 3700 ns on the VM and 7400 ns on dart2wasm, so the MessagePack tree read is about 1.3 times slower than that on the
 VM and 1.3 times faster on dart2wasm).
+
+## ST1: `UuidValue` everywhere and uuid map keys (spec `OpenTransport` lock 11, D20 and D21)
+
+Evidence at spec `wp/st1-strong-types`: `wire.json` 314 and `objects.json` 192 of their cases pass, `generator-diagnostics.json`
+30 of 30 are judged as the file says, on the Dart VM and on dart2wasm (the dart2js refusal test passes, 2 of 2).
+
+- **ST1-1, `WireUuid` retires, `UuidValue` is the type.** `package:uuid` is a dependency of `open_transport` (a plain value
+  type, not a codec: the wire path still has no third-party decoder). `readUuid` returns a `UuidValue` that holds the
+  canonical lowercase text; `writeUuid` takes one and returns a `WireReason`. `packages/open_transport_uuid_value` is
+  deleted: its two conversions have nothing left to convert, and an empty package would be a filler layer. The CI step that tested that package is removed from `.github/workflows/ci.yml`.
+- **ST1-2, the writer takes the 128 bits from the text, in either case.** `UuidValue.raw` takes any string and
+  `UuidValue.toBytes` repairs or zero-fills a wrong one, so the writer does not use it: it reads the 36 characters itself
+  (hyphens in place, hex digits of either case) and writes the canonical lowercase form from the bits. A value built with
+  `UuidValue.raw` from uppercase text is therefore written lowercase; a text that is no uuid (braces, no hyphens, a wrong
+  length, a non-hex character) is `non-canonical-text` and nothing is written, never repaired. Default: as stated (the
+  instruction of the task, "canonical lowercase from the 16 bytes regardless of how the UuidValue was built"). If flipped to
+  refuse every non-lowercase `UuidValue` (as the retired adapter did): one condition in `uuidBitsOf`.
+- **ST1-3, equality and hashing.** `UuidValue` compares and hashes its string, so a value read (always canonical lowercase)
+  equals `UuidValue.fromString` of the same text, and a map keyed by `UuidValue` finds it. Two keys that hold the same bits
+  in different case are two entries of a Dart `Map` and one key on the wire: the writer refuses the second as
+  `duplicate-key` (by its bytes), which is what a sorted write of such a map needs.
+- **ST1-4, the key readers and writers.** `readMapUuidKey` and `writeMapUuidKey` keep the previous key of the level as its
+  canonical text and compare texts: for two canonical texts that is the comparison of the 16 bytes (OT-WIRE-513 proves it, and
+  `test/bytes_uuid_test.dart` checks it for 50000 random pairs with the bytes 0x00, 0x7f, 0x80 and 0xff). A byte above 0x7f
+  sorts after a byte below it, which a signed comparison would get wrong; two vectors per wire pin it.
+- **ST1-5, the test interpreter.** `slotCodec` parses `map<uuid,V>` (the key written first); `MapValue` keys are a `String`
+  or a `UuidValue`. The runner's `diagnose` judges `invalid-map-key` for any map key other than `string` or `uuid`, nested
+  anywhere in a member type.
+- **ST1-6, performance.** One rerun of `benchmark/objects_benchmark.dart` on the VM, load about 15: write `Flat5` 1317 ns (JSON)
+  and 89 ns (MessagePack), read `Flat5` 2892 and 158, read union `Shape` 399 and 106, read `json` tree 9417 and 5182. The
+  figures of S4c above are within the noise of the machine (the objects hold no uuid); the one change on the map-key path is a
+  helper that returns the previous key.
+- **ST1-7, the key order is exported (review round 1).** `MapKeyOrder.compareUuid(UuidValue, UuidValue)` compares the 16 bytes as
+  unsigned values; the raw text of a `UuidValue` is not an order (`B0...` sorts before `a0...` as text). A value whose text is
+  no uuid sorts before every uuid so a sort never throws. `writeUuid` and `writeMapUuidKey` are `@useResult` (`package:meta`
+  becomes a dependency); the other writers keep their pre-existing signatures. A key built from uppercase text is written
+  lowercase and reads back unequal to the original (design lock D7), stated on both writers.

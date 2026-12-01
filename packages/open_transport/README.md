@@ -17,9 +17,10 @@ The numeric core:
 - A strict MessagePack reader and writer (`MessagePackReader`, `MessagePackWriter`) and a lossless
   strict JSON reader and writer (`JsonReader`, `JsonWriter`, with `JsonNumberReader` as the judge of one
   number token).
-- Value types with no `DateTime` and no uuid package behind them: `LocalDate`, `LocalTime`, `OffsetDateTime`
-  and `WireUuid`. Decimals compare and hash by value (`1.50 == 1.5`); `sameDatum` is the identity of the bits.
-  `package:open_transport_uuid_value` converts `WireUuid` to and from `UuidValue`.
+- Value types with no `DateTime` behind them: `LocalDate`, `LocalTime` and `OffsetDateTime`. A uuid is the
+  `UuidValue` of `package:uuid`, as a member and as a map key: the reader returns the canonical lowercase value, and the
+  writer writes the canonical lowercase text from the 128 bits whatever the case the value was built with. Decimals
+  compare and hash by value (`1.50 == 1.5`); `sameDatum` is the identity of the bits.
 
 Every type has exactly one wire form. A reader returns null and sets a named `WireReason` for every
 other form; nothing is configurable.
