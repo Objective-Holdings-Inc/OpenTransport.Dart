@@ -247,7 +247,8 @@ final class JsonReader {
   /// ended and been closed.
   bool? readArrayNext() => _readContainerNext(_closeBracket);
 
-  /// Reads the `{` of a map and opens one level of nesting. Returns true when the map has entries:
+  /// Reads the `{` of a map, whose keys are data, and opens one level of nesting (an object of a
+  /// declared type starts with [beginObject]). Returns true when the map has entries:
   /// read the first key with [readMapKey], then its value, then call [readObjectNext] after every
   /// entry. Returns false for an empty map, which is closed here. The 65th level is `depth`.
   bool? readObjectStart() => _readContainerStart(_openBrace, _closeBrace);

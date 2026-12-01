@@ -273,12 +273,13 @@ final class JsonWriter {
   /// is a caller bug, not a value.
   void writeArrayEnd() => _writeContainerEnd(0x5d);
 
-  /// Writes the `{` of a map and opens one level of nesting; close it with [writeObjectEnd]. The
-  /// 65th level is `depth` and nothing is written (OT-WIRE-600).
+  /// Writes the `{` of a map or of an object of a declared type and opens one level of nesting; close
+  /// it with [writeObjectEnd]. The 65th level is `depth` and nothing is written (OT-WIRE-600). A map
+  /// follows with [writeMapKey]; an object type with [writeMemberName].
   WireReason writeObjectStart() => _writeContainerStart(0x7b);
 
-  /// Writes the `}` that closes the map opened last. Throws a [StateError] when none is open: that
-  /// is a caller bug, not a value.
+  /// Writes the `}` that closes the map or object opened last. Throws a [StateError] when none is
+  /// open: that is a caller bug, not a value.
   void writeObjectEnd() => _writeContainerEnd(0x7d);
 
   /// Writes the key of a map entry and its `:`; the value follows. Keys go out in ascending order
