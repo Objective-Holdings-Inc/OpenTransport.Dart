@@ -33,7 +33,8 @@ jobs:
           next=$(( ${last:-0} + 1 ))
           echo "version=${base}-beta.${next}" >> "$GITHUB_OUTPUT"
       - name: Set the package version
-        run: sed -i "s/^version: .*/version: ${{ steps.version.outputs.version }}/" packages/open_transport/pubspec.yaml
+        run: |
+          sed -i "s/^version: .*/version: ${{ steps.version.outputs.version }}/" packages/open_transport/pubspec.yaml
       - name: Verify the package
         working-directory: packages/open_transport
         run: dart pub publish --dry-run
@@ -43,7 +44,8 @@ jobs:
         run: dart pub publish --force
       - name: Publish skipped
         if: ${{ steps.gate.outputs.pub != 'true' }}
-        run: echo "publish skipped: the repository variable PUB_PUBLISH_ENABLED is not true"
+        run: |
+          echo "publish skipped: the repository variable PUB_PUBLISH_ENABLED is not true"
       - name: Tag and release
         env:
           GH_TOKEN: ${{ github.token }}
