@@ -190,12 +190,12 @@ The spec repository was not edited. The JSON half was built against spec commit 
 `0ba2b1b`); the MessagePack half (design lock D19: objects are positional arrays, unions are `[case rank, members]`, a `json`
 tree is a MessagePack value tree) against `5d9716f`, where no vector is `pending-owner` any more.
 
-### S4c results for `objects.json` (179 cases)
+### S4c results for `objects.json` (188 cases)
 
-- 179 passed, 0 pending-owner, 0 out-of-scope, 0 failed, on the VM and on dart2wasm alike (before the MessagePack half: 117
+- 188 passed, 0 pending-owner, 0 out-of-scope, 0 failed, on the VM and on dart2wasm alike (spec `85ec7c5`; at `5d9716f` it was 179 cases, and before the MessagePack half: 117
   passed and 62 pending-owner, of which 47 were marked in the file and 15 were the MessagePack `json.refuse.*` cases that the
   file did not mark).
-- Per kind: enum 7, flags 6, generic 7, json 70, nullable 8, ref 55, union 26 (all passed, both wires).
+- Per kind: enum 7, flags 6, generic 7, json 79, nullable 8, ref 55, union 26 (all passed, both wires).
 - The other files keep their counts: `ieee.json` 488, `decimal.json` 180, `json-numbers.json` 170, `wire.json` 269 and
   `generator-diagnostics.json` 21 passed, `decimal-arith.json` 102 passed and 12 out-of-scope (`fixed96`, S4a-2).
 - The runner keeps one pending-owner rule only: a case the file marks `status: pending-owner` is reported with its id and never
@@ -224,21 +224,19 @@ tree is a MessagePack value tree) against `5d9716f`, where no vector is `pending
 - **S4c-F5, the fixture holds no generic type with two parameters, no generic parent and no recursive type.** The test
   interpreter supports parameters by name, binds the members of a type on first use (so a recursive type works) and
   refuses a generic parent; none of it is exercised by a vector.
-- **S4c-F6, a whole binary64 of 2^63 or more: OT-WIRE-001 needs a reader rule that the spec does not state.** OT-WIRE-541 says a
-  reader refuses a float that holds an integer within int64 (`integral-double`), OT-WIRE-542 says the writer refuses a whole
-  number of 2^63 or more (`range`) so that "the numbers of a `json` tree are the same set on both wires", and OT-WIRE-001
-  says `write(read(bytes)) == bytes` for every accepted input. No rule says what a reader does with `cb 43e0000000000000`
-  (2^63) or the JSON token `1e+21`; a reader that takes them breaks OT-WIRE-001, because the writer refuses what it read. The
-  MessagePack fuzz test found it (a one-byte mutation of a float turned its exponent into `cb cb 3fe0...`, a whole float of about
-  -5e60). See S4c-14. No vector holds such an input: a reader vector for `cb43e0000000000000` (`range`) and one for JSON
-  `1e+21` (`range`) would pin it for the other languages, and `OpenTransport.NET` (open point S1c-1, whose readers accept `1e+21`
-  today) has to follow.
-- **S4c-F7, vectors missing for the MessagePack layout** (each is built in and has a test here). A union tag that is not shortest
+- **S4c-F6, a whole binary64 of 2^63 or more: OT-WIRE-001 needed a reader rule that the spec did not state (resolved in the
+  spec, OT-WIRE-542, point P25 reader flip, spec `85ec7c5`).** OT-WIRE-541 refused a float that holds an integer within int64
+  and OT-WIRE-542 only the writer's whole numbers of 2^63 or more, while OT-WIRE-001 says `write(read(bytes)) == bytes`; a
+  reader that took `cb 43e0000000000000` or the JSON token `1e+21` broke it. The MessagePack fuzz test found it. The spec now
+  binds readers to the writer's rule and judging order (`non-finite`, `integral-double`, `range`) and has nine vectors
+  (`json.refuse.whole-*`: `range`, except `cbc3e0000000000000`, -2^63, which is `integral-double`); all nine pass on the VM and
+  on dart2wasm with no change to the readers. `OpenTransport.NET` (S1c-1) has to follow.
+- **S4c-F7, vectors missing for the MessagePack layout** (each is built in and has a test here; spec point P28 records them as unpinned defaults). A union tag that is not shortest
   (`92cc0001`), negative (`92ff01`), 2^63 or more, cut (`91cc`), or a token that is nil, a boolean or an array (`92c001`); `c1` as
   a tag; `depth` against the member count (64 lists, then a two-item array for `Flat5`: depth comes first, S4c-16); a `json` float
   32 (`ca`) and a fixext or ext 8 as `wrong-type`; a `json` tree map key that is not a string (`wrong-type`) or is nil
   (`null-not-allowed`); a `json` integer that is not shortest.
-- **S4c-F8, `checkedAgainst`.** `objects.json` lists only `dotnet`; `dart-native` and `dart-wasm` are true for all 179 cases now
+- **S4c-F8, `checkedAgainst`.** `objects.json` lists only `dotnet`; `dart-native` and `dart-wasm` are true for all 188 cases now
   (S4a-3).
 
 ### S4c choices of this implementation
@@ -285,19 +283,17 @@ tree is a MessagePack value tree) against `5d9716f`, where no vector is `pending
 - **S4c-13, the generic type arguments are the interpreter's.** OT-WIRE-522 says nothing on either wire names the
   arguments; the primitives know nothing of them, and the interpreter substitutes them into the member types.
 
-- **S4c-14, the readers refuse a whole binary64 of 2^63 or more (`range`), on both wires (found by the fuzz test, S4c-F6).**
-  `MessagePackReader.readJsonValue` and `JsonReader.readJsonValue` use the writers' own `jsonNumberRefusal`: NaN and the
-  infinities are `non-finite` (MessagePack: from `readBinary64`), a whole number within int64 is `integral-double`
-  (MessagePack only: a canonical JSON text of such a value is an integer token), and a whole number of 2^63 or more is `range`.
-  The JSON half changes the S4c-JSON reader, which took `1e+21` and any whole value with an exponent; no vector moved, and the
-  counts of every file are as before. **Question for the owner** only if the opposite is wanted: accepting such a float means the
-  writer must write it, which OT-WIRE-542 forbids, so refusing is the one rule that satisfies OT-WIRE-001 and 542 together.
+- **S4c-14, the readers refuse a whole binary64 of 2^63 or more (`range`), on both wires (now spec: OT-WIRE-542, the P25
+  reader flip; found by the fuzz test, S4c-F6).** `MessagePackReader.readJsonValue` and `JsonReader.readJsonValue` use the
+  writers' own `jsonNumberRefusal`: NaN and the infinities are `non-finite` (MessagePack: from `readBinary64`), a whole number
+  within int64 is `integral-double` (MessagePack only: a canonical JSON text of such a value is an integer token), and a whole
+  number of 2^63 or more is `range`. This was built before the spec said it; the spec adopted it unchanged.
 - **S4c-15, the tag of a MessagePack union.** OT-WIRE-531 says "a tag of another kind, and a tag that names no declared case"
   are `union-tag`. Implemented: no integer token (a string, nil, a boolean, an array) and an integer that is negative, 2^63 or
   more, or at least the number of cases are `union-tag`; `c1` is `syntax` (OT-WIRE-007, no token starts with it); a tag that is
   cut or not shortest keeps `under-read` or `non-shortest`, since those are faults of the token's own bytes. The vectors hold the
   string tag, the undeclared tag and the empty array only (S4c-F7).
-- **S4c-16, depth before the member count.** OT-WIRE-521 judges the length "after the header checks of OT-WIRE-011 and
+- **S4c-16, depth before the member count (spec point P28: both ports chose this default and no vector pins it yet).** OT-WIRE-521 judges the length "after the header checks of OT-WIRE-011 and
   OT-WIRE-601"; OT-WIRE-603 puts the depth check after the same header checks and before the contents. `beginObject` and
   `readUnionStart` therefore refuse `depth` first, then the count. No vector separates them (the depth vector's object has the
   right count).

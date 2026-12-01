@@ -82,7 +82,7 @@ guard exists yet.
   (relayed by the Orchestrator, 2026-12-01 07:50 EST; the relay gives the answers, not a sentence to quote, `OpenTransport` D19).
 - Date: 2026-12-01
 - Ports: `OpenTransport` DESIGN-LOCK D17, D19
-- Guard: `packages/open_transport/test/vector_runner_test.dart::objects.json: all 179 cases pass on both wires`
+- Guard: `packages/open_transport/test/vector_runner_test.dart::objects.json: all 188 cases pass on both wires`
 - Status: LOCKED
 
 ## Change records
@@ -98,5 +98,5 @@ guard exists yet.
 - Date: 2026-12-01
 - Owner instruction: the answers quoted under D6 (`OpenTransport` lock D19: O1 to O5 yes, P15 approved; relayed by the Orchestrator,
   2026-12-01 07:50 EST). Adds D6; D2 is unchanged (no vector is marked `pending-owner` any more).
-- Evidence: `objects.json` 179 of 179 passed, 0 pending-owner, 0 failed, on the Dart VM and on dart2wasm; the other vector files keep
+- Evidence: `objects.json` 188 of 188 passed (spec `85ec7c5`), 0 pending-owner, 0 failed, on the Dart VM and on dart2wasm; the other vector files keep
   their counts.
