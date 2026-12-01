@@ -3,8 +3,10 @@
 The runtime package of [OpenTransport](https://github.com/Objective-Holdings-Inc/OpenTransport) for Dart
 and Flutter. Targets the Dart VM and dart2wasm.
 
-This release holds the strict value codecs: numbers, booleans, strings, bytes, uuids, dates and times, lists, maps
-and nullables, on MessagePack and JSON.
+This release holds the strict value codecs: numbers, booleans, strings, bytes, uuids, dates and times, lists, maps,
+nullables, and the object, union and `json` primitives that generated code calls, on MessagePack and JSON. A
+MessagePack object is an array of one item per member in position order and a union is `[case rank, members...]`;
+the JSON form keeps the member names in the same order.
 
 The numeric core:
 

@@ -1,5 +1,5 @@
 ---
-lockVersion: 1
+lockVersion: 2
 date: 2026-12-01
 owner: the repository owner
 built: false
@@ -69,6 +69,22 @@ guard exists yet.
 - Guard: `packages/open_transport/test/no_configuration_points_test.dart::PublicSurfaceHasNoOptions`
 - Status: LOCKED
 
+### D6. MessagePack objects are positional arrays, unions are `[case rank, members]`
+
+- Decision: a MessagePack object is an `array` of exactly N items, one per member in the member order of `OpenTransport` OT-WIRE-523
+  (position is the rank), with no names and no holes and a null member as `c0`; a reader refuses another length
+  (`missing-member`, `unknown-member`) and any token but an array. A union is an `array` of the case tag (the rank of the case id by
+  UTF-8 bytes, in the uint family) followed by the members of the case, and a `json` tree is a MessagePack value tree under
+  OT-WIRE-540 to 542. JSON stays a name-keyed object in the same order. The Dart primitives are `MessagePackReader.beginObject`,
+  `readUnionStart` and `readJsonValue` and `MessagePackWriter.writeUnionStart` and `writeJsonValue`; an object's header is
+  `writeArrayHeader` with its member count. A reader never maps another form to a value, and no vector is `pending-owner`.
+- Owner words: the owner answered yes to questions O1 to O5 of `messagepack-layout.md`, each as recommended, and approved P15
+  (relayed by the Orchestrator, 2026-12-01 07:50 EST; the relay gives the answers, not a sentence to quote, `OpenTransport` D19).
+- Date: 2026-12-01
+- Ports: `OpenTransport` DESIGN-LOCK D17, D19
+- Guard: `packages/open_transport/test/vector_runner_test.dart::objects.json: all 179 cases pass on both wires`
+- Status: LOCKED
+
 ## Change records
 
 ### C1. Initial lock
@@ -76,3 +92,11 @@ guard exists yet.
 - Date: 2026-12-01
 - Owner instruction: the quotations under D1 to D5.
 - Evidence: none (pre-build)
+
+### C2. MessagePack objects, unions and `json` trees
+
+- Date: 2026-12-01
+- Owner instruction: the answers quoted under D6 (`OpenTransport` lock D19: O1 to O5 yes, P15 approved; relayed by the Orchestrator,
+  2026-12-01 07:50 EST). Adds D6; D2 is unchanged (no vector is marked `pending-owner` any more).
+- Evidence: `objects.json` 179 of 179 passed, 0 pending-owner, 0 failed, on the Dart VM and on dart2wasm; the other vector files keep
+  their counts.

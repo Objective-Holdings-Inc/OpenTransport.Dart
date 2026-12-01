@@ -1,7 +1,8 @@
 # Open points of slices S4a, S4b and S4c
 
 The first part is S4a (the numeric core); S4b (strings, bytes, uuid, dates and times, lists, maps, nullables) follows it
-and resolves two of its questions; S4c (objects, unions and `json` values on JSON) is the last section.
+and resolves two of its questions; S4c (objects, unions and `json` values, JSON first and then MessagePack) is the last
+section.
 
 Each point is a place where `OpenTransport` (the spec text, `slots.json`, the vectors or the data-type design) does
 not decide, disagrees with itself, or where this implementation had to choose. The spec repository was not edited.
@@ -97,8 +98,9 @@ The numbering follows `OpenTransport.NET` `docs/design/open-points.md` (S1a-n) w
 
 - The shortest-form boundary vectors the .NET slice asked for (`cc 7f`, `cd 00 ff`, ...) are now in `ieee.json`; the
   Dart `integer_codec_test.dart` checks every format boundary for every width as well.
-- `objects.json` holds 43 `pending-owner` cases (the MessagePack object and union layout, open point P15). S4a counted
-  all of `objects.json` and `wire.json` as pending-owner or out-of-scope; S4b runs every case of `wire.json`.
+- `objects.json` held `pending-owner` cases for the MessagePack object and union layout (open point P15, approved as design
+  lock D19 and built in the second part of S4c). S4a counted all of `objects.json` and `wire.json` as pending-owner or
+  out-of-scope; S4b runs every case of `wire.json`.
 
 ## Slice S4b: strings, bytes, uuid, dates and times, lists, maps and nullables
 
@@ -128,7 +130,7 @@ and passed on the VM and on dart2wasm); `ieee.json` 488, `json-numbers.json` 170
   (`OffsetDateTime.fromEpochMicroseconds(minUtc, -60)`) is the only place it can be tested.
 - **S4b-F6, `objects.json`.** Its 5 scalar nullable cases run with the codecs of this slice and pass; the 45 `json`-kind
   cases (OT-WIRE-540) and the object, enum, flags, generic and union cases are counted out-of-scope (a later slice) or
-  pending-owner (P15). `vectors/README.md` and the manifest agree with the files.
+  pending-owner (P15, built in S4c). `vectors/README.md` and the manifest agree with the files.
 
 ### S4b choices of this implementation
 
@@ -182,24 +184,23 @@ and passed on the VM and on dart2wasm); `ieee.json` 488, `json-numbers.json` 170
   input included); a string that holds the text of a kind (bytes, uuid, dates and times) refuses any escape before the
   kind's grammar (OT-WIRE-028).
 
-## Slice S4c: objects, unions and `json` values on JSON
+## Slice S4c: objects, unions and `json` values on JSON and MessagePack
 
-The spec repository was not edited. Spec commit `fe43dc9`; P25 to P27 were checked against `0ba2b1b`. The MessagePack layout of objects, unions and `json` trees is
-pending the owner (P15), so this slice builds only what does not depend on it; the decision of the owner thread is that
-every `objects.json` case whose wire is MessagePack, or that is marked `pending-owner`, is reported as pending-owner and
-never run.
+The spec repository was not edited. The JSON half was built against spec commit `fe43dc9` (P25 to P27 checked against
+`0ba2b1b`); the MessagePack half (design lock D19: objects are positional arrays, unions are `[case rank, members]`, a `json`
+tree is a MessagePack value tree) against `5d9716f`, where no vector is `pending-owner` any more.
 
-### S4c results for `objects.json` (139 cases)
+### S4c results for `objects.json` (179 cases)
 
-- 77 passed, 62 pending-owner, 0 out-of-scope, 0 failed, on the VM and on dart2wasm.
-- The 62 pending are the 47 cases the file marks `pending-owner` (ref 29, generic 6, union 11, nullable 1) and the 15
-  MessagePack refusals of `json` trees that the file does not mark (`json.refuse.*` with `wire: msgpack`).
-- 29 of the 77 passed on the JSON side only: the 16 `json` goldens and 10 `json` write refusals, the 2 `ref` and the 1 `union`
-  write refusals. Their `msgpack` bytes (or the second write) were not run. The report prints that line.
-- Enum, flags and scalar nullable cases are not object layouts, so their MessagePack side runs and passes with the others
-  (their codecs exist since S4a).
-- Informational, not counted anywhere: a scratch run of the JSON half of the 22 pending-owner goldens (ref, generic, union)
-  against the same primitives passed 22 of 22. Those cases stay pending because the case as a whole waits for P15.
+- 179 passed, 0 pending-owner, 0 out-of-scope, 0 failed, on the VM and on dart2wasm alike (before the MessagePack half: 117
+  passed and 62 pending-owner, of which 47 were marked in the file and 15 were the MessagePack `json.refuse.*` cases that the
+  file did not mark).
+- Per kind: enum 7, flags 6, generic 7, json 70, nullable 8, ref 55, union 26 (all passed, both wires).
+- The other files keep their counts: `ieee.json` 488, `decimal.json` 180, `json-numbers.json` 170, `wire.json` 269 and
+  `generator-diagnostics.json` 21 passed, `decimal-arith.json` 102 passed and 12 out-of-scope (`fixed96`, S4a-2).
+- The runner keeps one pending-owner rule only: a case the file marks `status: pending-owner` is reported with its id and never
+  run, because the vector format allows the mark. No case carries it, and `vector_runner_test.dart` asserts `pending == 0` for
+  every file. The MessagePack-held bucket and the "passed on the JSON side only" line are gone.
 
 ### S4c findings in the spec repository
 
@@ -223,6 +224,22 @@ never run.
 - **S4c-F5, the fixture holds no generic type with two parameters, no generic parent and no recursive type.** The test
   interpreter supports parameters by name, binds the members of a type on first use (so a recursive type works) and
   refuses a generic parent; none of it is exercised by a vector.
+- **S4c-F6, a whole binary64 of 2^63 or more: OT-WIRE-001 needs a reader rule that the spec does not state.** OT-WIRE-541 says a
+  reader refuses a float that holds an integer within int64 (`integral-double`), OT-WIRE-542 says the writer refuses a whole
+  number of 2^63 or more (`range`) so that "the numbers of a `json` tree are the same set on both wires", and OT-WIRE-001
+  says `write(read(bytes)) == bytes` for every accepted input. No rule says what a reader does with `cb 43e0000000000000`
+  (2^63) or the JSON token `1e+21`; a reader that takes them breaks OT-WIRE-001, because the writer refuses what it read. The
+  MessagePack fuzz test found it (a one-byte mutation of a float turned its exponent into `cb cb 3fe0...`, a whole float of about
+  -5e60). See S4c-14. No vector holds such an input: a reader vector for `cb43e0000000000000` (`range`) and one for JSON
+  `1e+21` (`range`) would pin it for the other languages, and `OpenTransport.NET` (open point S1c-1, whose readers accept `1e+21`
+  today) has to follow.
+- **S4c-F7, vectors missing for the MessagePack layout** (each is built in and has a test here). A union tag that is not shortest
+  (`92cc0001`), negative (`92ff01`), 2^63 or more, cut (`91cc`), or a token that is nil, a boolean or an array (`92c001`); `c1` as
+  a tag; `depth` against the member count (64 lists, then a two-item array for `Flat5`: depth comes first, S4c-16); a `json` float
+  32 (`ca`) and a fixext or ext 8 as `wrong-type`; a `json` tree map key that is not a string (`wrong-type`) or is nil
+  (`null-not-allowed`); a `json` integer that is not shortest.
+- **S4c-F8, `checkedAgainst`.** `objects.json` lists only `dotnet`; `dart-native` and `dart-wasm` are true for all 179 cases now
+  (S4a-3).
 
 ### S4c choices of this implementation
 
@@ -234,9 +251,9 @@ never run.
   reader that starts in the middle of a nested value cannot disagree with itself.
 - **S4c-3, resolved by OT-WIRE-542 (P25): the writer refuses every whole number of 2^63 or more.** A `JsonNumber` that is
   whole and of magnitude 2^63 or more is `range` on write, judged after `non-finite` and `integral-double`; the refusal
-  writes nothing (`writeJsonValue` stays atomic). Every tree the writer accepts reads back identical. Only the JSON writer
-  is built; the MessagePack side of `json` trees waits for P15. Vectors `json.write-refuse.integral-*` pass, and the old
-  test that pinned the non-round-trip is replaced.
+  writes nothing (`writeJsonValue` stays atomic). Every tree the writer accepts reads back identical. The MessagePack writer
+  judges the same way, through the one `jsonNumberRefusal`. Vectors `json.write-refuse.integral-*` pass, and the old
+  test that pinned the non-round-trip is replaced. The readers had to close the set too: S4c-14.
 - **S4c-4, resolved by OT-WIRE-531 (P26): `$type` is a `string` slot.** A `$type` token that is not a string is
   `wrong-type` (number, `true`, `false`, array, object), `null` is `null-not-allowed`, and a string that names no declared
   case (`Square`, the empty string) is `union-tag`. A token that cannot start any JSON token keeps its own reason (`syntax`,
@@ -268,20 +285,56 @@ never run.
 - **S4c-13, the generic type arguments are the interpreter's.** OT-WIRE-522 says nothing on either wire names the
   arguments; the primitives know nothing of them, and the interpreter substitutes them into the member types.
 
-### S4c performance (one run each on a loaded machine; `benchmark/objects_benchmark.dart`, hand-written stand-ins for generated code)
+- **S4c-14, the readers refuse a whole binary64 of 2^63 or more (`range`), on both wires (found by the fuzz test, S4c-F6).**
+  `MessagePackReader.readJsonValue` and `JsonReader.readJsonValue` use the writers' own `jsonNumberRefusal`: NaN and the
+  infinities are `non-finite` (MessagePack: from `readBinary64`), a whole number within int64 is `integral-double`
+  (MessagePack only: a canonical JSON text of such a value is an integer token), and a whole number of 2^63 or more is `range`.
+  The JSON half changes the S4c-JSON reader, which took `1e+21` and any whole value with an exponent; no vector moved, and the
+  counts of every file are as before. **Question for the owner** only if the opposite is wanted: accepting such a float means the
+  writer must write it, which OT-WIRE-542 forbids, so refusing is the one rule that satisfies OT-WIRE-001 and 542 together.
+- **S4c-15, the tag of a MessagePack union.** OT-WIRE-531 says "a tag of another kind, and a tag that names no declared case"
+  are `union-tag`. Implemented: no integer token (a string, nil, a boolean, an array) and an integer that is negative, 2^63 or
+  more, or at least the number of cases are `union-tag`; `c1` is `syntax` (OT-WIRE-007, no token starts with it); a tag that is
+  cut or not shortest keeps `under-read` or `non-shortest`, since those are faults of the token's own bytes. The vectors hold the
+  string tag, the undeclared tag and the empty array only (S4c-F7).
+- **S4c-16, depth before the member count.** OT-WIRE-521 judges the length "after the header checks of OT-WIRE-011 and
+  OT-WIRE-601"; OT-WIRE-603 puts the depth check after the same header checks and before the contents. `beginObject` and
+  `readUnionStart` therefore refuse `depth` first, then the count. No vector separates them (the depth vector's object has the
+  right count).
+- **S4c-17, the MessagePack API.** An object is read with `beginObject(memberCount)` (the header checks plus the count) and
+  closed with `endContainer()`; it is written with `writeArrayHeader(memberCount)`, because a method named for objects that
+  only forwarded the call would be a layer without a job. A union is read with `readUnionStart(memberCounts)`, the member
+  count of each case by tag, so that the count after the tag can be judged without the generated code doing it; it is written with
+  `writeUnionStart(tag, memberCount)`. The JSON method names are kept where the wire has the same step (`readUnionStart`,
+  `writeUnionStart`, `beginObject`, `readJsonValue`, `writeJsonValue`).
+- **S4c-18, the interpreter checks the fixture's union `tag`** against the rank of the case id by UTF-8 bytes, as it checks
+  `position`, and fails when they differ; the cases of a `UnionDef` are held in tag order.
+- **S4c-19, a positional reader cannot see two members of one kind swapped** (the cost named in `messagepack-layout.md` § 3.4).
+  The vectors `ref.golden.pair2-adjacent-strings` and `ref.refuse.leaf-blocks-swapped` pass; the property is the generator's,
+  not the reader's.
 
-| Operation | VM ns per op | dart2wasm ns per op |
-| --- | ---: | ---: |
-| write `Flat5` (5 members, one binary16) | 1300 | 2500 |
-| read `Flat5` | 2900 | 5500 |
-| write `Wide20` (20 members, int32 and string) | 2000 | 4200 |
-| read `Wide20` | 2100 | 4700 |
-| write union `Shape` (circle) | 270 | 800 |
-| read union `Shape` | 350 | 500 |
-| write `json` tree of 100 nodes (502 bytes) | 3600 | 6100 |
-| read `json` tree of 100 nodes | 8800 | 14300 |
+### S4c performance (`benchmark/objects_benchmark.dart`, hand-written stand-ins for generated code; a loaded machine, load about 3)
 
-`Flat5` is dominated by its binary16 member (about 1100 ns to write and 2700 ns to read on the VM through the exact
-big-integer algorithm of S4a-7); the object primitives themselves cost about 100 ns per member. The tree reader allocates a
-`String` per key, a node per value and the lists, and checks every key against its predecessor (`dart:convert`'s
-`jsonDecode` of the same text, as a yardstick only, takes about 3800 ns on the VM and 7300 ns on dart2wasm).
+VM numbers are the mean of two runs; dart2wasm is one run. "Before" is the unchanged JSON code at `722d719` (the MessagePack
+paths did not exist before this slice, so they have no before); "after" is this slice. The JSON paths are unchanged within the noise
+of the machine (the only change on them is one float check in the tree reader and the shared `jsonNumberRefusal`).
+
+| Operation (bytes JSON / MessagePack) | VM JSON before | VM JSON after | VM MessagePack | wasm JSON | wasm MessagePack |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| write `Flat5` (5 members, one binary16; 56 / 11) | 1300 | 1370 | 88 | 2370 | 133 |
+| read `Flat5` | 2910 | 2880 | 151 | 4590 | 185 |
+| write `Wide20` (20 members, int32 and string; 285 / 119) | 1860 | 1900 | 513 | 3060 | 1370 |
+| read `Wide20` | 2120 | 2250 | 968 | 3180 | 965 |
+| write union `Shape` (circle; 41 / 5) | 262 | 286 | 51 | 622 | 72 |
+| read union `Shape` | 304 | 325 | 105 | 419 | 95 |
+| write `json` tree of 100 nodes (502 / 305) | 3650 | 3580 | 2050 | 6230 | 2790 |
+| read `json` tree of 100 nodes | 8640 | 8970 | 4830 | 15070 | 5710 |
+
+All times are nanoseconds per operation. `Flat5` on JSON is dominated by its binary16 member (about 950 ns to write and 2400 ns to
+read through the exact big-integer text algorithm of S4a-7); on MessagePack the same member is 14 ns and 37 ns, so a positional
+`Flat5` is about 15 times faster to write and 19 times faster to read, and 5 times smaller. For an object without a float the
+MessagePack side is 3.7 times (write) and 2.3 times (read) faster than JSON on `Wide20` on the VM, and 5 to 3 times on `Shape`.
+The `Wide20` MessagePack read is bound by the 10 `String` allocations. The tree reader allocates a `String` per key, a node per
+value and the lists, and checks every key against its predecessor (`dart:convert`'s `jsonDecode` of the same JSON text, as a yardstick only,
+takes about 3700 ns on the VM and 7400 ns on dart2wasm, so the MessagePack tree read is about 1.3 times slower than that on the
+VM and 1.3 times faster on dart2wasm).
