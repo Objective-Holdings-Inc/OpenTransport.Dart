@@ -1,4 +1,7 @@
-# Open points of slice S4a
+# Open points of slices S4a and S4b
+
+The first part is S4a (the numeric core); S4b (strings, bytes, uuid, dates and times, lists, maps, nullables) follows it
+and resolves two of its questions.
 
 Each point is a place where `OpenTransport` (the spec text, `slots.json`, the vectors or the data-type design) does
 not decide, disagrees with itself, or where this implementation had to choose. The spec repository was not edited.
@@ -15,10 +18,13 @@ Every choice below is built in and covered by a test unless it says otherwise.
 ### S4a-2. Vectors that name a .NET-only type
 
 `decimal-arith.json` has 12 `convert` cases whose target or source is `fixed96`, the shape of `System.Decimal`
-(a 96-bit coefficient with a scale of 0 to 28). Dart has no such type. The runner applies the rule of the vector
-format to the datum (exact keep, `range` unless the exponent is -28 to 0 and the coefficient is below 2^96) in the
-runner itself, not in the library. **Question:** should a language without a `fixed96` type mark these cases
-out-of-scope? They run and pass here, but they test the runner's predicate, not a library type.
+(a 96-bit coefficient with a scale of 0 to 28). Dart has no such type. S4a applied the rule of the vector format to the
+datum in the runner itself, so those cases tested the runner's predicate, not a library type.
+
+**Resolved in S4b (owner thread):** a language without a `fixed96` type marks these cases out-of-scope. The runner no
+longer applies the predicate; it counts the 12 cases as out-of-scope with the reason `fixed96 has no Dart type` in the
+per-file report, on the VM and on dart2wasm alike, and never skips one silently. `decimal-arith.json` therefore reports
+102 passed and 12 out-of-scope of 114.
 
 ### S4a-3. `checkedAgainst` has no `dart-native` or `dart-wasm` yet
 
@@ -29,7 +35,7 @@ passes every case of the four numeric files on both. The spec repository can add
 
 `slots.json` says `Uint64` is an "extension type over int bits" and `Float32` a "wrapper over double with the fround
 invariant"; `data-type-matrix.md` section 4 says `fromBits` validates and `==` of a decimal is by value (as C#).
-Four of those are not followed, with reasons:
+Three of those are not followed, with reasons; the fourth (decimal `==`) is followed since S4b:
 
 - **Value classes, not extension types.** An extension type cannot override `toString`, so `'$value'` would print the
   raw `int` of the bits, and `x is Decimal32` is true for every `int` at run time, which breaks any dispatch on type
@@ -42,10 +48,12 @@ Four of those are not followed, with reasons:
 - **`fromBits` does not validate.** The `write-refuse` vectors hand the writer a decimal or float whose bits are NaN
   (`{"bits": "7c000000"}`); the wrapper must hold them for the writer to refuse them. Validation is at the wire
   (reader and writer) and in `fromDatum`.
-- **`==` of a decimal is by datum, `compareTo` is by value.** The spec says a reader returns "the datum, exponent
-  included" and cohort members "are distinct data"; an `==` that said `1.50 == 1.5` would let a test pass while a
-  reader dropped the exponent. **Question:** does the owner want by-value `==` as in C#? It is a one-line change per
-  type, but then the runner needs `isSameDatum`.
+- **`==` of a decimal is by value, as in C# (resolved in S4b, owner thread).** `Decimal32`, `Decimal64` and
+  `Decimal128` compare, hash and order by value: `1.50 == 1.5`, a negative zero equals zero, and `hashCode` agrees with
+  `==`. A pattern that holds no datum (NaN, an infinity, a coefficient of 10^p or more) equals only the very same bits and
+  `compareTo` throws for it. `sameDatum(other)` is the identity of the bits that a round trip keeps (`1.50` is not the
+  same datum as `1.5`); the vector runner compares read-back values with it, so a reader that dropped the exponent still
+  fails. `Decimal32` and `Decimal64` gained `compareTo`.
 
 ## Choices the spec leaves open (the same choices as the .NET implementation)
 
@@ -89,5 +97,87 @@ The numbering follows `OpenTransport.NET` `docs/design/open-points.md` (S1a-n) w
 
 - The shortest-form boundary vectors the .NET slice asked for (`cc 7f`, `cd 00 ff`, ...) are now in `ieee.json`; the
   Dart `integer_codec_test.dart` checks every format boundary for every width as well.
-- `objects.json` holds 43 `pending-owner` cases (the MessagePack object and union layout, open point P15) and 54
-  others; `wire.json` holds 152 cases. All 249 are counted as pending-owner or out-of-scope by the runner, none runs.
+- `objects.json` holds 43 `pending-owner` cases (the MessagePack object and union layout, open point P15). S4a counted
+  all of `objects.json` and `wire.json` as pending-owner or out-of-scope; S4b runs every case of `wire.json`.
+
+## Slice S4b: strings, bytes, uuid, dates and times, lists, maps and nullables
+
+The spec repository was not edited. The numbers below are for `wire.json` at spec commit `3075f94` (218 cases, all run
+and passed on the VM and on dart2wasm); `ieee.json` 488, `json-numbers.json` 170, `decimal.json` 180 and
+`decimal-arith.json` 114 (12 out-of-scope, S4a-2) also pass.
+
+### S4b findings in the spec repository
+
+- **S4b-F1, `slots.json` names `UuidValue` as the Dart uuid type.** The owner ruling is an own codec with no
+  `package:uuid` on the wire path, so the wire type is `WireUuid` (a value over the 16 bytes) and the Dart column should
+  say so. `UuidValue` stays the application type: the optional package `open_transport_uuid_value` converts both ways
+  (see S4b-8). The `datetime` note ("UTC DateTime + offset minutes") should read "UTC epoch microseconds + offset
+  minutes": the type holds no `DateTime`.
+- **S4b-F2, P19 (design lock D18, `DateOnly` and `TimeOnly` as integers).** This implementation follows the spec text and
+  the vectors: `date` and `time` are text on both wires and a reader refuses an integer (`wrong-type`). Nothing in S4b
+  depends on how the owner words D18.
+- **S4b-F3, P20 (which fault wins across tokens).** The readers judge in text order, option (a): the first fault in the
+  bytes decides, so `{"a":"x","b":tru` is `wrong-type` and a string `"\ud800\x"` is `non-canonical-text`. The readers
+  allocate nothing to look ahead.
+- **S4b-F4, P22 (writers and the depth limit).** The writers refuse the 65th level (`depth`) and write nothing, as the
+  .NET writers do (option a). No `write-refuse` vector exists; `container_test.dart` asserts it.
+- **S4b-F5, vectors missing.** `datetime.refuse.instant-before-year-1` has no twin for the other end: a text whose local
+  reading is in year 9999 and whose UTC instant is in year 10000 (`9999-12-31T23:00:00.000000-01:00`) is `range`, and the
+  tests assert it; a vector would pin it for the other languages. The same holds for a local reading before year 1 with a
+  UTC instant in year 1, which is not a text at all (the year has 4 digits and is not `0000`), so the writer side
+  (`OffsetDateTime.fromEpochMicroseconds(minUtc, -60)`) is the only place it can be tested.
+- **S4b-F6, `objects.json`.** Its 5 scalar nullable cases run with the codecs of this slice and pass; the 45 `json`-kind
+  cases (OT-WIRE-540) and the object, enum, flags, generic and union cases are counted out-of-scope (a later slice) or
+  pending-owner (P15). `vectors/README.md` and the manifest agree with the files.
+
+### S4b choices of this implementation
+
+- **S4b-1, names.** The value types are `LocalDate`, `LocalTime`, `OffsetDateTime` (the `slots.json` names) and
+  `WireUuid`. `Uuid` is not used: `package:uuid` exports a generator class `Uuid` that application code imports, and a
+  clash would force a prefix on every import.
+- **S4b-2, a finer value is refused where it enters.** The date and time value types hold whole microseconds, so a
+  writer cannot be handed a sub-microsecond part. `LocalTime.fromNanosecondOfDay`, `OffsetDateTime.fromEpochNanoseconds`
+  and `WireDuration.fromNanoseconds` take a `BigInt` count of nanoseconds and throw `sub-microsecond`; nothing rounds or
+  truncates. The `write-refuse` vectors of `time`, `datetime` and `duration` assert the reason of that conversion
+  (`_writeRefuse` of the runner). A `DateTime` cannot carry a finer part either.
+- **S4b-3, `OffsetDateTime` `==` is by instant (open question).** As `DateTimeOffset` in C#, and as the owner ruled for the
+  decimals: `==`, `hashCode` and `compareTo` use the UTC instant, so the same instant in two offsets is equal;
+  `sameDatum` also compares the offset, which a round trip must keep, and the runner compares read-back values with it.
+  The alternative is `==` by instant and offset, which changes one line and the doc comment.
+- **S4b-4, one JSON writer, a reader over the number reader.** `JsonNumberWriter` became `JsonWriter`: one buffer that
+  writes every kind and places the commas and colons itself. `JsonReader` is new: it cuts a number out as the exact bytes
+  of its token and hands them to the `JsonNumberReader`, which stays public as the judge of one number token (so the 947
+  numeric vectors now run through `JsonReader`). Reading and writing a number are the same calls on both wires
+  (`readInt32`, `writeInt32`).
+- **S4b-5, container API.** MessagePack knows the count first (`readArrayHeader` returns it, `endContainer` closes),
+  JSON finds the end (`readArrayStart` returns whether there are items, `readArrayNext` after each item). The reader and
+  the writer keep the previous map key of every open level themselves, so a caller cannot skip the order check:
+  `readMapKey` and `writeMapKey` refuse `duplicate-key` and `unsorted-key`. Misuse (`endContainer` with nothing open, a
+  map key outside a map) throws a `StateError`: it is a caller bug, not an input, so the "wire path never throws"
+  promise of the API shape holds for every byte sequence.
+- **S4b-6, a writer refuses unsorted keys, it does not sort.** OT-WIRE-511 asks for a sorted wire; `MapKeyOrder.compare`
+  is the one comparison (UTF-8 byte order, not UTF-16 order) for the caller that holds a `Map`, and the writer refuses
+  what is out of order.
+- **S4b-7, strings and bytes are copies.** `readString` decodes (after one validating pass) and `readBytes` copies, so a
+  value never aliases the input buffer.
+- **S4b-8, the uuid seam is a separate package.** `packages/open_transport_uuid_value` depends on `open_transport` and
+  `package:uuid` and holds two extension methods, `WireUuid.toUuidValue()` and `UuidValue.toWireUuid()`. Both go through
+  the canonical lowercase text, so a `UuidValue` built with `UuidValue.raw` from another spelling is refused, not
+  normalised. `open_transport` has no dependency on a uuid package.
+- **S4b-9, `DateTime` only in `dart_date_time_adapter.dart`.** `DateTime.toWireDateTime()` (a UTC value gets offset 0, a
+  local value keeps its time zone's offset at that instant, `range` when that is not whole minutes within 14 hours),
+  `DateTime.toWireDate()`, `OffsetDateTime.toDartDateTimeUtc()` and `LocalDate.toDartDateTimeUtc()`. The calendar is
+  integer arithmetic (`civil_calendar.dart`) and `time_types_test.dart` checks every day of years 1 to 9999 and every
+  offset against `DateTime` as an oracle.
+- **S4b-10, enums.** `WireEnums.checkEnum` and `checkFlags` take the declared values as a `List<int>`; a `uint64`
+  underlying kind passes `Uint64.bits`, and both checks work on the 64-bit pattern.
+- **S4b-11, a JSON key that is no string is `syntax`; a MessagePack one is `wrong-type`** (OT-WIRE-512, now text), and a
+  repeated non-adjacent key is `unsorted-key` because each key is judged against its predecessor only.
+- **S4b-12, `duration` was complete in S4a.** A Dart `Duration` holds any int64 count of microseconds on the VM and on
+  dart2wasm, so the range question of P21 does not arise; `container_test.dart` pins the minimum and the maximum on both
+  wires.
+- **S4b-13, the unit of the reader is the token.** Every string is scanned in text order, so the first fault decides
+  (`syntax` for a raw control character or a malformed escape, `non-canonical-text` for a well-formed escape the writer
+  never writes, `invalid-utf8`, `under-read` for a text that ends first, a truncated UTF-8 sequence at the end of the
+  input included); a string that holds the text of a kind (bytes, uuid, dates and times) refuses any escape before the
+  kind's grammar (OT-WIRE-028).
