@@ -236,9 +236,14 @@ final class JsonNumberReader {
     if (!_parseDecimal(json, DecimalFormat.decimal128)) {
       return null;
     }
+    if (_decimalDigits.length <= 18) {
+      // A coefficient below 10^18 fits an int, and below 2^113 the small form holds it.
+      final hi = (_negative ? minInt64 : 0) | ((_decimalExponent + 6176) << 49);
+      return Decimal128.fromBits(hi, _decimalCoefficient);
+    }
     final bits = DecimalFormat.decimal128.compose(
       _negative,
-      BigInt.parse(_decimalDigits.isEmpty ? '0' : _decimalDigits),
+      BigInt.parse(_decimalDigits),
       _decimalExponent,
     );
     return Decimal128.fromBits(highBits(bits), lowBits(bits));
