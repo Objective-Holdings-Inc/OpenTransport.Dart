@@ -23,6 +23,16 @@ export 'src/serialization/float32.dart' show Float32;
 export 'src/serialization/int128.dart' show Int128;
 export 'src/serialization/json_number_reader.dart' show JsonNumberReader;
 export 'src/serialization/json_reader.dart' show JsonReader;
+export 'src/serialization/json_value.dart'
+    show
+        JsonArray,
+        JsonBoolean,
+        JsonInteger,
+        JsonNull,
+        JsonNumber,
+        JsonObject,
+        JsonString,
+        JsonValue;
 export 'src/serialization/json_writer.dart' show JsonWriter;
 export 'src/serialization/local_date.dart' show LocalDate;
 export 'src/serialization/local_time.dart' show LocalTime;

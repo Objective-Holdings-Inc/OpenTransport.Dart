@@ -1,0 +1,309 @@
+import 'dart:convert';
+
+/// A type expression of a vector slot: a name with type arguments, such as `int32`,
+/// `nullable<int32>`, `list<Flat5>` or `Page<int32>`.
+final class TypeExpr {
+  /// Creates the expression [name] with its [args].
+  const TypeExpr(this.name, [this.args = const []]);
+
+  /// Parses [text]; throws a [FormatException] when it is not an expression.
+  factory TypeExpr.parse(String text) {
+    final parser = _ExprParser(text);
+    final expr = parser.expression();
+    if (parser.index != text.length) {
+      throw FormatException('unexpected text in the type expression', text);
+    }
+    return expr;
+  }
+
+  /// The type's name or the name of a type parameter.
+  final String name;
+
+  /// The type arguments, empty for a plain name.
+  final List<TypeExpr> args;
+
+  /// The expression with every type parameter of [bound] replaced by its argument.
+  TypeExpr substitute(Map<String, TypeExpr> bound) =>
+      bound[name] ??
+      TypeExpr(name, [for (final a in args) a.substitute(bound)]);
+
+  @override
+  String toString() => args.isEmpty ? name : '$name<${args.join(',')}>';
+}
+
+final class _ExprParser {
+  _ExprParser(this._text);
+
+  final String _text;
+  int index = 0;
+
+  TypeExpr expression() {
+    final start = index;
+    while (index < _text.length && !'<>,'.contains(_text[index])) {
+      index++;
+    }
+    final name = _text.substring(start, index);
+    if (name.isEmpty) {
+      throw FormatException('a type expression needs a name', _text, start);
+    }
+    final args = <TypeExpr>[];
+    if (index < _text.length && _text[index] == '<') {
+      index++;
+      args.add(expression());
+      while (index < _text.length && _text[index] == ',') {
+        index++;
+        args.add(expression());
+      }
+      if (index >= _text.length || _text[index] != '>') {
+        throw FormatException('a type argument list needs its >', _text, index);
+      }
+      index++;
+    }
+    return TypeExpr(name, args);
+  }
+}
+
+/// A member as a catalog or a diagnostics case declares it.
+final class MemberDecl {
+  /// Creates a member declaration.
+  const MemberDecl(this.name, this.type, {this.order, this.position});
+
+  /// The wire name.
+  final String name;
+
+  /// The member's type expression, as text.
+  final String type;
+
+  /// The explicit order (OT-WIRE-523), or null.
+  final int? order;
+
+  /// The position the catalog carries (OT-WIRE-524), or null.
+  final int? position;
+}
+
+/// An object type as a catalog or a diagnostics case declares it: its own members only.
+final class TypeDecl {
+  /// Creates a type declaration.
+  const TypeDecl(this.name, this.members, {this.parent});
+
+  /// The type's name.
+  final String name;
+
+  /// The base type's name, or null for a root type.
+  final String? parent;
+
+  /// The members this class declares, in any order.
+  final List<MemberDecl> members;
+}
+
+/// The members of [type] in position order (OT-WIRE-523), whole chain included, root first: per level
+/// the members with an explicit order, ascending by order, then the others, ascending by the bytes of
+/// their name. A wire name is ASCII (OT-WIRE-527), so comparing code units is comparing bytes.
+List<MemberDecl> memberOrder(String type, Map<String, TypeDecl> types) {
+  final chain = <TypeDecl>[];
+  for (String? name = type; name != null; name = types[name]!.parent) {
+    chain.insert(0, types[name]!);
+  }
+  final result = <MemberDecl>[];
+  for (final level in chain) {
+    final ordered = [
+      for (final m in level.members)
+        if (m.order != null) m,
+    ]..sort((a, b) => a.order!.compareTo(b.order!));
+    final unordered = [
+      for (final m in level.members)
+        if (m.order == null) m,
+    ]..sort((a, b) => a.name.compareTo(b.name));
+    result
+      ..addAll(ordered)
+      ..addAll(unordered);
+  }
+  return result;
+}
+
+final RegExp _wireName = RegExp(r'^[a-z][A-Za-z0-9]*$');
+
+/// What a generator refuses when it builds a catalog from [types] (OT-WIRE-523, 524, 527): the code
+/// of the first diagnostic, or null when the types are accepted. The order of the checks is: a wire
+/// name outside `^[a-z][A-Za-z0-9]*$` (`invalid-member-name`), a negative order (`negative-order`),
+/// two members of one level with the same order (`duplicate-order`), a wire name twice in one
+/// inheritance chain (`duplicate-member-name`), then the positions the catalog carries
+/// (`invalid-position`: any member has one and they differ from the ranks).
+String? diagnose(List<TypeDecl> types) {
+  final byName = {for (final t in types) t.name: t};
+  for (final type in types) {
+    for (final m in type.members) {
+      if (!_wireName.hasMatch(m.name)) {
+        return 'invalid-member-name';
+      }
+    }
+  }
+  for (final type in types) {
+    for (final m in type.members) {
+      if ((m.order ?? 0) < 0) {
+        return 'negative-order';
+      }
+    }
+    final orders = [
+      for (final m in type.members)
+        if (m.order != null) m.order,
+    ];
+    if (orders.length != orders.toSet().length) {
+      return 'duplicate-order';
+    }
+  }
+  for (final type in types) {
+    final names = [for (final m in memberOrder(type.name, byName)) m.name];
+    if (names.length != names.toSet().length) {
+      return 'duplicate-member-name';
+    }
+  }
+  for (final type in types) {
+    final ranked = memberOrder(type.name, byName);
+    final carried = [
+      for (final m in type.members)
+        if (m.position != null) m,
+    ];
+    if (carried.isEmpty) {
+      continue;
+    }
+    if (carried.length != type.members.length) {
+      return 'invalid-position';
+    }
+    for (final m in carried) {
+      if (ranked.indexWhere((r) => r.name == m.name) != m.position) {
+        return 'invalid-position';
+      }
+    }
+  }
+  return null;
+}
+
+/// An enum or flags type of the fixture.
+final class EnumDef {
+  /// Creates an enum definition.
+  const EnumDef(this.name, this.underlying, this.values, {required this.flags});
+
+  /// The type's name.
+  final String name;
+
+  /// The underlying integer kind.
+  final String underlying;
+
+  /// The declared values.
+  final List<int> values;
+
+  /// Whether the type is a flags type.
+  final bool flags;
+}
+
+/// A union of the fixture: its case ids with the object type of each case.
+final class UnionDef {
+  /// Creates a union definition.
+  const UnionDef(this.name, this.cases);
+
+  /// The union's name.
+  final String name;
+
+  /// The case ids, in tag order, with the name of the object type each holds.
+  final List<({String id, String type})> cases;
+}
+
+/// An object type of the fixture with its parameters.
+final class ObjectDef {
+  /// Creates an object definition.
+  const ObjectDef(this.decl, this.parameters);
+
+  /// The declaration: name, base and own members.
+  final TypeDecl decl;
+
+  /// The names of the type parameters.
+  final List<String> parameters;
+}
+
+/// The fixture catalog (`vectors/fixture.opentransport.json`), with the position of every member
+/// checked against the rank the runner computes from OT-WIRE-523.
+final class Catalog {
+  Catalog._(this._objects, this._enums, this._unions, this._declarations);
+
+  /// Reads the fixture text. Throws a [FormatException] naming every member whose `position` differs
+  /// from its rank: a disagreement between the fixture and the rule fails the runner.
+  factory Catalog.parse(String text) {
+    final fixture = jsonDecode(text) as Map<String, Object?>;
+    final objects = <String, ObjectDef>{};
+    final enums = <String, EnumDef>{};
+    final unions = <String, UnionDef>{};
+    for (final raw in fixture['types']! as List<Object?>) {
+      final type = raw! as Map<String, Object?>;
+      final name = type['name']! as String;
+      switch (type['entry']) {
+        case 'object':
+          objects[name] = ObjectDef(
+            TypeDecl(name, [
+              for (final m in type['members']! as List<Object?>)
+                _member(m! as Map<String, Object?>),
+            ], parent: type['parent'] as String?),
+            [...?(type['parameters'] as List<Object?>?)?.cast<String>()],
+          );
+        case 'enum':
+          enums[name] = EnumDef(name, type['underlying']! as String, [
+            for (final m in type['members']! as List<Object?>)
+              int.parse((m! as Map<String, Object?>)['value']! as String),
+          ], flags: type['flags'] == true);
+        case 'union':
+          unions[name] = UnionDef(name, [
+            for (final c in type['cases']! as List<Object?>)
+              (
+                id: (c! as Map<String, Object?>)['id']! as String,
+                type: (c as Map<String, Object?>)['type']! as String,
+              ),
+          ]);
+        default:
+          throw FormatException('unknown catalog entry ${type['entry']}');
+      }
+    }
+    final declarations = {for (final o in objects.values) o.decl.name: o.decl};
+    final disagreements = <String>[];
+    for (final decl in declarations.values) {
+      final ranked = memberOrder(decl.name, declarations);
+      for (final m in decl.members) {
+        final rank = ranked.indexWhere((r) => r.name == m.name);
+        if (m.position != rank) {
+          disagreements.add(
+            '${decl.name}.${m.name}: the fixture says position ${m.position}, OT-WIRE-523 ranks it $rank',
+          );
+        }
+      }
+    }
+    if (disagreements.isNotEmpty) {
+      throw FormatException(
+        'the fixture positions disagree with OT-WIRE-523:\n${disagreements.join('\n')}',
+      );
+    }
+    return Catalog._(objects, enums, unions, declarations);
+  }
+
+  static MemberDecl _member(Map<String, Object?> m) => MemberDecl(
+    m['name']! as String,
+    m['type']! as String,
+    order: m['order'] as int?,
+    position: m['position'] as int?,
+  );
+
+  final Map<String, ObjectDef> _objects;
+  final Map<String, EnumDef> _enums;
+  final Map<String, UnionDef> _unions;
+  final Map<String, TypeDecl> _declarations;
+
+  /// The object type [name], or null.
+  ObjectDef? object(String name) => _objects[name];
+
+  /// The enum or flags type [name], or null.
+  EnumDef? enumType(String name) => _enums[name];
+
+  /// The union [name], or null.
+  UnionDef? union(String name) => _unions[name];
+
+  /// The members of the object type [name] in position order, whole chain included.
+  List<MemberDecl> membersOf(String name) => memberOrder(name, _declarations);
+}

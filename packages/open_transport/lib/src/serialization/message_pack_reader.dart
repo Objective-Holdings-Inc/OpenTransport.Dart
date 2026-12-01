@@ -405,6 +405,19 @@ final class MessagePackReader {
     _depth--;
   }
 
+  /// Records a refusal that the caller found by judging a value this reader returned, such as an enum
+  /// value that no member declares (`WireEnums.checkEnum`). The reader is finished from here on, like
+  /// after any refusal, and [reason] keeps the first one. Returns null, so a read of a nullable value
+  /// can `return reader.refuse(...)`.
+  ///
+  /// Throws an [ArgumentError] for [WireReason.none]: a refusal has a reason.
+  Null refuse(WireReason reason) {
+    if (reason == WireReason.none) {
+      throw ArgumentError.value(reason, 'reason', 'a refusal has a reason');
+    }
+    return _fail(reason);
+  }
+
   /// Records the refusal and returns null, so a read can `return _fail(...)`.
   Null _fail(WireReason reason) {
     if (_reason == WireReason.none) {

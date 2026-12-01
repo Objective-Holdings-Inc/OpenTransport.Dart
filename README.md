@@ -10,7 +10,7 @@ Status: **pre-alpha, private**. Nothing is published.
 
 | Path | What |
 | --- | --- |
-| `packages/open_transport` | the runtime package: the IEEE number types, the strict MessagePack and JSON number readers and writers, the exact decimal arithmetic |
+| `packages/open_transport` | the runtime package: the IEEE number types, the strict MessagePack and JSON readers and writers, the JSON object, union and `json` tree primitives, the exact decimal arithmetic |
 | `packages/open_transport/test` | unit tests and the shared vector runner (VM and dart2wasm) |
 | `DESIGN-LOCK.md` | decisions that change only with the owner's say-so |
 

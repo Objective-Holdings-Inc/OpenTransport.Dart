@@ -10,6 +10,7 @@ import 'float16.dart';
 import 'float32.dart';
 import 'int128.dart';
 import 'json_number_reader.dart';
+import 'json_value.dart';
 import 'local_date.dart';
 import 'local_time.dart';
 import 'map_key_order.dart';
@@ -246,7 +247,8 @@ final class JsonReader {
   /// ended and been closed.
   bool? readArrayNext() => _readContainerNext(_closeBracket);
 
-  /// Reads the `{` of a map and opens one level of nesting. Returns true when the map has entries:
+  /// Reads the `{` of a map, whose keys are data, and opens one level of nesting (an object of a
+  /// declared type starts with [beginObject]). Returns true when the map has entries:
   /// read the first key with [readMapKey], then its value, then call [readObjectNext] after every
   /// entry. Returns false for an empty map, which is closed here. The 65th level is `depth`.
   bool? readObjectStart() => _readContainerStart(_openBrace, _closeBrace);
@@ -300,6 +302,221 @@ final class JsonReader {
     return key;
   }
 
+  /// Records a refusal that the caller found by judging a value this reader returned, such as an enum
+  /// value that no member declares (`WireEnums.checkEnum`). The reader is finished from here on, like
+  /// after any refusal, and [reason] keeps the first one. Returns null, so a read of a nullable value
+  /// can `return reader.refuse(...)`.
+  ///
+  /// Throws an [ArgumentError] for [WireReason.none]: a refusal has a reason.
+  Null refuse(WireReason reason) {
+    if (reason == WireReason.none) {
+      throw ArgumentError.value(reason, 'reason', 'a refusal has a reason');
+    }
+    return _fail(reason);
+  }
+
+  /// Reads the `{` of an object of a declared type (OT-WIRE-525) and opens one level of nesting;
+  /// the 65th level is `depth`, before anything after the brace (OT-WIRE-600). Unlike
+  /// [readObjectStart], which reads a map whose keys are data, the object stays open even when it is
+  /// empty: read its members with [readMemberName] and close it with [endObject], also when the type
+  /// has none.
+  ///
+  /// Returns false after a refusal: another token is `wrong-type`, and `null` is
+  /// `null-not-allowed` (a nullable member calls [consumeNull] first).
+  bool beginObject() {
+    if (_finished) {
+      return false;
+    }
+    if (_position >= _input.length) {
+      _fail(WireReason.underRead);
+      return false;
+    }
+    final first = _input[_position];
+    if (first != _openBrace) {
+      _failOther(first);
+      return false;
+    }
+    if (_depth >= maxWireDepth) {
+      _fail(WireReason.depth);
+      return false;
+    }
+    _position++;
+    _depth++;
+    _previousKeys?[_depth] = null;
+    return true;
+  }
+
+  /// Reads the name of the member at [position] of an object opened with [beginObject], its comma
+  /// before it, and its `:` after it (OT-WIRE-526). [names] are the wire names of the type's members
+  /// in position order (OT-WIRE-523), as the generated code holds them: each matches
+  /// `^[a-z][A-Za-z0-9]*$` (OT-WIRE-527).
+  ///
+  /// Call it for position 0, 1, ... in turn, each time the value of the member before has been read.
+  /// It decides entry by entry, and the first fault in the text decides: a name with an escape is
+  /// `escaped-name`, a name that no member of [names] has (a different case included) is
+  /// `unknown-member`, a name declared at an earlier position is `duplicate-key`, one declared at a later
+  /// position is `member-order`, and an object that ends here is `missing-member`. Returns false after
+  /// a refusal.
+  ///
+  /// Throws a [StateError] when no object is open: that is a caller bug, not an input.
+  bool readMemberName(List<String> names, int position) {
+    _requireOpen();
+    if (_finished) {
+      return false;
+    }
+    if (_position >= _input.length) {
+      _fail(WireReason.underRead);
+      return false;
+    }
+    if (_input[_position] == _closeBrace) {
+      _fail(WireReason.missingMember);
+      return false;
+    }
+    if (!_scanEntryName()) {
+      return false;
+    }
+    final expected = names[position];
+    if (!_textIs(expected)) {
+      final index = names.indexOf(_decodeScanned());
+      _fail(
+        index < 0
+            ? WireReason.unknownMember
+            : index < position
+            ? WireReason.duplicateKey
+            : WireReason.memberOrder,
+      );
+      return false;
+    }
+    if (_position >= _input.length) {
+      _fail(WireReason.underRead);
+      return false;
+    }
+    if (_input[_position] != _colon) {
+      _fail(WireReason.syntax);
+      return false;
+    }
+    _position++;
+    return true;
+  }
+
+  /// Reads the `}` that closes an object opened with [beginObject], after the last of its [names]
+  /// has been read. An entry before the `}` is one the type does not take: a name it does not declare
+  /// is `unknown-member`, a declared one a repeat (`duplicate-key`). Returns false after a refusal.
+  ///
+  /// Throws a [StateError] when no object is open: that is a caller bug, not an input.
+  bool endObject(List<String> names) {
+    _requireOpen();
+    if (_finished) {
+      return false;
+    }
+    if (_position >= _input.length) {
+      _fail(WireReason.underRead);
+      return false;
+    }
+    if (_input[_position] == _closeBrace) {
+      _position++;
+      _previousKeys?[_depth] = null;
+      _depth--;
+      return true;
+    }
+    if (_scanEntryName()) {
+      _fail(
+        names.contains(_decodeScanned())
+            ? WireReason.duplicateKey
+            : WireReason.unknownMember,
+      );
+    }
+    return false;
+  }
+
+  /// Reads the `{`, the first key and its value of a union value (OT-WIRE-530, OT-WIRE-531) and opens
+  /// one level of nesting. The first key must be `$type`, holding one of the [caseIds] as a string.
+  /// Returns the index of that case in [caseIds], or null after a refusal: a value whose first key is
+  /// another, or none, a `$type` that is no string, and a case id that is not declared are `union-tag`.
+  ///
+  /// Read the members of the case that follows as those of an object, with [readMemberName] and
+  /// [endObject]; they take the comma that follows the tag themselves.
+  int? readUnionStart(List<String> caseIds) {
+    if (!beginObject()) {
+      return null;
+    }
+    if (_position >= _input.length) {
+      return _fail(WireReason.underRead);
+    }
+    if (_input[_position] == _closeBrace) {
+      return _fail(WireReason.unionTag);
+    }
+    if (!_scanEntryName()) {
+      return null;
+    }
+    if (!_textIs(r'$type')) {
+      return _fail(WireReason.unionTag);
+    }
+    if (_position >= _input.length) {
+      return _fail(WireReason.underRead);
+    }
+    if (_input[_position] != _colon) {
+      return _fail(WireReason.syntax);
+    }
+    _position++;
+    if (_position >= _input.length) {
+      return _fail(WireReason.underRead);
+    }
+    final first = _input[_position];
+    if (first != _quote) {
+      final reason = _otherTokenReason(first);
+      return _fail(
+        reason == WireReason.wrongType || reason == WireReason.nullNotAllowed
+            ? WireReason.unionTag
+            : reason,
+      );
+    }
+    if (!_scanString()) {
+      return null;
+    }
+    final index = caseIds.indexOf(_decodeScanned());
+    return index < 0 ? _fail(WireReason.unionTag) : index;
+  }
+
+  /// Reads one value of the `json` kind (OT-WIRE-540): any token of a JSON tree, whole. Strings,
+  /// arrays and objects follow their own rules (the canonical escapes, `[` and `{` as levels of
+  /// nesting, keys unique and in ascending order of their UTF-8 bytes: `duplicate-key`,
+  /// `unsorted-key`).
+  ///
+  /// A number without a fraction or an exponent is an integer in the int64 range (`range` outside it,
+  /// `non-canonical-text` for `-0`); any other number is a binary64 in its shortest-digits text
+  /// (`non-canonical-text` for `1.50`, `range` for an infinity). A float whose text is canonical is never
+  /// an integer within int64, so `integral-double` cannot happen on JSON (it is a MessagePack and a
+  /// writer refusal, OT-WIRE-541). Returns null after a refusal.
+  JsonValue? readJsonValue() {
+    if (_finished) {
+      return null;
+    }
+    if (_position >= _input.length) {
+      return _fail(WireReason.underRead);
+    }
+    final first = _input[_position];
+    switch (first) {
+      case 0x6e:
+        return consumeNull() ? JsonNull.instance : null;
+      case 0x74 || 0x66:
+        final value = readBoolean();
+        return value == null ? null : JsonBoolean(value);
+      case _quote:
+        final value = readString();
+        return value == null ? null : JsonString(value);
+      case _openBracket:
+        return _readJsonArray();
+      case _openBrace:
+        return _readJsonObject();
+      case _minus || >= 0x30 && <= 0x39:
+        return _readJsonNumber();
+      default:
+        _failOther(first);
+        return null;
+    }
+  }
+
   /// Records the refusal and returns null, so a read can `return _fail(...)`.
   Null _fail(WireReason reason) {
     if (_reason == WireReason.none) {
@@ -324,16 +541,71 @@ final class JsonReader {
       _failOther(first);
       return null;
     }
-    var end = _position + 1;
-    while (end < _input.length && _isNumberByte(_input[end])) {
-      end++;
-    }
+    final end = _numberEnd();
     final value = parse(Uint8List.sublistView(_input, _position, end));
     if (value == null) {
       return _fail(_numbers.reason);
     }
     _position = end;
     return value;
+  }
+
+  /// The index after the number token that starts at the position.
+  int _numberEnd() {
+    var end = _position + 1;
+    while (end < _input.length && _isNumberByte(_input[end])) {
+      end++;
+    }
+    return end;
+  }
+
+  /// Reads a number of a `json` tree: an integer when the token has no `.`, `e` or `E`, else a binary64.
+  JsonValue? _readJsonNumber() {
+    final end = _numberEnd();
+    final token = Uint8List.sublistView(_input, _position, end);
+    final isFloat = token.any((b) => b == 0x2e || b == 0x65 || b == 0x45);
+    final JsonValue? value;
+    if (isFloat) {
+      final number = _numbers.parseBinary64(token);
+      value = number == null ? null : JsonNumber(number);
+    } else {
+      final integer = _numbers.parseInt64(token);
+      value = integer == null ? null : JsonInteger(integer);
+    }
+    if (value == null) {
+      return _fail(_numbers.reason);
+    }
+    _position = end;
+    return value;
+  }
+
+  JsonValue? _readJsonArray() {
+    final items = <JsonValue>[];
+    var more = readArrayStart();
+    while (more != null && more) {
+      final item = readJsonValue();
+      if (item == null) {
+        return null;
+      }
+      items.add(item);
+      more = readArrayNext();
+    }
+    return more == null ? null : JsonArray(items);
+  }
+
+  JsonValue? _readJsonObject() {
+    final entries = <MapEntry<String, JsonValue>>[];
+    var more = readObjectStart();
+    while (more != null && more) {
+      final key = readMapKey();
+      final value = key == null ? null : readJsonValue();
+      if (value == null) {
+        return null;
+      }
+      entries.add(MapEntry(key!, value));
+      more = readObjectNext();
+    }
+    return more == null ? null : JsonObject(entries);
   }
 
   static bool _isNumberByte(int byte) =>
@@ -347,26 +619,28 @@ final class JsonReader {
   /// The refusal for a token that is not the slot's: a string, array, object, number, `true` or
   /// `false` is another type; `null` is a null in a slot that is not nullable; anything else is not
   /// JSON. A literal that the input ends inside is `under-read`.
-  void _failOther(int first) {
+  void _failOther(int first) => _fail(_otherTokenReason(first));
+
+  WireReason _otherTokenReason(int first) {
     switch (first) {
       case _quote || _openBracket || _openBrace || _minus:
-        _fail(WireReason.wrongType);
+        return WireReason.wrongType;
       case >= 0x30 && <= 0x39:
-        _fail(WireReason.wrongType);
+        return WireReason.wrongType;
       case 0x74:
-        _failLiteral('true', WireReason.wrongType);
+        return _literalReason('true', WireReason.wrongType);
       case 0x66:
-        _failLiteral('false', WireReason.wrongType);
+        return _literalReason('false', WireReason.wrongType);
       case 0x6e:
-        _failLiteral('null', WireReason.nullNotAllowed);
+        return _literalReason('null', WireReason.nullNotAllowed);
       default:
-        _fail(WireReason.syntax);
+        return WireReason.syntax;
     }
   }
 
-  void _failLiteral(String literal, WireReason whenMatched) {
+  WireReason _literalReason(String literal, WireReason whenMatched) {
     final reason = _matchLiteral(literal);
-    _fail(reason == WireReason.none ? whenMatched : reason);
+    return reason == WireReason.none ? whenMatched : reason;
   }
 
   /// Whether the input holds [literal] at the position: a prefix that the input ends in is
@@ -445,8 +719,10 @@ final class JsonReader {
   }
 
   /// Scans one string token in text order into [_textStart], [_textEnd] and [_textEscaped], and
-  /// moves past it; the first fault decides the reason.
-  bool _scanString() {
+  /// moves past it; the first fault decides the reason. The name of an object member holds no escape
+  /// at all (OT-WIRE-023): [name] makes a well-formed escape `escaped-name` instead of judging it
+  /// against the canonical set.
+  bool _scanString({bool name = false}) {
     if (_finished) {
       return false;
     }
@@ -476,7 +752,7 @@ final class JsonReader {
         return false;
       }
       if (current == _backslash) {
-        final length = _checkEscape(i);
+        final length = _checkEscape(i, name: name);
         if (length == 0) {
           return false;
         }
@@ -506,17 +782,22 @@ final class JsonReader {
 
   /// Judges the escape that starts at [index] against OT-WIRE-022 and returns its length, or 0
   /// after a refusal. The canonical escapes are `\"`, `\\`, `\b`, `\t`, `\n`, `\f`, `\r` and
-  /// `\u00` with two lowercase hex digits for every other character below U+0020.
-  int _checkEscape(int index) {
+  /// `\u00` with two lowercase hex digits for every other character below U+0020. In the [name] of
+  /// an object member every well-formed escape is `escaped-name` (OT-WIRE-023).
+  int _checkEscape(int index, {required bool name}) {
     if (index + 1 >= _input.length) {
       _fail(WireReason.underRead);
       return 0;
     }
     switch (_input[index + 1]) {
       case _quote || _backslash || 0x62 || 0x74 || 0x6e || 0x66 || 0x72:
+        if (name) {
+          _fail(WireReason.escapedName);
+          return 0;
+        }
         return 2;
       case 0x2f:
-        _fail(WireReason.nonCanonicalText);
+        _fail(name ? WireReason.escapedName : WireReason.nonCanonicalText);
         return 0;
       case 0x75:
         for (var k = 0; k < 4; k++) {
@@ -533,7 +814,8 @@ final class JsonReader {
         final fourth = _input[index + 5];
         final value = (_hexValue(third) << 4) | _hexValue(fourth);
         final lowercase = fourth < 0x41 || fourth > 0x46;
-        if (_input[index + 2] != 0x30 ||
+        if (name ||
+            _input[index + 2] != 0x30 ||
             _input[index + 3] != 0x30 ||
             third > 0x31 ||
             !lowercase ||
@@ -542,13 +824,54 @@ final class JsonReader {
             value == 0x0a ||
             value == 0x0c ||
             value == 0x0d) {
-          _fail(WireReason.nonCanonicalText);
+          _fail(name ? WireReason.escapedName : WireReason.nonCanonicalText);
           return 0;
         }
         return 6;
       default:
         _fail(WireReason.syntax);
         return 0;
+    }
+  }
+
+  /// Moves to the name of the next entry of the object that is open and scans it: past the comma,
+  /// unless the object has just opened, then the string token, which holds no escape. A byte that is
+  /// no string is `syntax`: the text is not JSON.
+  bool _scanEntryName() {
+    if (_input[_position - 1] != _openBrace) {
+      if (_input[_position] != _comma) {
+        _fail(WireReason.syntax);
+        return false;
+      }
+      _position++;
+    }
+    if (_position >= _input.length) {
+      _fail(WireReason.underRead);
+      return false;
+    }
+    if (_input[_position] != _quote) {
+      _fail(WireReason.syntax);
+      return false;
+    }
+    return _scanString(name: true);
+  }
+
+  /// Whether the string token scanned last is [name], an ASCII name, byte for byte.
+  bool _textIs(String name) {
+    if (_textEnd - _textStart != name.length) {
+      return false;
+    }
+    for (var i = 0; i < name.length; i++) {
+      if (_input[_textStart + i] != name.codeUnitAt(i)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  void _requireOpen() {
+    if (_depth == 0) {
+      throw StateError('No object is open.');
     }
   }
 

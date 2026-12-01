@@ -1,4 +1,4 @@
-# API shape of the strict codecs (slices S4a and S4b)
+# API shape of the strict codecs (slices S4a, S4b and S4c)
 
 Status: decided for `open_transport` 0.1; the object, string and collection layers of later slices follow the same
 shape. It mirrors the .NET implementation (`OpenTransport.NET`, `docs/design/api-shape.md`) so that the two read the
@@ -115,3 +115,88 @@ reader.endContainer();                            // readArrayNext closes the li
 - **The uuid type holds no uuid package.** `package:open_transport_uuid_value` converts to and from `UuidValue`.
 - **Public surface.** `JsonNumberWriter` is now `JsonWriter` (one buffer, every kind); `JsonNumberReader` stays as the
   judge of one number token that `JsonReader` calls.
+
+## Slice S4c: objects, unions and `json` values on JSON
+
+The MessagePack side of objects, unions and `json` trees waits for the owner (point P15), so this slice is JSON only. The
+primitives below are what the generated code of slice S5 calls: there is no interpreter, no reflection and no type
+registry in `lib`. The shape of S4a and S4b holds: a read returns the value (or `true`) and sets `reason` on a refusal and
+finishes the reader; a write returns the `WireReason`.
+
+```dart
+// An object type: the wire names are a constant of the generated code, in position order (OT-WIRE-523).
+const names = ['alpha', 'beta', 'delta', 'epsilon', 'gamma'];
+
+WireReason write(JsonWriter w, Flat5 v) {
+  var r = w.writeObjectStart();                  // `{`, one level
+  if (r != WireReason.none) return r;
+  r = w.writeMemberName('alpha');                // `"alpha":`
+  ...                                            // the member's own writer; a null member is writeNull()
+  w.writeObjectEnd();
+  return WireReason.none;
+}
+
+Flat5? read(JsonReader r) {
+  if (!r.beginObject() || !r.readMemberName(names, 0)) return null;
+  final alpha = r.readInt32();                   // the member's own reader
+  if (alpha == null || !r.readMemberName(names, 1)) return null;
+  ...
+  return r.endObject(names) ? Flat5(...) : null; // `}`; an entry before it is unknown-member or duplicate-key
+}
+```
+
+| Wire | Reader | Writer |
+| --- | --- | --- |
+| Object of a declared type | `beginObject()`, `readMemberName(names, position)`, `endObject(names)` | `writeObjectStart()`, `writeMemberName(name)`, `writeObjectEnd()` |
+| Union value | `readUnionStart(caseIds)` returns the case index, then the members of the case as above | `writeUnionStart(caseId)`, then the members, `writeObjectEnd()` |
+| `json` tree | `readJsonValue()` | `writeJsonValue(tree)` |
+| Nullable ref or member | `consumeNull()`, then the inner reader | `writeNull()` or the inner writer |
+| A refusal found outside the reader | `refuse(reason)` (also on `MessagePackReader`) | the writer returns the reason |
+
+- **Objects.** `readMemberName` takes the names of the whole type and the position it expects, so it can tell the faults
+  of OT-WIRE-526 apart without a lookup table: the name expected is read and compared by bytes (no `String` is built on
+  the success path); any other name is looked up in `names` and is `unknown-member` (not declared, a different case
+  included), `duplicate-key` (declared at an earlier position) or `member-order` (declared at a later one). A `}` where a
+  member is expected is `missing-member`; an entry after the last member is `unknown-member` or `duplicate-key`. The first
+  fault in the text decides. The comma, the quotes and the `:` belong to the primitives, so a generated reader cannot
+  forget one. A member name that holds any escape is `escaped-name` (OT-WIRE-023). The generated code calls
+  `readMemberName` for position 0, 1, ... and `endObject` after the last, also for a type with no members. Every member
+  is always written, a null as `null` (OT-WIRE-551). `writeMemberName` does not check an order: the order of an object is
+  the type's, and the bytes' order is for maps (`writeMapKey`).
+- **Unions.** `readUnionStart` reads `{`, a first key that must be `$type`, and its string value, and returns the index of
+  the case id in `caseIds` (the generated list); a first key that is another or absent, a `$type` that is no string and an
+  undeclared id are `union-tag`. One union value is one level of nesting; the case members do not add another. The members
+  that follow are read as an object's, and the comma after the tag is taken by `readMemberName` or `endObject`.
+- **`json` values.** `JsonValue` is a sealed tree (`JsonNull`, `JsonBoolean`, `JsonInteger`, `JsonNumber`, `JsonString`,
+  `JsonArray`, `JsonObject`), immutable, with `==` by value. A `JsonInteger` holds an int64 and a `JsonNumber` a binary64;
+  they are different values. A `JsonObject` holds its entries in the one wire order (ascending by UTF-8 bytes):
+  `JsonObject(entries)` takes them in that order and throws an `ArgumentError` for a repeat or an unordered key, and
+  `JsonObject.fromMap` sorts. The writer never sorts (S4b-6) and refuses nothing about order because a built object cannot
+  be out of order. On read, a number token without `.`, `e` or `E` is an int64 (`range` outside it, `non-canonical-text`
+  for `-0`) and any other is a binary64 in its shortest-digits text (`non-canonical-text` otherwise); keys are judged as
+  those of a map (`duplicate-key`, `unsorted-key`). On write a `JsonNumber` that is NaN or an infinity is `non-finite`
+  and one that is an integer within int64, negative zero included, is `integral-double` (OT-WIRE-541).
+- **A refused tree writes nothing.** `writeJsonValue` restores the text, the depth and the comma state it found, so a
+  refusal in the middle of a tree leaves the writer as it was. The object and union writers refuse at the member, as the
+  list and map writers do: after a refusal the caller drops the text (`clear()`).
+- **Depth.** `beginObject`, `readUnionStart`, `readArrayStart`, `readObjectStart` and the writers' starts each open one
+  level; the 65th is `depth` at its opening bracket, on read and on write (OT-WIRE-600, 603, 604). The levels of the slot
+  and of a tree add up.
+- **`refuse`.** The readers return values, so a judgement made outside them (`WireEnums.checkEnum`, `checkFlags`) needs a
+  way to end the read: `reader.refuse(WireReason.undeclaredEnum)` records the reason, finishes the reader and returns null.
+  `WireReason.none` is a programmer error (`ArgumentError`).
+- **The type system keeps a null out of a non-nullable member** of generated code, so `null-not-allowed` on write exists
+  only in the test interpreter, which plays that part; the readers refuse `null` where a non-nullable member is read.
+
+## The runner
+
+`test/support` holds a catalog-driven interpreter in the test code only (`catalog.dart`, `object_codecs.dart`,
+`slot_codecs.dart`): it reads `fixture.opentransport.json` and drives the primitives above for the object types (with
+parents and closed generics), enums, flags, unions and `json` trees named by `objects.json`. It computes the rank of
+OT-WIRE-523 for every fixture member and fails when the fixture's `position` differs (`Catalog.parse` throws), and it
+runs `generator-diagnostics.json` as a pure function of the same rule. Nothing of it is in `lib`. A slot whose MessagePack
+side is not built has `hasMsgPack == false`: the runner reports a case that is marked `pending-owner`, or a MessagePack
+refusal of such a slot, as pending-owner and never runs it, and reports a golden or a write refusal of such a slot as
+passed on the JSON side only, counting it in a line of its own. `test/support/hand_written.dart` holds the code the
+generator will emit for `Flat5`, `Wide20` and the union `Shape`, so the tests and the benchmark use the primitives the
+way generated code does.
