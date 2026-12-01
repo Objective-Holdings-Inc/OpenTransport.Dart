@@ -62,6 +62,35 @@ void main() {
     );
   });
 
+  test('the tag of every union case of the fixture is the rank of its id by UTF-8 bytes', () {
+    final catalog = Catalog.parse(fixtureText);
+    expect(
+      [for (final c in catalog.union('Shape')!.cases) c.id],
+      ['circle', 'square'],
+    );
+  });
+
+  test('a tag that differs from its rank fails the runner', () {
+    final fixture = jsonDecode(fixtureText) as Map<String, Object?>;
+    final shape = (fixture['types']! as List<Object?>)
+        .cast<Map<String, Object?>>()
+        .firstWhere((t) => t['name'] == 'Shape');
+    final circle = (shape['cases']! as List<Object?>)
+        .cast<Map<String, Object?>>()
+        .firstWhere((c) => c['id'] == 'circle');
+    circle['tag'] = 1;
+    expect(
+      () => Catalog.parse(jsonEncode(fixture)),
+      throwsA(
+        isA<FormatException>().having(
+          (e) => e.message,
+          'message',
+          allOf(contains('Shape.circle'), contains('tag 1')),
+        ),
+      ),
+    );
+  });
+
   test('the base type members are a fixed prefix of every subtype', () {
     final catalog = Catalog.parse(fixtureText);
     final root = [for (final m in catalog.membersOf('Root')) m.name];

@@ -21,9 +21,6 @@ final class KindCounts {
 
   /// Cases that ran and failed.
   int failed = 0;
-
-  /// Of the passed cases, those whose MessagePack side was not run (the layout is pending the owner).
-  int jsonOnly = 0;
 }
 
 /// What running one vector file did: every case is passed, pending-owner, out-of-scope or failed,
@@ -41,15 +38,9 @@ final class FileReport {
   /// The number of cases that passed.
   int passed = 0;
 
-  /// The ids of the pending-owner cases.
+  /// The ids of the cases the file marks `status: pending-owner`: the vector format allows the mark, a
+  /// marked case is reported and never run, and no vector carries it since design lock D19.
   final List<String> pendingIds = [];
-
-  /// The pending-owner cases by the reason they were not run.
-  final Map<String, int> pendingReasons = {};
-
-  /// The number of passed cases whose MessagePack side was not run: an object, a union or a `json`
-  /// tree, whose MessagePack layout is pending the owner (P15). Their JSON side passed.
-  int jsonOnly = 0;
 
   /// The number of out-of-scope cases.
   int outOfScope = 0;
@@ -67,11 +58,6 @@ final class FileReport {
   int get pending => pendingIds.length;
 
   KindCounts _kind(String kind) => byKind.putIfAbsent(kind, KindCounts.new);
-
-  void _pending(String id, String reason) {
-    pendingIds.add(id);
-    pendingReasons.update(reason, (n) => n + 1, ifAbsent: () => 1);
-  }
 
   /// A multi-line summary: the file totals, then each kind.
   String summary() {
@@ -91,30 +77,12 @@ final class FileReport {
     for (final entry in outOfScopeReasons.entries) {
       text.write('\n    out-of-scope (${entry.value}): ${entry.key}');
     }
-    for (final entry in pendingReasons.entries) {
-      text.write('\n    pending-owner (${entry.value}): ${entry.key}');
-    }
-    if (jsonOnly > 0) {
-      text.write(
-        '\n    passed on the JSON side only ($jsonOnly): the MessagePack side of an object, '
-        'union or json tree is pending the owner (P15) and was not run',
-      );
-    }
     if (pendingIds.isNotEmpty) {
       text.write('\n    pending-owner ids: ${pendingIds.join(', ')}');
     }
     return text.toString();
   }
 }
-
-/// The reason of the cases the file itself marks `status: pending-owner`.
-const String markedPendingReason =
-    'marked pending-owner in the file (P15, the MessagePack layout of objects and unions)';
-
-/// The reason of the MessagePack refusals of an object, a union or a `json` tree that the file does not
-/// mark: their layout is pending the owner, so their MessagePack side is not built (owner-thread decision).
-const String msgPackPendingReason =
-    'MessagePack wire of an object, union or json tree: layout pending the owner (not built in this slice)';
 
 /// Runs every case of a vector file against the codecs, with the fixture [catalog] for the object,
 /// enum, flags and union slots of `objects.json`. Every case ends in exactly one outcome: passed,
@@ -129,27 +97,17 @@ FileReport runVectorFile(VectorFile file, {Catalog? catalog}) {
         ? null
         : slotCodec(vector.kind, vector.slot, catalog);
     if (vector.status == 'pending-owner') {
-      report._pending(vector.id, markedPendingReason);
+      report.pendingIds.add(vector.id);
       counts.pending++;
     } else if (_outOfScopeReason(vector, codec) case final reason?) {
       report.outOfScope++;
       report.outOfScopeReasons.update(reason, (n) => n + 1, ifAbsent: () => 1);
       counts.outOfScope++;
-    } else if (vector.expect == 'refuse' &&
-        vector.wire == 'msgpack' &&
-        codec != null &&
-        !codec.hasMsgPack) {
-      report._pending(vector.id, msgPackPendingReason);
-      counts.pending++;
     } else {
       final failure = _execute(vector, codec);
       if (failure == null) {
         report.passed++;
         counts.passed++;
-        if (codec != null && !codec.hasMsgPack && _hasMsgPackSide(vector)) {
-          report.jsonOnly++;
-          counts.jsonOnly++;
-        }
       } else {
         report.failures.add('${vector.id}: $failure');
         counts.failed++;
@@ -158,10 +116,6 @@ FileReport runVectorFile(VectorFile file, {Catalog? catalog}) {
   }
   return report;
 }
-
-/// Whether the case has a MessagePack side: bytes to compare, or a write that both writers refuse.
-bool _hasMsgPackSide(VectorCase vector) =>
-    vector.msgpack != null || vector.expect == 'write-refuse';
 
 /// Why this package does not run the case, or null when it does.
 String? _outOfScopeReason(VectorCase vector, KindCodec? codec) {
@@ -215,7 +169,7 @@ String? _golden(
 ) {
   final written = codec.parse(value);
   final expected = codec.parse(readBack);
-  if (vector.msgpack != null && codec.hasMsgPack) {
+  if (vector.msgpack != null) {
     final out = codec.toMsgPack(written);
     if (out.reason != WireReason.none) {
       return 'msgpack write refused: ${out.reason.code}';
@@ -282,11 +236,9 @@ String? _writeRefuse(VectorCase vector, KindCodec codec) {
         ? null
         : 'the conversion gave ${e.reason.code}, expected ${vector.reason}';
   }
-  if (codec.hasMsgPack) {
-    final msgPack = codec.toMsgPack(parsed);
-    if (msgPack.reason.code != vector.reason) {
-      return 'msgpack write gave ${msgPack.reason.code}, expected ${vector.reason}';
-    }
+  final msgPack = codec.toMsgPack(parsed);
+  if (msgPack.reason.code != vector.reason) {
+    return 'msgpack write gave ${msgPack.reason.code}, expected ${vector.reason}';
   }
   final json = codec.toJson(parsed);
   return json.reason.code == vector.reason

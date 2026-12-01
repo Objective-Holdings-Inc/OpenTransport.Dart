@@ -126,12 +126,18 @@ ObjectValue _parseMembers(
   return ObjectValue(values);
 }
 
-WireReason _writeMembers(JsonWriter w, List<_Member> members, ObjectValue v) {
+/// The value of the member [name] of [v]; a value without it is a bug of the vector, not an input.
+Object _member(ObjectValue v, String name) =>
+    v.members[name] ?? (throw FormatException('the value has no member $name'));
+
+/// Writes the members of an object as the JSON text between its braces, and the closing brace.
+WireReason _writeJsonMembers(
+  JsonWriter w,
+  List<_Member> members,
+  ObjectValue v,
+) {
   for (final member in members) {
-    final value = v.members[member.name];
-    if (value == null) {
-      throw FormatException('the value has no member ${member.name}');
-    }
+    final value = _member(v, member.name);
     var reason = w.writeMemberName(member.name);
     if (reason != WireReason.none) {
       return reason;
@@ -150,7 +156,7 @@ WireReason _writeMembers(JsonWriter w, List<_Member> members, ObjectValue v) {
   return WireReason.none;
 }
 
-ObjectValue? _readMembers(JsonReader r, List<_Member> members) {
+ObjectValue? _readJsonMembers(JsonReader r, List<_Member> members) {
   final names = [for (final m in members) m.name];
   final values = <String, Object>{};
   for (var i = 0; i < members.length; i++) {
@@ -166,6 +172,40 @@ ObjectValue? _readMembers(JsonReader r, List<_Member> members) {
   return r.endObject(names) ? ObjectValue(values) : null;
 }
 
+/// Writes the members of an object in position order as the items of the array its header opened
+/// (OT-WIRE-520), then closes the array.
+WireReason _writeMsgPackMembers(
+  MessagePackWriter w,
+  List<_Member> members,
+  ObjectValue v,
+) {
+  for (final member in members) {
+    final value = _member(v, member.name);
+    if (value is NullValue && !member.nullable) {
+      return WireReason.nullNotAllowed;
+    }
+    final reason = member.codec.writeMsgPack(w, value);
+    if (reason != WireReason.none) {
+      return reason;
+    }
+  }
+  w.endContainer();
+  return WireReason.none;
+}
+
+ObjectValue? _readMsgPackMembers(MessagePackReader r, List<_Member> members) {
+  final values = <String, Object>{};
+  for (final member in members) {
+    final value = member.codec.readMsgPack(r);
+    if (value == null) {
+      return null;
+    }
+    values[member.name] = value;
+  }
+  r.endContainer();
+  return ObjectValue(values);
+}
+
 bool _sameMembers(ObjectValue a, ObjectValue b, List<_Member> members) =>
     members.every(
       (m) =>
@@ -174,10 +214,10 @@ bool _sameMembers(ObjectValue a, ObjectValue b, List<_Member> members) =>
           m.codec.same(a.members[m.name]!, b.members[m.name]!),
     );
 
-/// The codec of an object type, JSON only (the MessagePack layout of an object is pending the owner,
-/// P15). [args] are the type arguments of a generic type. Everything it does with the wire is a call
-/// of the `JsonReader` and `JsonWriter` object primitives in position order; the catalog only says
-/// which calls and in what order.
+/// The codec of an object type: a MessagePack array of one item per member in position order
+/// (OT-WIRE-520), a JSON object keyed by wire name in the same order (OT-WIRE-525). [args] are the type
+/// arguments of a generic type. Everything it does with the wire is a call of the reader and writer
+/// object primitives in position order; the catalog only says which calls and in what order.
 KindCodec objectCodec(Catalog catalog, ObjectDef def, List<TypeExpr> args) {
   if (args.length != def.parameters.length) {
     throw FormatException(
@@ -189,26 +229,37 @@ KindCodec objectCodec(Catalog catalog, ObjectDef def, List<TypeExpr> args) {
   };
   // Bound on first use, so a type may mention itself.
   late final members = _bind(catalog, def.decl.name, parameters);
-  return KindCodec.jsonOnly(
+  return KindCodec(
     parse: (v) => _parseMembers(members, v, const {}),
+    writeMsgPack: (w, v) {
+      final reason = w.writeArrayHeader(members.length);
+      return reason == WireReason.none
+          ? _writeMsgPackMembers(w, members, v as ObjectValue)
+          : reason;
+    },
+    readMsgPack: (r) =>
+        r.beginObject(members.length) ? _readMsgPackMembers(r, members) : null,
     writeJson: (w, v) {
       final reason = w.writeObjectStart();
       return reason == WireReason.none
-          ? _writeMembers(w, members, v as ObjectValue)
+          ? _writeJsonMembers(w, members, v as ObjectValue)
           : reason;
     },
-    readJson: (r) => r.beginObject() ? _readMembers(r, members) : null,
+    readJson: (r) => r.beginObject() ? _readJsonMembers(r, members) : null,
     same: (a, b) => _sameMembers(a as ObjectValue, b as ObjectValue, members),
   );
 }
 
-/// The codec of a union, JSON only: `$type` first, then the members of the case.
+/// The codec of a union: a MessagePack array of the case tag and the members of the case (OT-WIRE-530),
+/// a JSON object with `$type` first and then the members of the case. The cases of [def] are in tag
+/// order, so a tag is the index of the case.
 KindCodec unionCodec(Catalog catalog, UnionDef def) {
   final ids = [for (final c in def.cases) c.id];
   late final cases = [
     for (final c in def.cases) _bind(catalog, c.type, const {}),
   ];
-  return KindCodec.jsonOnly(
+  late final memberCounts = [for (final c in cases) c.length];
+  return KindCodec(
     parse: (v) {
       final entries = (v['members']! as List<Object?>)
           .cast<Map<String, Object?>>();
@@ -222,11 +273,27 @@ KindCodec unionCodec(Catalog catalog, UnionDef def) {
         _parseMembers(cases[ids.indexOf(id)], v, {r'$type'}),
       );
     },
+    writeMsgPack: (w, v) {
+      final union = v as UnionValue;
+      final tag = ids.indexOf(union.caseId);
+      final reason = w.writeUnionStart(tag, memberCounts[tag]);
+      return reason == WireReason.none
+          ? _writeMsgPackMembers(w, cases[tag], union.value)
+          : reason;
+    },
+    readMsgPack: (r) {
+      final tag = r.readUnionStart(memberCounts);
+      if (tag == null) {
+        return null;
+      }
+      final value = _readMsgPackMembers(r, cases[tag]);
+      return value == null ? null : UnionValue(ids[tag], value);
+    },
     writeJson: (w, v) {
       final union = v as UnionValue;
       final reason = w.writeUnionStart(union.caseId);
       return reason == WireReason.none
-          ? _writeMembers(w, cases[ids.indexOf(union.caseId)], union.value)
+          ? _writeJsonMembers(w, cases[ids.indexOf(union.caseId)], union.value)
           : reason;
     },
     readJson: (r) {
@@ -234,7 +301,7 @@ KindCodec unionCodec(Catalog catalog, UnionDef def) {
       if (index == null) {
         return null;
       }
-      final value = _readMembers(r, cases[index]);
+      final value = _readJsonMembers(r, cases[index]);
       return value == null ? null : UnionValue(ids[index], value);
     },
     same: (a, b) {
@@ -250,9 +317,11 @@ KindCodec unionCodec(Catalog catalog, UnionDef def) {
   );
 }
 
-/// The codec of the `json` kind, JSON only (the MessagePack tree is pending the owner, P15).
-KindCodec jsonTreeCodec() => KindCodec.jsonOnly(
+/// The codec of the `json` kind: a MessagePack value tree (OT-WIRE-540, 541) or a JSON one.
+KindCodec jsonTreeCodec() => KindCodec(
   parse: _parseTree,
+  writeMsgPack: (w, v) => w.writeJsonValue(v as JsonValue),
+  readMsgPack: (r) => r.readJsonValue(),
   writeJson: (w, v) => w.writeJsonValue(v as JsonValue),
   readJson: (r) => r.readJsonValue(),
 );

@@ -121,7 +121,6 @@ List<Map<String, Object?>> _nestedChild(
 }
 
 KindCodec _list(KindCodec element) => KindCodec(
-  hasMsgPack: element.hasMsgPack,
   parse: (v) => [
     for (final item
         in v.containsKey('nested')
@@ -190,7 +189,6 @@ KindCodec _list(KindCodec element) => KindCodec(
 );
 
 KindCodec _map(KindCodec element) => KindCodec(
-  hasMsgPack: element.hasMsgPack,
   parse: (v) => MapValue([
     if (v.containsKey('nested'))
       for (final child in _nestedChild(v, isMap: true))
@@ -275,7 +273,6 @@ KindCodec _map(KindCodec element) => KindCodec(
 );
 
 KindCodec _nullable(KindCodec element) => KindCodec(
-  hasMsgPack: element.hasMsgPack,
   parse: (v) => v.containsKey('null') ? NullValue.instance : element.parse(v),
   writeMsgPack: (w, v) {
     if (v is NullValue) {

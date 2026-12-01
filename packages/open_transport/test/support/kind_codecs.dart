@@ -33,31 +33,7 @@ final class KindCodec {
     required this.writeJson,
     required this.readJson,
     this.same = _equal,
-    this.hasMsgPack = true,
   });
-
-  /// Creates the codec of a slot that has no MessagePack form yet (an object, a union or a `json`
-  /// tree: the layout is pending the owner, P15). The runner never runs its MessagePack side, and a
-  /// call of it is a bug of the runner.
-  factory KindCodec.jsonOnly({
-    required Object Function(Map<String, Object?> value) parse,
-    required WireReason Function(JsonWriter writer, Object value) writeJson,
-    required Object? Function(JsonReader reader) readJson,
-    bool Function(Object a, Object b) same = _equal,
-  }) => KindCodec(
-    parse: parse,
-    writeMsgPack: (_, _) =>
-        throw StateError('this slot has no MessagePack form in this slice'),
-    readMsgPack: (_) =>
-        throw StateError('this slot has no MessagePack form in this slice'),
-    writeJson: writeJson,
-    readJson: readJson,
-    same: same,
-    hasMsgPack: false,
-  );
-
-  /// Whether the MessagePack side of the slot is built and may be run.
-  final bool hasMsgPack;
 
   /// The typed value of the vector's `value` object.
   final Object Function(Map<String, Object?> value) parse;

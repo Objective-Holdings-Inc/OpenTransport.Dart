@@ -1,6 +1,6 @@
-// The shared conformance vectors (design lock D2, D15): every case of every numeric vector file is
-// run against the codecs, on the Dart VM and on dart2wasm. A case this package cannot run is
-// counted as out-of-scope or pending-owner and printed, never passed.
+// The shared conformance vectors (design lock D2, D15): every case of every vector file is run
+// against the codecs, on the Dart VM and on dart2wasm. A case this package cannot run is counted as
+// out-of-scope (or marked pending-owner by the file) and printed, never passed.
 /// The VM and dart2wasm are the correctness targets (design lock D15); under dart2js the
 /// readers refuse to start, which `dart2js_refusal_test.dart` proves.
 @TestOn('vm || wasm')
@@ -16,21 +16,19 @@ import 'support/spec_source_loader.dart';
 import 'support/vector_file.dart';
 import 'support/vector_runner.dart';
 
-/// The files whose every case must run and pass.
-const List<String> _numericFiles = [
+/// The files whose every case must run and pass: the numeric files, `wire.json`, and `objects.json`
+/// (enums, flags, objects, generics, unions, `json` trees and nullables on both wires, design lock D19).
+const List<String> _vectorFiles = [
   'ieee.json',
   'decimal.json',
   'json-numbers.json',
   'decimal-arith.json',
   'wire.json',
+  'objects.json',
 ];
 
 /// The out-of-scope cases a numeric file may hold, with the reason that makes them so.
 const Map<String, int> _declaredOutOfScope = {'decimal-arith.json': 12};
-
-/// The file of objects, unions, enums and `json` trees: its JSON side runs against the fixture catalog;
-/// its MessagePack object layout is pending the owner (P15).
-const String _objectsFile = 'objects.json';
 
 void main() {
   late SpecSource source;
@@ -41,7 +39,7 @@ void main() {
     final catalog = Catalog.parse(
       await source.read('fixture.opentransport.json'),
     );
-    for (final name in [..._numericFiles, _objectsFile]) {
+    for (final name in _vectorFiles) {
       final file = await VectorFile.load(source, name);
       reports[name] = runVectorFile(file, catalog: catalog);
     }
@@ -51,7 +49,7 @@ void main() {
     }
   });
 
-  for (final name in _numericFiles) {
+  for (final name in _vectorFiles) {
     test('$name: every case passes and none is skipped', () {
       final report = reports[name]!;
       final declared = _declaredOutOfScope[name] ?? 0;
@@ -127,20 +125,14 @@ void main() {
     },
   );
 
-  test(
-    '$_objectsFile: every JSON case passes, the MessagePack object layout is pending',
-    () {
-      final report = reports[_objectsFile]!;
-      expect(report.failures, isEmpty, reason: report.failures.join('\n'));
-      expect(report.outOfScope, 0, reason: '${report.outOfScopeReasons}');
-      expect(report.passed + report.pending, report.total);
-      expect(report.passed, greaterThan(0));
-      expect(report.pendingReasons.keys.toSet(), {
-        markedPendingReason,
-        msgPackPendingReason,
-      });
-    },
-  );
+  test('objects.json: all 179 cases pass on both wires', () {
+    final report = reports['objects.json']!;
+    expect(report.failures, isEmpty, reason: report.failures.join('\n'));
+    expect(report.total, 179);
+    expect(report.passed, 179);
+    expect(report.pending, 0);
+    expect(report.outOfScope, 0);
+  });
 }
 
 /// A spec source that holds one file's text, for the tests of the runner itself.

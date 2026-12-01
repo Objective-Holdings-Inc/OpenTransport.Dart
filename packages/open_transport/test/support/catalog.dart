@@ -253,6 +253,7 @@ final class Catalog {
     final objects = <String, ObjectDef>{};
     final enums = <String, EnumDef>{};
     final unions = <String, UnionDef>{};
+    final tagDisagreements = <String>[];
     for (final raw in fixture['types']! as List<Object?>) {
       final type = raw! as Map<String, Object?>;
       final name = type['name']! as String;
@@ -271,19 +272,31 @@ final class Catalog {
               int.parse((m! as Map<String, Object?>)['value']! as String),
           ], flags: type['flags'] == true);
         case 'union':
-          unions[name] = UnionDef(name, [
+          // The tag of a case is the rank of its id by UTF-8 bytes (OT-WIRE-530); a case id is
+          // ASCII (OT-WIRE-527), so comparing code units is comparing bytes. The fixture's tag must
+          // be that rank, as its positions must be the ranks of OT-WIRE-523.
+          final cases = [
             for (final c in type['cases']! as List<Object?>)
-              (
-                id: (c! as Map<String, Object?>)['id']! as String,
-                type: (c as Map<String, Object?>)['type']! as String,
-              ),
+              c! as Map<String, Object?>,
+          ]..sort((a, b) => (a['id']! as String).compareTo(b['id']! as String));
+          for (var rank = 0; rank < cases.length; rank++) {
+            if (cases[rank]['tag'] != rank) {
+              tagDisagreements.add(
+                '$name.${cases[rank]['id']}: the fixture says tag ${cases[rank]['tag']}, '
+                'OT-WIRE-530 ranks it $rank',
+              );
+            }
+          }
+          unions[name] = UnionDef(name, [
+            for (final c in cases)
+              (id: c['id']! as String, type: c['type']! as String),
           ]);
         default:
           throw FormatException('unknown catalog entry ${type['entry']}');
       }
     }
     final declarations = {for (final o in objects.values) o.decl.name: o.decl};
-    final disagreements = <String>[];
+    final disagreements = [...tagDisagreements];
     for (final decl in declarations.values) {
       final ranked = memberOrder(decl.name, declarations);
       for (final m in decl.members) {
@@ -297,7 +310,7 @@ final class Catalog {
     }
     if (disagreements.isNotEmpty) {
       throw FormatException(
-        'the fixture positions disagree with OT-WIRE-523:\n${disagreements.join('\n')}',
+        'the fixture positions and tags disagree with OT-WIRE-523 and 530:\n${disagreements.join('\n')}',
       );
     }
     return Catalog._(objects, enums, unions, declarations);
