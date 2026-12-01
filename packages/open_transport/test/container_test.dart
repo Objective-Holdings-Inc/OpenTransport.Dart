@@ -308,7 +308,7 @@ void main() {
   test('64 nested lists are legal and 65 are refused, before the 65th level is read, on both wires', () {
     final codec = _slot('list<json>');
     for (final levels in [1, 2, 63, 64]) {
-      final value = NestedLists(levels);
+      final value = NestedTree(levels, isMap: false);
       final msgPack = codec.toMsgPack(value);
       expect(msgPack.reason, WireReason.none, reason: '$levels');
       expect(codec.fromMsgPack(msgPack.bytes!).reason, WireReason.none);
@@ -318,8 +318,14 @@ void main() {
       expect(codec.fromJson(json.bytes!).reason, WireReason.none);
     }
     // The 65th level is refused whatever the bytes after its header (OT-WIRE-600).
-    expect(codec.toMsgPack(const NestedLists(65)).reason, WireReason.depth);
-    expect(codec.toJson(const NestedLists(65)).reason, WireReason.depth);
+    expect(
+      codec.toMsgPack(const NestedTree(65, isMap: false)).reason,
+      WireReason.depth,
+    );
+    expect(
+      codec.toJson(const NestedTree(65, isMap: false)).reason,
+      WireReason.depth,
+    );
     expect(_msgPackReason(codec, '91' * 64 + '90'), WireReason.depth);
     expect(_msgPackReason(codec, '91' * 70), WireReason.depth);
     expect(_msgPackReason(codec, '91' * 63 + '90'), WireReason.none);
@@ -346,6 +352,23 @@ void main() {
     expect(
       writer.length,
       length,
+      reason: 'nothing is written for the 65th level',
+    );
+    // The same on JSON: the 65th container is refused where it opens, with no separator, no key
+    // and no bracket written (OT-WIRE-604), an empty one included.
+    final jsonWriter = JsonWriter();
+    for (var i = 0; i < 32; i++) {
+      expect(jsonWriter.writeObjectStart(), WireReason.none);
+      expect(jsonWriter.writeMapKey('k'), WireReason.none);
+      expect(jsonWriter.writeArrayStart(), WireReason.none);
+      expect(jsonWriter.writeInt32(1), WireReason.none);
+    }
+    final jsonLength = jsonWriter.length;
+    expect(jsonWriter.writeArrayStart(), WireReason.depth);
+    expect(jsonWriter.writeObjectStart(), WireReason.depth);
+    expect(
+      jsonWriter.length,
+      jsonLength,
       reason: 'nothing is written for the 65th level',
     );
   });

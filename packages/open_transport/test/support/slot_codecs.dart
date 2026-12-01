@@ -10,21 +10,24 @@ final class NullValue {
   static const NullValue instance = NullValue._();
 }
 
-/// The value `{"nested": n}` of a `list<json>` slot: n arrays, each holding the next, the innermost
-/// empty.
-final class NestedLists {
-  /// Creates the value of [levels] nested arrays.
-  const NestedLists(this.levels);
+/// The value `{"nested": n}` of a `list<json>` or `map<json>` slot: n containers (arrays, or maps
+/// with one member named `a`), each holding the next, the innermost empty.
+final class NestedTree {
+  /// Creates the value of [levels] nested containers, maps when [isMap].
+  const NestedTree(this.levels, {required this.isMap});
 
-  /// The number of arrays.
+  /// The number of containers.
   final int levels;
+
+  /// Whether the containers are maps rather than arrays.
+  final bool isMap;
 
   @override
   bool operator ==(Object other) =>
-      other is NestedLists && other.levels == levels;
+      other is NestedTree && other.levels == levels && other.isMap == isMap;
 
   @override
-  int get hashCode => levels.hashCode;
+  int get hashCode => Object.hash(levels, isMap);
 }
 
 /// The entries of a map value in wire order.
@@ -37,12 +40,16 @@ final class MapValue {
 }
 
 /// The codec of the slot a vector names: a scalar kind, or `list<T>`, `map<T>` or `nullable<T>` of
-/// another slot, or the `list<json>` of the depth vectors. Null when this package has none.
+/// another slot, or the `list<json>` and `map<json>` of the depth vectors. Null when this package has
+/// none.
 KindCodec? slotCodec(String kind, String? slot) => _ofExpression(slot ?? kind);
 
 KindCodec? _ofExpression(String expression) {
   if (expression == 'list<json>') {
-    return _nestedLists;
+    return _nestedTree(isMap: false);
+  }
+  if (expression == 'map<json>') {
+    return _nestedTree(isMap: true);
   }
   final open = expression.indexOf('<');
   if (open < 0) {
@@ -66,10 +73,43 @@ KindCodec? _ofExpression(String expression) {
   }
 }
 
+/// The container the vector value `{"nested": n}` of a typed slot holds: one item or member per
+/// level, taken from the slot's own nesting. `shape` names the container of each level from the
+/// outermost (`list`, the default, `map`, `list-map` or `map-list`), and `leaf` is the one value the
+/// innermost container holds. This returns that item or member as the value the next level parses,
+/// or the leaf, or nothing for an empty innermost container.
+List<Map<String, Object?>> _nestedChild(
+  Map<String, Object?> v, {
+  required bool isMap,
+}) {
+  final shape = v['shape'] as String? ?? 'list';
+  final kinds = shape.split('-');
+  if (kinds.first != (isMap ? 'map' : 'list')) {
+    throw FormatException(
+      'the shape $shape does not start with a ${isMap ? 'map' : 'list'}',
+    );
+  }
+  final levels = v['nested']! as int;
+  final leaf = v['leaf'] as Map<String, Object?>?;
+  if (levels == 1) {
+    return [?leaf];
+  }
+  return [
+    {
+      ...v,
+      'nested': levels - 1,
+      'shape': kinds.length == 2 ? '${kinds[1]}-${kinds[0]}' : shape,
+    },
+  ];
+}
+
 KindCodec _list(KindCodec element) => KindCodec(
   parse: (v) => [
-    for (final item in v['items']! as List<Object?>)
-      element.parse(item! as Map<String, Object?>),
+    for (final item
+        in v.containsKey('nested')
+            ? _nestedChild(v, isMap: false)
+            : (v['items']! as List<Object?>).cast<Map<String, Object?>>())
+      element.parse(item),
   ],
   writeMsgPack: (w, v) {
     final items = v as List<Object>;
@@ -133,13 +173,17 @@ KindCodec _list(KindCodec element) => KindCodec(
 
 KindCodec _map(KindCodec element) => KindCodec(
   parse: (v) => MapValue([
-    for (final member in v['members']! as List<Object?>)
-      (
-        (member! as Map<String, Object?>)['name']! as String,
-        element.parse(
-          (member as Map<String, Object?>)['value']! as Map<String, Object?>,
+    if (v.containsKey('nested'))
+      for (final child in _nestedChild(v, isMap: true))
+        ('a', element.parse(child))
+    else
+      for (final member in v['members']! as List<Object?>)
+        (
+          (member! as Map<String, Object?>)['name']! as String,
+          element.parse(
+            (member as Map<String, Object?>)['value']! as Map<String, Object?>,
+          ),
         ),
-      ),
   ]),
   writeMsgPack: (w, v) {
     final entries = (v as MapValue).entries;
@@ -235,15 +279,30 @@ KindCodec _nullable(KindCodec element) => KindCodec(
       : element.same(a, b),
 );
 
-/// `list<json>` as the depth vectors use it: arrays nested to a depth, one item per level, the
-/// innermost empty.
-final KindCodec _nestedLists = KindCodec(
-  parse: (v) => NestedLists(v['nested']! as int),
+/// `list<json>` and `map<json>` as the depth vectors use them: containers nested to a depth, one
+/// member per level (a map's member is named `a`), the innermost empty.
+KindCodec _nestedTree({required bool isMap}) => KindCodec(
+  parse: (v) {
+    final shape = v['shape'] as String? ?? 'list';
+    if (shape != (isMap ? 'map' : 'list')) {
+      throw FormatException(
+        'the shape $shape does not fit a json tree of ${isMap ? 'maps' : 'lists'}',
+      );
+    }
+    if (v.containsKey('leaf')) {
+      throw const FormatException('a json tree holds no leaf value');
+    }
+    return NestedTree(v['nested']! as int, isMap: isMap);
+  },
   writeMsgPack: (w, v) {
-    final levels = (v as NestedLists).levels;
+    final levels = (v as NestedTree).levels;
     var reason = WireReason.none;
     for (var i = 0; reason == WireReason.none && i < levels; i++) {
-      reason = w.writeArrayHeader(i < levels - 1 ? 1 : 0);
+      final count = i < levels - 1 ? 1 : 0;
+      reason = isMap ? w.writeMapHeader(count) : w.writeArrayHeader(count);
+      if (reason == WireReason.none && count == 1 && isMap) {
+        reason = w.writeMapKey('a');
+      }
     }
     for (var i = 0; reason == WireReason.none && i < levels; i++) {
       w.endContainer();
@@ -253,7 +312,7 @@ final KindCodec _nestedLists = KindCodec(
   readMsgPack: (r) {
     var levels = 0;
     while (true) {
-      final count = r.readArrayHeader();
+      final count = isMap ? r.readMapHeader() : r.readArrayHeader();
       if (count == null) {
         return null;
       }
@@ -261,27 +320,37 @@ final KindCodec _nestedLists = KindCodec(
       if (count == 0) {
         break;
       }
+      if (isMap && r.readMapKey() != 'a') {
+        throw const FormatException('a json tree map member is named a');
+      }
     }
     for (var i = 0; i < levels; i++) {
       r.endContainer();
     }
-    return NestedLists(levels);
+    return NestedTree(levels, isMap: isMap);
   },
   writeJson: (w, v) {
-    final levels = (v as NestedLists).levels;
+    final levels = (v as NestedTree).levels;
     var reason = WireReason.none;
     for (var i = 0; reason == WireReason.none && i < levels; i++) {
-      reason = w.writeArrayStart();
+      reason = isMap ? w.writeObjectStart() : w.writeArrayStart();
+      if (reason == WireReason.none && i < levels - 1 && isMap) {
+        reason = w.writeMapKey('a');
+      }
     }
     for (var i = 0; reason == WireReason.none && i < levels; i++) {
-      w.writeArrayEnd();
+      if (isMap) {
+        w.writeObjectEnd();
+      } else {
+        w.writeArrayEnd();
+      }
     }
     return reason;
   },
   readJson: (r) {
     var levels = 0;
     while (true) {
-      final hasItems = r.readArrayStart();
+      final hasItems = isMap ? r.readObjectStart() : r.readArrayStart();
       if (hasItems == null) {
         return null;
       }
@@ -289,14 +358,17 @@ final KindCodec _nestedLists = KindCodec(
       if (!hasItems) {
         break;
       }
+      if (isMap && r.readMapKey() != 'a') {
+        throw const FormatException('a json tree map member is named a');
+      }
     }
-    // The innermost array is closed already; close the others.
+    // The innermost container is closed already; close the others.
     for (var i = 1; i < levels; i++) {
-      final more = r.readArrayNext();
+      final more = isMap ? r.readObjectNext() : r.readArrayNext();
       if (more == null || more) {
         return null;
       }
     }
-    return NestedLists(levels);
+    return NestedTree(levels, isMap: isMap);
   },
 );
