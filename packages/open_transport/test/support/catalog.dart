@@ -231,7 +231,8 @@ final class EnumDef {
   /// The underlying integer kind.
   final String underlying;
 
-  /// The declared values.
+  /// The declared values as 64-bit patterns: a `uint64` member from 2^63 up is its negative pattern,
+  /// the form `WireEnums` takes.
   final List<int> values;
 
   /// Whether the type is a flags type.
@@ -290,7 +291,7 @@ final class Catalog {
         case 'enum':
           enums[name] = EnumDef(name, type['underlying']! as String, [
             for (final m in type['members']! as List<Object?>)
-              int.parse((m! as Map<String, Object?>)['value']! as String),
+              _declaredBits((m! as Map<String, Object?>)['value']! as String),
           ], flags: type['flags'] == true);
         case 'union':
           // The tag of a case is the rank of its id by UTF-8 bytes (OT-WIRE-530); a case id is
@@ -336,6 +337,11 @@ final class Catalog {
     }
     return Catalog._(objects, enums, unions, declarations);
   }
+
+  /// The 64-bit pattern of a declared member value: the text is read as a [BigInt] first, so a
+  /// `uint64` member at 2^63 or above does not overflow an `int` parse.
+  static int _declaredBits(String text) =>
+      BigInt.parse(text).toSigned(64).toInt();
 
   static MemberDecl _member(Map<String, Object?> m) => MemberDecl(
     m['name']! as String,

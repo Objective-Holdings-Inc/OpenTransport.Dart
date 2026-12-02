@@ -21,7 +21,7 @@ abstract final class EdgeCodec {
   static WireReason writeJson(JsonWriter w, Edge value) {
     w.writeInt64(switch (value) {
       Edge.below => 9007199254740992,
-      Edge.above => 9007199254740993,
+      Edge.above => 0x200000 << 32 | 0x1,
     });
     return WireReason.none;
   }
@@ -34,7 +34,7 @@ abstract final class EdgeCodec {
     }
     return switch (raw) {
       9007199254740992 => Edge.below,
-      9007199254740993 => Edge.above,
+      const (0x200000 << 32 | 0x1) => Edge.above,
       _ => r.refuse(WireReason.undeclaredEnum),
     };
   }
@@ -43,7 +43,7 @@ abstract final class EdgeCodec {
   static WireReason writeMessagePack(MessagePackWriter w, Edge value) {
     w.writeInt64(switch (value) {
       Edge.below => 9007199254740992,
-      Edge.above => 9007199254740993,
+      Edge.above => 0x200000 << 32 | 0x1,
     });
     return WireReason.none;
   }
@@ -56,7 +56,7 @@ abstract final class EdgeCodec {
     }
     return switch (raw) {
       9007199254740992 => Edge.below,
-      9007199254740993 => Edge.above,
+      const (0x200000 << 32 | 0x1) => Edge.above,
       _ => r.refuse(WireReason.undeclaredEnum),
     };
   }

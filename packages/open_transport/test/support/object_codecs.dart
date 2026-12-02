@@ -44,9 +44,11 @@ KindCodec enumCodec(EnumDef def) {
   if (underlying == null) {
     throw FormatException('no codec for the underlying kind ${def.underlying}');
   }
+  // A `uint64` value is a `Uint64`; both checks judge its 64-bit pattern.
+  int bits(Object value) => value is Uint64 ? value.bits : value as int;
   WireReason check(Object value) => def.flags
-      ? WireEnums.checkFlags(value as int, def.values)
-      : WireEnums.checkEnum(value as int, def.values);
+      ? WireEnums.checkFlags(bits(value), def.values)
+      : WireEnums.checkEnum(bits(value), def.values);
   return KindCodec(
     parse: underlying.parse,
     writeMsgPack: (w, v) {

@@ -40,6 +40,13 @@ _Generated _generated<T extends Object>(
 
 /// The generated type of each slot name that `objects.json` uses.
 final Map<String, _Generated> _named = {
+  // An extension type is not an `Object`: flags travel as the `int` they are at run time (a `uint64` as its bit pattern).
+  'Access': _Generated(
+    (w, v) => AccessCodec.writeJson(w, v as Access),
+    (r) => AccessCodec.readJson(r) as int?,
+    (w, v) => AccessCodec.writeMessagePack(w, v as Access),
+    (r) => AccessCodec.readMessagePack(r) as int?,
+  ),
   'Color': _generated(
     ColorCodec.writeJson,
     ColorCodec.readJson,
@@ -76,6 +83,18 @@ final Map<String, _Generated> _named = {
     LevelCodec.writeMessagePack,
     LevelCodec.readMessagePack,
   ),
+  'Mask64': _Generated(
+    (w, v) => Mask64Codec.writeJson(w, v as Mask64),
+    (r) => Mask64Codec.readJson(r) as int?,
+    (w, v) => Mask64Codec.writeMessagePack(w, v as Mask64),
+    (r) => Mask64Codec.readMessagePack(r) as int?,
+  ),
+  'Mask8': _Generated(
+    (w, v) => Mask8Codec.writeJson(w, v as Mask8),
+    (r) => Mask8Codec.readJson(r) as int?,
+    (w, v) => Mask8Codec.writeMessagePack(w, v as Mask8),
+    (r) => Mask8Codec.readMessagePack(r) as int?,
+  ),
   'Ordered': _generated(
     OrderedCodec.writeJson,
     OrderedCodec.readJson,
@@ -88,7 +107,6 @@ final Map<String, _Generated> _named = {
     Pair2Codec.writeMessagePack,
     Pair2Codec.readMessagePack,
   ),
-  // An extension type is not an `Object`: flags travel as the `int` they are at run time.
   'Permission': _Generated(
     (w, v) => PermissionCodec.writeJson(w, v as Permission),
     (r) => PermissionCodec.readJson(r) as int?,

@@ -125,11 +125,13 @@ void main() {
     },
   );
 
-  test('objects.json: all 192 cases pass on both wires', () {
+  // 295 at spec 5d4fdcb (work package V1: 109 flags cases, three new fixture types); 192 at spec
+  // ab49061. The manifest test above derives the count; this one pins that nothing is skipped.
+  test('objects.json: all 295 cases pass on both wires', () {
     final report = reports['objects.json']!;
     expect(report.failures, isEmpty, reason: report.failures.join('\n'));
-    expect(report.total, 192);
-    expect(report.passed, 192);
+    expect(report.total, 295);
+    expect(report.passed, 295);
     expect(report.pending, 0);
     expect(report.outOfScope, 0);
   });

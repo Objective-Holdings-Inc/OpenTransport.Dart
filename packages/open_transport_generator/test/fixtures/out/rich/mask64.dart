@@ -12,16 +12,16 @@ extension type const Mask64._(int _bits) {
   static const Mask64 low = Mask64._(1);
 
   /// The bit mask 9223372036854775808.
-  static const Mask64 high = Mask64._(0x8000000000000000);
+  static const Mask64 high = Mask64._(0x80000000 << 32 | 0x0);
 
   /// The bit mask 18446744073709551615.
-  static const Mask64 all = Mask64._(0xffffffffffffffff);
+  static const Mask64 all = Mask64._(0xffffffff << 32 | 0xffffffff);
 
   /// The empty set: no bit.
   static const Mask64 none = Mask64._(0);
 
   /// The declared bits together: the complement stays inside them, so no value has an undeclared bit.
-  static const int _mask = 0xffffffffffffffff;
+  static const int _mask = 0xffffffff << 32 | 0xffffffff;
 
   static const List<(Mask64, String)> _declared = [
     (low, 'low'),
@@ -82,8 +82,8 @@ extension type const Mask64._(int _bits) {
 abstract final class Mask64Codec {
   static const List<int> _declared = [
     1,
-    0x8000000000000000,
-    0xffffffffffffffff,
+    0x80000000 << 32 | 0x0,
+    0xffffffff << 32 | 0xffffffff,
   ];
 
   /// Writes [value] as flags: the integer of `uint64`. Returns the reason of a refusal.

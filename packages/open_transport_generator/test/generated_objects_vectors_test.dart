@@ -42,15 +42,16 @@ void main() {
     );
   });
 
-  test('objects.json: all 192 cases pass on both wires through the generated codecs', () {
+  // 295 cases at spec 5d4fdcb (work package V1: 109 flags cases, three new fixture types); 192 at spec ab49061.
+  test('objects.json: all 295 cases pass on both wires through the generated codecs', () {
     expect(generated.failures, isEmpty, reason: generated.failures.join('\n'));
-    expect(generated.total, 192);
-    expect(generated.passed, 192);
+    expect(generated.total, 295);
+    expect(generated.passed, 295);
     expect(generated.outOfScope, 0);
     expect(generated.pending, 0);
   });
 
-  test('how the 192 cases reach the generated code: said exactly, not rounded up', () {
+  test('how the 295 cases reach the generated code: said exactly, not rounded up', () {
     final counts = {for (final p in SlotPath.values) p: 0};
     for (final c in file.cases) {
       counts[slotPath(c.slot)] = counts[slotPath(c.slot)]! + 1;
@@ -60,21 +61,26 @@ void main() {
       'wrapped (a hand-written list, map or nullable of the test support over generated types): ${counts[SlotPath.wrapped]}, '
       'primitive (the runtime codecs only: json trees and nullable<int32>): ${counts[SlotPath.primitive]}',
     );
-    expect(counts[SlotPath.direct], 99);
-    expect(counts[SlotPath.wrapped], 9);
+    expect(counts[SlotPath.direct], 185);
+    expect(counts[SlotPath.wrapped], 26);
     expect(counts[SlotPath.primitive], 84);
   });
 
-  test('the interpreter passes the same 192 cases', () {
+  test('the interpreter passes the same 295 cases', () {
     expect(interpreted.failures, isEmpty);
-    expect(interpreted.passed, 192);
+    expect(interpreted.passed, 295);
   });
 
-  test('two write refusals are impossible for a generated type, and the interpreter gives their reasons', () {
-    // An undeclared enum value cannot be a `Color`, and a null cannot be a `Flat5.alpha`.
+  test('some write refusals are impossible for a generated type, and the interpreter gives their reasons', () {
+    // An undeclared enum value cannot be a `Color`, a null cannot be a `Flat5.alpha`, and a flags type has no
+    // constructor from an integer, so no `Permission`, `Access`, `Mask8` or `Mask64` holds a bit that no member declares.
     expect(unrepresentable.toSet().toList()..sort(), [
+      'Access: flags-mask',
       'Color: undeclared-enum',
       'Flat5: null-not-allowed',
+      'Mask64: flags-mask',
+      'Mask8: flags-mask',
+      'Permission: flags-mask',
     ]);
   });
 
@@ -117,7 +123,8 @@ void main() {
     final random = Random(20261201);
     var compared = 0;
     var accepted = 0;
-    for (final c in file.cases.where((c) => c.expect == 'golden')) {
+    final goldens = file.cases.where((c) => c.expect == 'golden').toList();
+    for (final c in goldens) {
       final g = generatedCodec(c)!;
       final o = slotCodec(c.kind, c.slot, oracle)!;
       for (final wire in ['msgpack', 'json']) {
@@ -157,7 +164,8 @@ void main() {
       }
     }
     print('mutations compared: $compared, accepted by both: $accepted');
-    expect(compared, 10000);
+    // Every golden, on both wires, 100 mutations each.
+    expect(compared, goldens.length * 2 * 100);
   });
 }
 

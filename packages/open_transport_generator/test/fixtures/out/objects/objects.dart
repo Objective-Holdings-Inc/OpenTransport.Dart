@@ -7,12 +7,15 @@
 /// The generated types and codecs of the catalog.
 library;
 
+export 'access.dart';
 export 'color.dart';
 export 'empty.dart';
 export 'flat5.dart';
 export 'holder.dart';
 export 'leaf.dart';
 export 'level.dart';
+export 'mask64.dart';
+export 'mask8.dart';
 export 'mid.dart';
 export 'ordered.dart';
 export 'page.dart';

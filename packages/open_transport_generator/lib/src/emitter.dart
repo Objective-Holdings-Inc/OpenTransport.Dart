@@ -783,7 +783,7 @@ final class SerializationRefused extends MappingHook {
           ),
         )
         ..writeln(
-          '  static const ${d.name} ${lowerFirst(v.name)} = ${d.name}._(${_intLiteral(v.value, d.underlying)});',
+          '  static const ${d.name} ${lowerFirst(v.name)} = ${d.name}._(${_intLiteral(v.value)});',
         );
     }
     final names = {for (final v in d.values) lowerFirst(v.name)};
@@ -798,9 +798,7 @@ final class SerializationRefused extends MappingHook {
     if (!names.contains('all')) {
       out
         ..write(_doc('  ', 'Every declared bit.'))
-        ..writeln(
-          '  static const $type all = $type._(${_intLiteral(mask, d.underlying)});',
-        );
+        ..writeln('  static const $type all = $type._(${_intLiteral(mask)});');
     }
     out
       ..write(
@@ -809,9 +807,7 @@ final class SerializationRefused extends MappingHook {
           'The declared bits together: the complement stays inside them, so no value has an undeclared bit.',
         ),
       )
-      ..writeln(
-        '  static const int _mask = ${_intLiteral(mask, d.underlying)};',
-      )
+      ..writeln('  static const int _mask = ${_intLiteral(mask)};')
       ..writeln()
       ..writeln(
         '  static const List<($type, String)> _declared = [${[for (final v in d.values)
@@ -908,13 +904,21 @@ final class SerializationRefused extends MappingHook {
     return out.toString();
   }
 
-  /// A Dart `int` literal for [value] of the integer kind [underlying]; a `uint64` of 2^63 or more is its bit
-  /// pattern as a hexadecimal literal.
-  String _intLiteral(BigInt value, String underlying) {
-    if (underlying == 'uint64' && value >= BigInt.one << 63) {
-      return '0x${value.toRadixString(16)}';
+  /// A Dart `int` expression for [value]. A value of 2^53 or less is its decimal
+  /// literal. A larger one is built from two 32-bit halves (`0x80000000 << 32 | 0x1`), because dart2js refuses an
+  /// integer literal that a JavaScript number cannot hold exactly, and a generated type must compile there to
+  /// reach the runtime's clear refusal (design lock D4). A `uint64` of 2^63 or more is its 64-bit pattern, which
+  /// the shift wraps to. A [pattern] is a `const (...)` pattern, which a constant pattern of an expression needs.
+  String _intLiteral(BigInt value, {bool pattern = false}) {
+    final magnitude = value.abs();
+    if (magnitude <= BigInt.one << 53) {
+      return value.toString();
     }
-    return value.toString();
+    final high = (magnitude >> 32).toRadixString(16);
+    final low = (magnitude & BigInt.from(0xffffffff)).toRadixString(16);
+    final bits = '0x$high << 32 | 0x$low';
+    final signed = value.isNegative ? '-($bits)' : bits;
+    return pattern ? 'const ($signed)' : signed;
   }
 
   String _enumCodec(EnumDecl d, _Context ctx) {
@@ -928,7 +932,7 @@ final class SerializationRefused extends MappingHook {
     if (d.isFlags) {
       out
         ..writeln(
-          '  static const List<int> _declared = [${[for (final v in d.values) _intLiteral(v.value, d.underlying)].join(', ')}];',
+          '  static const List<int> _declared = [${[for (final v in d.values) _intLiteral(v.value)].join(', ')}];',
         )
         ..writeln();
     }
@@ -937,7 +941,7 @@ final class SerializationRefused extends MappingHook {
       final bits = d.isFlags ? 'value._bits' : null;
       final intValue = d.isFlags
           ? bits!
-          : 'switch (value) { ${[for (final v in d.values) '$name.${lowerFirst(v.name)} => ${_intLiteral(v.value, d.underlying)}'].join(', ')} }';
+          : 'switch (value) { ${[for (final v in d.values) '$name.${lowerFirst(v.name)} => ${_intLiteral(v.value)}'].join(', ')} }';
       final argument = isU64 ? 'Uint64.fromBits($intValue)' : intValue;
       out.write(
         _doc(
@@ -997,7 +1001,7 @@ final class SerializationRefused extends MappingHook {
           ..writeln(
             [
               for (final v in d.values)
-                '      ${_intLiteral(v.value, d.underlying)} => $name.${lowerFirst(v.name)},',
+                '      ${_intLiteral(v.value, pattern: true)} => $name.${lowerFirst(v.name)},',
             ].join('\n'),
           )
           ..writeln('      _ => r.refuse(WireReason.undeclaredEnum),')

@@ -35,13 +35,19 @@ void main() {
         BigInt.parse('18446744073709551615'),
       ]);
       final files = generateCatalog(catalog, library: 'api');
+      // Up to 2^53 a decimal literal; above it two 32-bit halves, which dart2js accepts (it refuses a literal that a
+      // JavaScript number cannot hold exactly) and the VM and dart2wasm wrap to the 64-bit pattern.
       expect(
         files['edge.dart'],
-        allOf(contains('9007199254740992'), contains('9007199254740993')),
+        allOf(contains('9007199254740992'), contains('0x200000 << 32 | 0x1')),
       );
       expect(
         files['mask64.dart'],
-        allOf(contains('0x8000000000000000'), contains('0xffffffffffffffff')),
+        allOf(
+          contains('0x80000000 << 32 | 0x0'),
+          contains('0xffffffff << 32 | 0xffffffff'),
+          isNot(matches(RegExp(r'0x[0-9a-f]{14,}\b(?! <<)'))),
+        ),
       );
     });
 

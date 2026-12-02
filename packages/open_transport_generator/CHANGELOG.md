@@ -45,3 +45,4 @@
   (`catalog-too-complex`), so a large catalog ends in a finding in seconds.
 - Review round 3 (formatting time): a member type of more than 80 characters is named by a public alias over a chain of private
   aliases; a class with more than 8,192 characters of type text is refused as `class-too-complex` before anything is written.
+- An integer above 2^53 in generated code (a `uint64` flags member from 2^63, an `int64` value) is two 32-bit halves, `0x80000000 << 32 | 0x1`, never a literal: dart2js refuses a literal that a JavaScript number cannot hold exactly, so a type with such a member failed to compile there instead of reaching the runtime's clear refusal. The VM and dart2wasm wrap the shift to the 64-bit pattern.
