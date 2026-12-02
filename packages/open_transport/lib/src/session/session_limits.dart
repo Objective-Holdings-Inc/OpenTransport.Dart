@@ -35,13 +35,12 @@ abstract final class SessionLimits {
   /// Minimum seconds between accepted `REFRESH` frames (OT-SES-252 check 1).
   static const int refreshMinIntervalSeconds = 5;
 
-  /// How long a re-judge waits for a demoted stream's in-flight write and its handler.
-  ///
-  /// OT-SES-253 names no duration. Section 14 requires every server wait to have a
-  /// deadline, and the read deadlines of OT-SES-510 are a different rule, so this is
-  /// the server default for that wait. When it expires the stream is reset
-  /// `internal-error`: the reset used when a `PROBLEM` cannot be sent.
+  /// Default seconds a re-judge waits (OT-SES-259). Unset `SessionOptions.rejudgeDeadline`
+  /// is this value.
   static const int rejudgeDeadlineSeconds = 5;
+
+  /// Ceiling of `rejudgeDeadline`, in seconds (OT-SES-259).
+  static const int rejudgeDeadlineCeilingSeconds = 30;
 
   /// Maximum `REFRESH` frames in sixty seconds (OT-SES-256).
   static const int refreshFloodCount = 10;

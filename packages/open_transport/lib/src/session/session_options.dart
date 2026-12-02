@@ -42,12 +42,9 @@ final class SessionOptions {
   /// After `DRAIN`, how long open streams may run before the session closes `going-away`.
   final Duration drainDeadline;
 
-  /// How long a re-judge waits, on [clock], for a demoted stream's in-flight write and handler.
-  ///
-  /// OT-SES-253 names no duration. Section 14 requires every server wait to have a deadline;
-  /// the read deadlines of OT-SES-510 are a different rule. Default five seconds. When it
-  /// passes, the server resets the stream `internal-error` (the reset used when a `PROBLEM`
-  /// cannot be sent) and the handler can no longer write.
+  /// The re-judge deadline of OT-SES-259, default five seconds, greater than zero and at most thirty.
+  /// A value outside that range throws; the library does not cap it silently. When the deadline
+  /// passes, the server resets the stream `internal-error` and writes no `PROBLEM`.
   final Duration rejudgeDeadline;
 
   /// Check 5 of OT-SES-252.
@@ -97,11 +94,15 @@ final class SessionOptions {
         'must not be negative',
       );
     }
-    if (rejudgeDeadline <= Duration.zero) {
+    if (rejudgeDeadline <= Duration.zero ||
+        rejudgeDeadline >
+            const Duration(
+              seconds: SessionLimits.rejudgeDeadlineCeilingSeconds,
+            )) {
       throw ArgumentError.value(
         rejudgeDeadline,
         'rejudgeDeadline',
-        'must be greater than zero',
+        'rejudgeDeadline is greater than zero and at most 30 seconds (OT-SES-259).',
       );
     }
   }

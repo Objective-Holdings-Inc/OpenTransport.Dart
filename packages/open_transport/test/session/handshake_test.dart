@@ -101,6 +101,46 @@ void main() {
     );
   });
 
+  test('OT-SES-259 rejudgeDeadline must be greater than zero', () {
+    expect(
+      () => SessionOptions(rejudgeDeadline: Duration.zero).validate(),
+      throwsArgumentError,
+    );
+    expect(
+      () =>
+          SessionOptions(rejudgeDeadline: const Duration(seconds: -1))
+              .validate(),
+      throwsArgumentError,
+    );
+  });
+
+  test('OT-SES-259 rejudgeDeadline above thirty seconds throws', () {
+    expect(
+      () =>
+          SessionOptions(rejudgeDeadline: const Duration(seconds: 31))
+              .validate(),
+      throwsArgumentError,
+    );
+  });
+
+  test('OT-SES-259 rejudgeDeadline MaxValue throws before serve', () {
+    expect(
+      () =>
+          SessionOptions(rejudgeDeadline: const Duration(days: 365 * 100))
+              .validate(),
+      throwsArgumentError,
+    );
+  });
+
+  test(
+    'OT-SES-259 rejudgeDeadline at the ceiling and above zero is accepted',
+    () {
+      SessionOptions(rejudgeDeadline: const Duration(seconds: 30)).validate();
+      SessionOptions(rejudgeDeadline: const Duration(milliseconds: 1))
+          .validate();
+    },
+  );
+
   test(
     'OT-SES-222 handshake timer is cancelled before AUTHENTICATED is written',
     () async {

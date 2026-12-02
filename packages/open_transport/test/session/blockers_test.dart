@@ -344,6 +344,41 @@ void main() {
     expect(harness.server.closeCode, isNull);
   });
 
+  test('OT-SES-259 demote bounds a PROBLEM the peer never reads', () async {
+    final handler = _UnreadFilledHandler();
+    final harness = SessionHarness.startReady(handler: handler);
+    addTearDown(harness.dispose);
+    await harness.handshake();
+    final stream = await harness.openOperation('v1/boards/open/{id}', [
+      OpenParameter('id', UuidSlotValue(itemId)),
+    ]);
+    await handler.filled.future.timeout(const Duration(seconds: 2));
+    harness.time.advance(const Duration(seconds: 150));
+    await harness.writeRefresh('member-demoted');
+    expect((await harness.readControl())?.type, FrameType.refreshed);
+    await _spinUntil(() => harness.time.pendingTimers >= 2);
+    harness.time.advance(
+      const Duration(seconds: SessionLimits.rejudgeDeadlineSeconds),
+    );
+    await pump();
+    expect(stream.peerReset, StreamResetCode.internalError);
+    var problems = 0;
+    while (true) {
+      final frame = await harness.readStream(stream);
+      if (frame == null) {
+        break;
+      }
+      if (frame.type == FrameType.problem) {
+        problems++;
+      }
+    }
+    expect(problems, 0);
+    await harness.writeRefresh('member-renewed');
+    expect((await harness.readControl())?.type, FrameType.refreshed);
+    expect(harness.server.closeCode, isNull);
+    await harness.server.dispose().timeout(const Duration(seconds: 2));
+  });
+
   test('OT-SES-252 the five-second gap is from the accept and is judged before validation', () async {
     final validator = _HoldValidator();
     final harness = SessionHarness.startReady(validator: validator);
@@ -467,6 +502,36 @@ final class _QueueBlockHandler implements OperationHandler {
         return;
       }
     }
+  }
+}
+
+/// Fills the data slots and the extra terminal slot, then waits to be cancelled.
+///
+/// The peer never reads. The re-judge `PROBLEM` write then waits in `add`.
+final class _UnreadFilledHandler implements OperationHandler {
+  final Completer<void> filled = Completer<void>();
+
+  @override
+  Future<void> handle(OperationCall operation) async {
+    for (var i = 0; i < MemoryDuplexPair.streamFrameCapacity; i++) {
+      Uint8List? payload;
+      ProtocolCodec.writeTick(operation.codec, i, (bytes) => payload = bytes);
+      await operation.writeMessage(payload!);
+    }
+    Uint8List? extra;
+    ProtocolCodec.writeTick(
+      operation.codec,
+      MemoryDuplexPair.streamFrameCapacity,
+      (bytes) => extra = bytes,
+    );
+    await operation.stream.write(
+      FrameBytes.encode(SessionFrame(FrameType.message, extra!)),
+      terminal: true,
+    );
+    if (!filled.isCompleted) {
+      filled.complete();
+    }
+    await operation.cancellation;
   }
 }
 

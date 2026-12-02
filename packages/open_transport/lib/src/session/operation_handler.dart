@@ -100,11 +100,12 @@ final class OperationCall {
 
   /// Cancels the call, then writes one terminal [problem] on the write gate.
   ///
-  /// The in-flight write is cancelled first. The gate and [handlerDone] then share
-  /// [deadline] on [clock]. If that bound expires, the stream is reset
-  /// `internal-error` (the reset used when a `PROBLEM` cannot be sent) and marked
-  /// abandoned. [sessionIsEnding] abandons the wait without that reset, and
-  /// [requestTeardown] does not seal the gate while this entry is in flight.
+  /// The in-flight write is cancelled first. The gate, [handlerDone], and the
+  /// terminal `PROBLEM` write then share one [deadline] on [clock] (OT-SES-259).
+  /// If that bound expires, the stream is reset `internal-error` and marked
+  /// abandoned, and no `PROBLEM` is written. [sessionIsEnding] abandons the wait
+  /// without that reset. [requestTeardown] does not seal the gate while this
+  /// entry is in flight.
   Future<void> endWithProblem(
     Problem problem, {
     required SessionClock clock,
@@ -113,6 +114,9 @@ final class OperationCall {
     required bool Function() sessionIsEnding,
     required Future<void> handlerDone,
   }) async {
+    if (_abandoned || _ended) {
+      return;
+    }
     enterRejudge();
     try {
       cancel();
@@ -155,13 +159,26 @@ final class OperationCall {
         if (_ended || _abandoned) {
           return;
         }
-        await _write.run(() async {
-          if (_ended || _abandoned || _sealed) {
-            return;
+        try {
+          await _write.run(() async {
+            if (_ended || _abandoned || _sealed || sessionIsEnding()) {
+              return;
+            }
+            if (bound.isCompleted) {
+              await _abandonReset();
+              return;
+            }
+            await _writeTerminal(
+              problem,
+              abandon: Future.any<void>([bound.future, sessionEnded]),
+            );
+            _ended = true;
+          });
+        } on SessionCancelled {
+          if (!sessionIsEnding() && !_abandoned) {
+            await _abandonReset();
           }
-          await _writeTerminal(problem);
-          _ended = true;
-        });
+        }
       } finally {
         timer.cancel();
         held?.release();
