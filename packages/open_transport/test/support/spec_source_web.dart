@@ -15,8 +15,7 @@ final class _FetchedSpecSource implements SpecSource {
 
   @override
   Future<String> read(String name) async {
-    final base = web.document.baseURI;
-    final url = Uri.parse(base).resolve('generated/spec/$name').toString();
+    final url = _embedUrl(name);
     final response = await web.window.fetch(url.toJS).toDart;
     if (!response.ok) {
       throw StateError(
@@ -25,4 +24,21 @@ final class _FetchedSpecSource implements SpecSource {
     }
     return (await response.text().toDart).toDart;
   }
+}
+
+/// `tool/embed_vectors.dart` writes under `test/generated/spec`. dart test serves the package, so a
+/// file in `test/session/` must not resolve `generated/spec` relative to that folder.
+String _embedUrl(String name) {
+  final base = Uri.parse(web.document.baseURI);
+  const marker = '/test/';
+  final index = base.path.indexOf(marker);
+  if (index < 0) {
+    return base.resolve('generated/spec/$name').toString();
+  }
+  return base
+      .replace(
+        path:
+            '${base.path.substring(0, index + marker.length)}generated/spec/$name',
+      )
+      .toString();
 }

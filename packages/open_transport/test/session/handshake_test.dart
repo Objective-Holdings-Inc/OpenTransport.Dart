@@ -1,0 +1,257 @@
+@TestOn('vm || wasm')
+library;
+
+import 'dart:async';
+import 'dart:typed_data';
+
+import 'package:open_transport/session.dart';
+import 'package:test/test.dart';
+
+import 'support/harness.dart';
+
+void main() {
+  test('OT-SES-200 first control frame must be HELLO', () async {
+    final harness = SessionHarness.startReady();
+    addTearDown(harness.dispose);
+    await harness.writeAuthenticate('member');
+    await harness.waitClosed(SessionCloseCode.protocolViolation);
+  });
+
+  test('OT-SES-211 server answers HELLO before AUTHENTICATE', () async {
+    final harness = SessionHarness.startReady();
+    addTearDown(harness.dispose);
+    await harness.writeHello();
+    final hello = await harness.readControl();
+    expect(hello?.type, FrameType.hello);
+    expect(harness.server.isReady, isFalse);
+    await harness.writeAuthenticate('member');
+    final authenticated = await harness.readControl();
+    expect(authenticated?.type, FrameType.authenticated);
+    expect(harness.server.isReady, isTrue);
+  });
+
+  test(
+    'OT-SES-111 OT-SES-202 malformed HELLO version closes without answering',
+    () async {
+      final harness = SessionHarness.startReady();
+      addTearDown(harness.dispose);
+      await harness.writeHello(version: '2.01');
+      await harness.waitClosed(SessionCloseCode.protocolViolation);
+      expect(harness.server.isReady, isFalse);
+    },
+  );
+
+  test('OT-SES-210 version mismatch answers HELLO then closes', () async {
+    final harness = SessionHarness.startReady();
+    addTearDown(harness.dispose);
+    await harness.writeHello(version: '3.0');
+    final hello = await harness.readControl();
+    expect(hello?.type, FrameType.hello);
+    await harness.waitClosed(SessionCloseCode.versionMismatch);
+  });
+
+  test('OT-SES-210 same major different minor is accepted', () async {
+    final harness = SessionHarness.startReady();
+    addTearDown(harness.dispose);
+    await harness.writeHello(version: '2.0');
+    await harness.writeAuthenticate('member');
+    final hello = await harness.readControl();
+    expect(hello?.type, FrameType.hello);
+    final authenticated = await harness.readControl();
+    expect(authenticated?.type, FrameType.authenticated);
+    expect(harness.server.isReady, isTrue);
+  });
+
+  test('OT-SES-221 refused token is 401 then unauthenticated close', () async {
+    final harness = SessionHarness.startReady();
+    addTearDown(harness.dispose);
+    await harness.writeHello();
+    await harness.writeAuthenticate('refused');
+    final hello = await harness.readControl();
+    expect(hello?.type, FrameType.hello);
+    final problem = await harness.readControl();
+    expect(problem?.type, FrameType.problem);
+    final body = harness.readProblem(problem!);
+    expect(body.status, 401);
+    expect(body.title, 'unauthenticated');
+    await harness.waitClosed(SessionCloseCode.unauthenticated);
+  });
+
+  test('OT-SES-221 AUTHENTICATED expiresIn is three hundred seconds', () async {
+    final harness = SessionHarness.startReady();
+    addTearDown(harness.dispose);
+    final authenticated = await harness.handshake();
+    final body = harness.readAuthenticated(authenticated);
+    expect(body.expiresInMicroseconds, 300000000);
+    expect(harness.server.principal?.subject, 's1');
+  });
+
+  test('OT-SES-224 token without expiry gets the cap', () async {
+    final harness = SessionHarness.startReady();
+    addTearDown(harness.dispose);
+    final authenticated = await harness.handshake(token: 'member-no-expiry');
+    final body = harness.readAuthenticated(authenticated);
+    expect(body.expiresInMicroseconds, 3600000000);
+  });
+
+  test('OT-SES-225 expiry grace above thirty seconds throws', () {
+    expect(
+      () => SessionOptions(expiryGrace: const Duration(seconds: 31)).validate(),
+      throwsArgumentError,
+    );
+  });
+
+  test(
+    'OT-SES-222 handshake timer is cancelled before AUTHENTICATED is written',
+    () async {
+      final harness = SessionHarness.startReady();
+      addTearDown(harness.dispose);
+      await harness.handshake();
+      harness.time.advance(const Duration(seconds: 10));
+      await pump();
+      expect(harness.server.isReady, isTrue);
+      expect(harness.server.closeCode, isNull);
+      expect(harness.duplex.server.closeCode, isNull);
+    },
+  );
+
+  test('OT-SES-222 handshake timeout after ten seconds', () async {
+    final harness = SessionHarness.startReady();
+    addTearDown(harness.dispose);
+    await harness.writeHello();
+    final hello = await harness.readControl();
+    expect(hello?.type, FrameType.hello);
+    harness.time.advance(const Duration(seconds: 10));
+    await harness.waitClosed(SessionCloseCode.handshakeTimeout);
+  });
+
+  test('OT-SES-222 second AUTHENTICATE is frame order', () async {
+    final harness = SessionHarness.startReady();
+    addTearDown(harness.dispose);
+    await harness.handshake();
+    await harness.writeAuthenticate('admin');
+    await harness.waitClosed(SessionCloseCode.protocolViolation);
+  });
+
+  test('OT-SES-223 stream before ready is reset refused', () async {
+    final hold = Completer<void>();
+    final harness = SessionHarness.create(holdAuthentication: hold.future);
+    addTearDown(harness.dispose);
+    harness.server.start();
+    await harness.writeHello();
+    await harness.writeAuthenticate('member');
+    final hello = await harness.readControl();
+    expect(hello?.type, FrameType.hello);
+    final stream = await harness.openGet();
+    await harness.waitPeerReset(stream, StreamResetCode.refused);
+    expect(harness.handler.entered.isCompleted, isFalse);
+    hold.complete();
+    final authenticated = await harness.readControl();
+    expect(authenticated?.type, FrameType.authenticated);
+  });
+
+  test('OT-SES-020 datagram closes protocol-violation', () async {
+    final harness = SessionHarness.startReady();
+    addTearDown(harness.dispose);
+    await harness.handshake();
+    await harness.duplex.client.sendDatagram(Uint8List.fromList([1]));
+    await harness.waitClosed(SessionCloseCode.protocolViolation);
+  });
+
+  test('OT-SES-200 HELLO on an operation stream closes the session', () async {
+    final harness = SessionHarness.startReady();
+    addTearDown(harness.dispose);
+    await harness.handshake();
+    final stream = await harness.duplex.client.openStream();
+    await stream.write(
+      FrameBytes.encodePayload(
+        FrameType.hello,
+        harness.duplex.client.codec,
+        (take) => ProtocolCodec.writeHello(
+          harness.duplex.client.codec,
+          const Hello('2.1'),
+          take,
+        ),
+      ),
+    );
+    await harness.waitClosed(SessionCloseCode.protocolViolation);
+  });
+
+  test('OT-SES-225 session closes auth-expired at expiry plus grace', () async {
+    final harness = SessionHarness.startReady();
+    addTearDown(harness.dispose);
+    await harness.handshake();
+    harness.time.advance(const Duration(seconds: 305));
+    await harness.waitClosed(SessionCloseCode.authExpired);
+  });
+
+  test('OT-SES-225 revoke closes auth-expired at once', () async {
+    final harness = SessionHarness.startReady();
+    addTearDown(harness.dispose);
+    await harness.handshake();
+    await harness.server.revoke();
+    await harness.waitClosed(SessionCloseCode.authExpired);
+  });
+
+  test(
+    'OT-SES-201 control-stream end after ready is protocol-violation',
+    () async {
+      final harness = SessionHarness.startReady();
+      addTearDown(harness.dispose);
+      await harness.handshake();
+      await harness.duplex.client.control.finish();
+      await harness.waitClosed(SessionCloseCode.protocolViolation);
+    },
+  );
+
+  test('OT-SES-104 unknown control type byte closes the session', () async {
+    final harness = SessionHarness.startReady();
+    addTearDown(harness.dispose);
+    await harness.handshake();
+    await harness.duplex.client.control.write(Uint8List.fromList([0x07, 0x00]));
+    await harness.waitClosed(SessionCloseCode.protocolViolation);
+  });
+
+  test('OT-SES-230 DRAIN refuses new streams then closes going-away', () async {
+    final harness = SessionHarness.startReady();
+    addTearDown(harness.dispose);
+    await harness.handshake();
+    harness.handler.holds['v1/items/watch/{id}'] = Completer<void>();
+    final watch = await harness.openOperation('v1/items/watch/{id}', [
+      OpenParameter('id', UuidSlotValue(itemId)),
+    ]);
+    await harness.handler.entered.future.timeout(const Duration(seconds: 2));
+    final drain = harness.server.drain();
+    final drainFrame = await harness.readControl();
+    expect(drainFrame?.type, FrameType.drain);
+    final late = await harness.openGet();
+    await harness.waitPeerReset(late, StreamResetCode.refused);
+    harness.handler.holds['v1/items/watch/{id}']!.complete();
+    final message = await harness.readStream(watch);
+    expect(message?.type, FrameType.message);
+    await drain.timeout(const Duration(seconds: 2));
+    await harness.waitClosed(SessionCloseCode.goingAway);
+  });
+
+  test('OT-SES-221 authenticate-zero-lifetime is 401', () async {
+    final harness = SessionHarness.startReady();
+    addTearDown(harness.dispose);
+    await harness.writeHello();
+    await harness.writeAuthenticate('member-zero-lifetime');
+    await harness.readControl();
+    final problem = await harness.readControl();
+    expect(harness.readProblem(problem!).title, 'unauthenticated');
+    await harness.waitClosed(SessionCloseCode.unauthenticated);
+  });
+
+  test('OT-SES-224 authenticate-expired-in-tolerance is 401', () async {
+    final harness = SessionHarness.startReady();
+    addTearDown(harness.dispose);
+    await harness.writeHello();
+    await harness.writeAuthenticate('member-expired-in-tolerance');
+    await harness.readControl();
+    final problem = await harness.readControl();
+    expect(harness.readProblem(problem!).status, 401);
+    await harness.waitClosed(SessionCloseCode.unauthenticated);
+  });
+}

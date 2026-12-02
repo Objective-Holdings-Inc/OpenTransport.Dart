@@ -1,0 +1,848 @@
+import 'dart:async';
+import 'dart:typed_data';
+
+import '../serialization/wire_reason.dart';
+import 'authenticated.dart';
+import 'credential_expiry.dart';
+import 'credential_validation.dart';
+import 'duplex.dart';
+import 'frame_bytes.dart';
+import 'frame_codec.dart';
+import 'frame_reason.dart';
+import 'frame_type.dart';
+import 'hello.dart';
+import 'operation_descriptor.dart';
+import 'operation_handler.dart';
+import 'problem.dart';
+import 'problem_codes.dart';
+import 'protocol_codec.dart';
+import 'protocol_text.dart';
+import 'refreshed.dart';
+import 'session_cancelled.dart';
+import 'session_clock.dart';
+import 'session_close_code.dart';
+import 'session_frame.dart';
+import 'session_limits.dart';
+import 'session_options.dart';
+import 'session_principal.dart';
+import 'stream_reset_code.dart';
+
+/// The server side of spec/session.md over an abstract duplex session: handshake, refresh in the
+/// order of OT-SES-252, expiry plus grace, drain, and `OPEN` of operations.
+final class SessionServer {
+  /// Builds a server for one duplex session.
+  factory SessionServer({
+    required DuplexSession transport,
+    required SessionOptions options,
+    required CredentialValidator validator,
+    required OperationCatalog catalog,
+    OperationHandler? handler,
+  }) {
+    options.validate();
+    return SessionServer._(transport, options, validator, catalog, handler);
+  }
+
+  SessionServer._(
+    this._transport,
+    this._options,
+    this._validator,
+    this._catalog,
+    this._handler,
+  );
+
+  final DuplexSession _transport;
+  final SessionOptions _options;
+  final CredentialValidator _validator;
+  final OperationCatalog _catalog;
+  final OperationHandler? _handler;
+  final _controlWrite = _ServerMutex();
+  final List<DateTime> _refreshReceipts = [];
+  final List<_LiveStream> _live = [];
+  final Completer<void> _abort = Completer<void>();
+  StreamSubscription<Uint8List>? _datagrams;
+  Completer<void>? _idle;
+  SessionPrincipal? _principal;
+  DateTime? _expiry;
+  DateTime? _lastAcceptedRefresh;
+  bool _ready = false;
+  bool _draining = false;
+  bool _anonymous = false;
+  bool _closing = false;
+  bool _handshakeTimedOut = false;
+  int _openOperations = 0;
+  SessionTimer? _handshakeTimer;
+  SessionTimer? _expiryTimer;
+  Future<void>? _run;
+  bool _stopping = false;
+
+  /// The principal after a successful `AUTHENTICATE` or `REFRESH`.
+  SessionPrincipal? get principal => _principal;
+
+  /// The capped credential expiry, or null before readiness.
+  DateTime? get expiry => _expiry;
+
+  /// Whether the server has sent `AUTHENTICATED`.
+  bool get isReady => _ready;
+
+  /// The close code when the session has closed.
+  SessionCloseCode? get closeCode => _transport.closeCode;
+
+  /// How many accepted operation streams are still running.
+  ///
+  /// The cap of OT-SES-951 is concurrent; finished calls are not retained (OT-SES-257).
+  int get liveStreamCount => _live.length;
+
+  /// Runs the handshake, then the control loop, until the session closes.
+  Future<void> run() async {
+    _datagrams = _transport.datagrams.listen((_) {
+      unawaited(_close(SessionCloseCode.protocolViolation));
+    });
+    final accept = _acceptLoop();
+    try {
+      await _handshake();
+      if (_transport.closeCode != null || _stopping) {
+        return;
+      }
+      await _controlLoop();
+    } on SessionCancelled {
+      if (_transport.closeCode == null && !_closing && !_stopping) {
+        await _close(SessionCloseCode.done);
+      }
+    } finally {
+      await _datagrams?.cancel();
+      _stopping = true;
+      _transport.cancelPending();
+      try {
+        await accept;
+      } on SessionCancelled {
+        // The accept loop ends with the session.
+      }
+    }
+  }
+
+  /// Starts [run] on the event loop.
+  void start() {
+    _run = run();
+  }
+
+  /// Writes `DRAIN`, refuses new operation streams, then closes `going-away` (OT-SES-230).
+  Future<void> drain() async {
+    if (_closing) {
+      return;
+    }
+    Completer<void>? idle;
+    if (!_draining) {
+      _draining = true;
+      if (_openOperations != 0) {
+        idle = Completer<void>();
+        _idle = idle;
+      }
+    }
+    await _writeControl(FrameBytes.encode(SessionFrame.drain));
+    if (idle != null) {
+      final deadline = Completer<void>();
+      final timer = _options.clock.schedule(_options.drainDeadline, () {
+        if (!deadline.isCompleted) {
+          deadline.complete();
+        }
+      });
+      await Future.any([idle.future, deadline.future]);
+      timer.cancel();
+    }
+    await _close(SessionCloseCode.goingAway);
+  }
+
+  /// Closes at once as `auth-expired` (OT-SES-225 revocation).
+  Future<void> revoke() => _close(SessionCloseCode.authExpired);
+
+  /// Stops the server. Pending control reads complete so dispose cannot hang.
+  Future<void> dispose() async {
+    _stopping = true;
+    _handshakeTimer?.cancel();
+    _expiryTimer?.cancel();
+    _completeAbort();
+    _transport.cancelPending();
+    final run = _run;
+    if (run != null) {
+      try {
+        await run;
+      } on SessionCancelled {
+        // The run ends with dispose.
+      }
+    }
+  }
+
+  Future<void> _handshake() async {
+    _handshakeTimer = _options.clock.schedule(_options.handshakeTimeout, () {
+      if (_ready || _closing || _stopping) {
+        return;
+      }
+      _handshakeTimedOut = true;
+      _completeAbort();
+    });
+    try {
+      final first = await _readControl();
+      if (first == null) {
+        await _closeControlEnd();
+        return;
+      }
+      if (first.type != FrameType.hello) {
+        await _close(SessionCloseCode.protocolViolation);
+        return;
+      }
+      final hello = ProtocolCodec.readHello(_transport.codec, first.payload);
+      if (hello.reason != WireReason.none ||
+          hello.value == null ||
+          !hello.value!.isVersionWellFormed) {
+        await _close(SessionCloseCode.protocolViolation);
+        return;
+      }
+      final serverHello = FrameBytes.encodePayload(
+        FrameType.hello,
+        _transport.codec,
+        (take) => ProtocolCodec.writeHello(
+          _transport.codec,
+          Hello(_catalog.version),
+          take,
+        ),
+      );
+      await _writeControl(serverHello);
+      if (hello.value!.major != CatalogVersion.major(_catalog.version)) {
+        await _close(SessionCloseCode.versionMismatch);
+        return;
+      }
+      final second = await _readControl();
+      if (second == null) {
+        await _closeControlEnd();
+        return;
+      }
+      if (second.type != FrameType.authenticate) {
+        await _close(SessionCloseCode.protocolViolation);
+        return;
+      }
+      final authenticate = ProtocolCodec.readAuthenticate(
+        _transport.codec,
+        second.payload,
+      );
+      if (authenticate.reason != WireReason.none ||
+          authenticate.value == null) {
+        await _close(SessionCloseCode.protocolViolation);
+        return;
+      }
+      final token = authenticate.value!.token;
+      if (token != null && !ProtocolText.isTokenWellFormed(token)) {
+        await _close(SessionCloseCode.protocolViolation);
+        return;
+      }
+      if (token == null && !_options.allowAnonymous) {
+        await _refuseAuthenticate();
+        return;
+      }
+      final now = _options.clock.utcNow;
+      final validation = await _validate(token, now, handshake: true);
+      if (validation == null) {
+        return;
+      }
+      if (!validation.accepted || validation.principal == null) {
+        await _refuseAuthenticate();
+        return;
+      }
+      final expiry = CredentialExpiry.cap(
+        now,
+        validation.expiry,
+        _options.maximumCredentialLifetime,
+      );
+      if (!CredentialExpiry.isLaterThan(expiry, now)) {
+        await _refuseAuthenticate();
+        return;
+      }
+      final hold = _options.holdAuthentication;
+      if (hold != null) {
+        final peekAbort = Completer<void>();
+        final peek = _readControlForPeek(peekAbort);
+        final peeked = await Future.any<Object?>([
+          hold.then<Object?>((_) => const _HoldDone()),
+          peek.then<Object?>((frame) => frame ?? const _EmptyControl()),
+          _abort.future.then<Object?>((_) => const _AbortMark()),
+        ]);
+        if (peeked is _AbortMark) {
+          throw const SessionCancelled();
+        }
+        if (peeked is! _HoldDone) {
+          if (!_stopping && !_closing) {
+            await _close(SessionCloseCode.protocolViolation);
+          }
+          return;
+        }
+        if (!peekAbort.isCompleted) {
+          peekAbort.complete();
+        }
+        try {
+          await peek;
+        } on SessionCancelled {
+          // The peek is abandoned so the control loop owns the next read.
+        }
+        await hold;
+      }
+      if (_stopping || _closing) {
+        return;
+      }
+      final sendAt = _options.clock.utcNow;
+      if (!CredentialExpiry.isLaterThan(expiry, sendAt)) {
+        await _refuseAuthenticate();
+        return;
+      }
+      final microseconds = CredentialExpiry.expiresInMicroseconds(
+        expiry,
+        sendAt,
+      );
+      if (microseconds <= 0) {
+        await _refuseAuthenticate();
+        return;
+      }
+      _principal = validation.principal;
+      _expiry = expiry;
+      _anonymous = token == null;
+      _ready = true;
+      _handshakeTimer?.cancel();
+      _handshakeTimer = null;
+      _scheduleExpiry(expiry);
+      final authenticated = FrameBytes.encodePayload(
+        FrameType.authenticated,
+        _transport.codec,
+        (take) => ProtocolCodec.writeAuthenticated(
+          _transport.codec,
+          Authenticated(microseconds),
+          take,
+        ),
+      );
+      await _writeControl(authenticated);
+    } on SessionCancelled {
+      if (_closing || _stopping) {
+        return;
+      }
+      if (_handshakeTimedOut) {
+        await _close(SessionCloseCode.handshakeTimeout);
+      }
+    } finally {
+      _handshakeTimer?.cancel();
+      _handshakeTimer = null;
+    }
+  }
+
+  Future<void> _controlLoop() async {
+    while (!_stopping && _transport.closeCode == null) {
+      final SessionFrame? frame;
+      try {
+        frame = await _readControl();
+      } on SessionCancelled {
+        return;
+      }
+      if (frame == null) {
+        await _closeControlEnd();
+        return;
+      }
+      switch (frame.type) {
+        case FrameType.refresh:
+          await _handleRefresh(frame);
+        default:
+          await _close(SessionCloseCode.protocolViolation);
+          return;
+      }
+    }
+  }
+
+  Future<void> _handleRefresh(SessionFrame frame) async {
+    if (!_ready || _anonymous) {
+      await _close(SessionCloseCode.protocolViolation);
+      return;
+    }
+    final now = _options.clock.utcNow;
+    _refreshReceipts.add(now);
+    const window = Duration(seconds: SessionLimits.refreshFloodWindowSeconds);
+    _refreshReceipts.removeWhere((at) => now.difference(at) > window);
+    if (_refreshReceipts.length > SessionLimits.refreshFloodCount) {
+      await _close(SessionCloseCode.overloaded);
+      return;
+    }
+    final refresh = ProtocolCodec.readRefresh(_transport.codec, frame.payload);
+    if (refresh.reason != WireReason.none ||
+        refresh.value == null ||
+        !ProtocolText.isTokenWellFormed(refresh.value!.token)) {
+      await _close(SessionCloseCode.protocolViolation);
+      return;
+    }
+    final lastAccepted = _lastAcceptedRefresh;
+    if (lastAccepted != null &&
+        now.difference(lastAccepted) <
+            const Duration(seconds: SessionLimits.refreshMinIntervalSeconds)) {
+      await _writeProblem(ProblemCodes.tooManyCalls);
+      return;
+    }
+    final validation = await _validate(
+      refresh.value!.token,
+      now,
+      handshake: false,
+    );
+    if (validation == null) {
+      return;
+    }
+    final nextExpiry = CredentialExpiry.cap(
+      now,
+      validation.expiry,
+      _options.maximumCredentialLifetime,
+    );
+    final incoming = validation.principal;
+    if (!validation.accepted ||
+        incoming == null ||
+        !CredentialExpiry.isLaterThan(nextExpiry, now)) {
+      await _writeProblem(ProblemCodes.unauthenticated);
+      return;
+    }
+    final current = _principal;
+    if (current == null || !incoming.sameSubject(current)) {
+      await _writeProblem(ProblemCodes.subjectChanged);
+      await _close(SessionCloseCode.subjectChanged);
+      return;
+    }
+    final sessionExpiry = _expiry;
+    if (sessionExpiry != null && !nextExpiry.isAfter(sessionExpiry)) {
+      await _writeProblem(ProblemCodes.staleCredential);
+      return;
+    }
+    final bool policyOk;
+    try {
+      policyOk = _options.refreshPolicy.accept(current, incoming);
+    } on Object {
+      await _failInternal();
+      return;
+    }
+    if (!policyOk) {
+      await _writeProblem(ProblemCodes.forbidden);
+      return;
+    }
+    final sendAt = _options.clock.utcNow;
+    if (!CredentialExpiry.isLaterThan(nextExpiry, sendAt)) {
+      await _writeProblem(ProblemCodes.unauthenticated);
+      return;
+    }
+    final microseconds = CredentialExpiry.expiresInMicroseconds(
+      nextExpiry,
+      sendAt,
+    );
+    if (microseconds <= 0) {
+      await _writeProblem(ProblemCodes.unauthenticated);
+      return;
+    }
+    _principal = incoming;
+    _expiry = nextExpiry;
+    // OT-SES-252: the gap is from the last accepted REFRESH. The check above
+    // already ran, before validation, against the previous accept.
+    _lastAcceptedRefresh = _options.clock.utcNow;
+    final live = List<_LiveStream>.of(_live);
+    _scheduleExpiry(nextExpiry);
+    final refreshed = FrameBytes.encodePayload(
+      FrameType.refreshed,
+      _transport.codec,
+      (take) => ProtocolCodec.writeRefreshed(
+        _transport.codec,
+        Refreshed(microseconds),
+        take,
+      ),
+    );
+    await _writeControl(refreshed);
+    // The hook is informative (appendix A). OT-SES-253 still re-judges when it
+    // throws. The server then cannot go on, so the session closes
+    // internal-error (section 4.7, OT-SES-240) after that re-judge: closing
+    // first would skip the stream PROBLEM (OT-SES-241), and a control PROBLEM
+    // after REFRESHED would be a second answer (OT-SES-251).
+    var hookFailed = false;
+    final refreshedHook = _options.onCredentialRefreshed;
+    if (refreshedHook != null) {
+      try {
+        refreshedHook(incoming);
+      } on Object {
+        hookFailed = true;
+      }
+    }
+    await _rejudgeLive(live, incoming);
+    if (hookFailed && !_closing && !_stopping) {
+      await _close(SessionCloseCode.internalError);
+    }
+  }
+
+  Future<void> _rejudgeLive(
+    List<_LiveStream> live,
+    SessionPrincipal next,
+  ) async {
+    for (final stream in live) {
+      if (!stream.descriptor.isLongLived) {
+        continue;
+      }
+      if (next.holdsAny(stream.descriptor.roles)) {
+        continue;
+      }
+      try {
+        await stream.call.endWithProblem(
+          ProblemCodes.forbidden,
+          clock: _options.clock,
+          deadline: _options.rejudgeDeadline,
+          sessionEnded: _abort.future,
+          sessionIsEnding: () => _stopping || _closing,
+          handlerDone: stream.handlerDone.future,
+        );
+      } on SessionCancelled {
+        // The handler already finished the stream.
+      } on StateError {
+        // The transport closed the stream.
+      }
+    }
+  }
+
+  Future<void> _acceptLoop() async {
+    await for (final stream in _transport.acceptStreams()) {
+      if (!_tryAdmit()) {
+        try {
+          await stream.reset(StreamResetCode.refused);
+        } on StateError {
+          // The session is closing.
+        }
+        continue;
+      }
+      unawaited(_runOperation(stream));
+    }
+  }
+
+  /// Drain, readiness and the concurrent cap are one decision (OT-SES-230, OT-SES-951).
+  bool _tryAdmit() {
+    if (!_ready ||
+        _draining ||
+        _openOperations >= SessionLimits.operationStreams) {
+      return false;
+    }
+    _openOperations++;
+    return true;
+  }
+
+  Future<void> _runOperation(DuplexStream stream) async {
+    _LiveStream? live;
+    try {
+      final raw = await stream.read();
+      if (raw == null || raw.isEmpty) {
+        await stream.reset(StreamResetCode.frameError);
+        return;
+      }
+      final decoded = FrameCodec.tryRead(
+        raw,
+        _transport.transport,
+        SessionLimits.messagePayload,
+      );
+      if (decoded.reason == FrameReason.frameTooLarge) {
+        await stream.reset(StreamResetCode.tooLarge);
+        return;
+      }
+      if (decoded.reason != FrameReason.none ||
+          decoded.frame == null ||
+          decoded.consumed != raw.length) {
+        if (decoded.reason == FrameReason.frameOrder ||
+            decoded.frame?.type == FrameType.hello) {
+          await _close(SessionCloseCode.protocolViolation);
+          return;
+        }
+        await stream.reset(StreamResetCode.frameError);
+        return;
+      }
+      final frame = decoded.frame!;
+      if (frame.type == FrameType.hello) {
+        await _close(SessionCloseCode.protocolViolation);
+        return;
+      }
+      if (frame.type != FrameType.open) {
+        await stream.reset(StreamResetCode.frameError);
+        return;
+      }
+      final open = ProtocolCodec.readOpen(
+        _transport.codec,
+        frame.payload,
+        _catalog,
+      );
+      if (open.isPush) {
+        await _writeStreamProblem(stream, ProblemCodes.notAllowed);
+        return;
+      }
+      if (open.isUnknown) {
+        await _writeStreamProblem(stream, ProblemCodes.unknownOperation);
+        return;
+      }
+      if (open.reason != WireReason.none || open.value == null) {
+        await _writeStreamProblem(
+          stream,
+          ProblemCodes.create(400, 'invalid-data', detail: open.reason.code),
+        );
+        return;
+      }
+      final descriptor = _catalog.tryGet(open.value!.operation);
+      if (descriptor == null) {
+        await _writeStreamProblem(stream, ProblemCodes.unknownOperation);
+        return;
+      }
+      final principal = _principal;
+      if (principal == null || _anonymous) {
+        await _writeStreamProblem(stream, ProblemCodes.unauthenticated);
+        return;
+      }
+      if (!principal.holdsAny(descriptor.roles)) {
+        await _writeStreamProblem(stream, ProblemCodes.forbidden);
+        return;
+      }
+      final call = OperationCall(
+        operation: descriptor,
+        open: open.value!,
+        principal: principal,
+        stream: stream,
+        codec: _transport.codec,
+        transport: _transport.transport,
+      );
+      live = _LiveStream(descriptor, call);
+      _live.add(live);
+      final handler = _handler;
+      if (handler == null) {
+        await call.writeEnd();
+        return;
+      }
+      await handler.handle(call);
+    } on SessionCancelled {
+      // The session is closing or the call was demoted.
+    } on StateError {
+      // The transport closed the stream.
+    } finally {
+      if (live != null) {
+        if (!live.handlerDone.isCompleted) {
+          live.handlerDone.complete();
+        }
+        live.call.requestTeardown(live.call.seal);
+        _live.remove(live);
+      }
+      if (_openOperations > 0) {
+        _openOperations--;
+      }
+      if (_openOperations == 0) {
+        final idle = _idle;
+        if (idle != null && !idle.isCompleted) {
+          idle.complete();
+        }
+      }
+    }
+  }
+
+  Future<void> _writeStreamProblem(DuplexStream stream, Problem problem) async {
+    final bytes = FrameBytes.encodePayload(
+      FrameType.problem,
+      _transport.codec,
+      (take) => ProtocolCodec.writeProblem(_transport.codec, problem, take),
+    );
+    await stream.write(bytes);
+    await stream.finish();
+  }
+
+  Future<CredentialValidation?> _validate(
+    String? token,
+    DateTime now, {
+    required bool handshake,
+  }) async {
+    final timeout = Completer<void>();
+    final timer = handshake
+        ? null
+        : _options.clock.schedule(_options.handshakeTimeout, () {
+            if (!timeout.isCompleted) {
+              timeout.complete();
+            }
+          });
+    try {
+      final futures = <Future<Object?>>[
+        _validator.validate(token, now),
+        _abort.future.then<Object?>((_) => const _AbortMark()),
+      ];
+      if (!handshake) {
+        futures.add(timeout.future.then<Object?>((_) => const _TimeoutMark()));
+      }
+      final winner = await Future.any(futures);
+      if (_closing || _stopping) {
+        return null;
+      }
+      if (winner is _AbortMark) {
+        throw const SessionCancelled();
+      }
+      if (winner is _TimeoutMark) {
+        await _failInternal();
+        return null;
+      }
+      return winner as CredentialValidation;
+    } on SessionCancelled {
+      rethrow;
+    } on Object {
+      if (!_closing && !_stopping) {
+        await _failInternal();
+      }
+      return null;
+    } finally {
+      timer?.cancel();
+    }
+  }
+
+  Future<void> _refuseAuthenticate() async {
+    await _writeProblem(ProblemCodes.unauthenticated);
+    await _close(SessionCloseCode.unauthenticated);
+  }
+
+  Future<void> _failInternal() async {
+    await _writeProblem(ProblemCodes.internalError);
+    await _close(SessionCloseCode.internalError);
+  }
+
+  Future<void> _writeProblem(Problem problem) async {
+    final bytes = FrameBytes.encodePayload(
+      FrameType.problem,
+      _transport.codec,
+      (take) => ProtocolCodec.writeProblem(_transport.codec, problem, take),
+    );
+    await _writeControl(bytes);
+  }
+
+  Future<void> _writeControl(Uint8List frame) {
+    if (_closing) {
+      return Future<void>.value();
+    }
+    return _controlWrite.run(() => _transport.control.write(frame));
+  }
+
+  Future<SessionFrame?> _readControl() async {
+    final read = _transport.control.read();
+    final winner = await Future.any<Object?>([
+      _abort.future.then<Object?>((_) => const _AbortMark()),
+      read.then<Object?>((value) => value ?? const _EmptyControl()),
+    ]);
+    if (winner is _AbortMark) {
+      throw const SessionCancelled();
+    }
+    if (winner is _EmptyControl) {
+      return null;
+    }
+    return _decodeControl(winner as Uint8List);
+  }
+
+  Future<SessionFrame?> _readControlForPeek(Completer<void> peekAbort) async {
+    final read = _transport.control.read();
+    final winner = await Future.any<Object?>([
+      peekAbort.future.then<Object?>((_) => const _AbortMark()),
+      _abort.future.then<Object?>((_) => const _AbortMark()),
+      read.then<Object?>((value) => value ?? const _EmptyControl()),
+    ]);
+    if (winner is _AbortMark) {
+      throw const SessionCancelled();
+    }
+    if (winner is _EmptyControl) {
+      return null;
+    }
+    return _decodeControl(winner as Uint8List);
+  }
+
+  Future<SessionFrame?> _decodeControl(Uint8List raw) async {
+    if (raw.isEmpty) {
+      return null;
+    }
+    final decoded = FrameCodec.tryRead(
+      raw,
+      _transport.transport,
+      SessionLimits.messagePayload,
+    );
+    if (decoded.reason != FrameReason.none ||
+        decoded.frame == null ||
+        decoded.consumed != raw.length) {
+      await _close(SessionCloseCode.protocolViolation);
+      return null;
+    }
+    return decoded.frame;
+  }
+
+  void _scheduleExpiry(DateTime expiry) {
+    _expiryTimer?.cancel();
+    var due = expiry
+        .add(_options.expiryGrace)
+        .difference(_options.clock.utcNow);
+    if (due < Duration.zero) {
+      due = Duration.zero;
+    }
+    _expiryTimer = _options.clock.schedule(due, () {
+      final current = _expiry;
+      if (current == null || _closing || _stopping) {
+        return;
+      }
+      if (!_options.clock.utcNow.isBefore(current.add(_options.expiryGrace))) {
+        unawaited(_close(SessionCloseCode.authExpired));
+      }
+    });
+  }
+
+  Future<void> _closeControlEnd() async {
+    if (_transport.closeCode != null || _closing || _stopping) {
+      return;
+    }
+    await _close(SessionCloseCode.protocolViolation);
+  }
+
+  Future<void> _close(SessionCloseCode code) async {
+    if (_closing && _transport.closeCode != null) {
+      return;
+    }
+    _closing = true;
+    _handshakeTimer?.cancel();
+    _expiryTimer?.cancel();
+    _completeAbort();
+    await _transport.close(code);
+    _stopping = true;
+  }
+
+  void _completeAbort() {
+    if (!_abort.isCompleted) {
+      _abort.complete();
+    }
+  }
+}
+
+final class _LiveStream {
+  _LiveStream(this.descriptor, this.call);
+
+  final OperationDescriptor descriptor;
+  final OperationCall call;
+
+  /// Completes when the handler returns, before the call is sealed.
+  final Completer<void> handlerDone = Completer<void>();
+}
+
+final class _HoldDone {
+  const _HoldDone();
+}
+
+final class _EmptyControl {
+  const _EmptyControl();
+}
+
+final class _AbortMark {
+  const _AbortMark();
+}
+
+final class _TimeoutMark {
+  const _TimeoutMark();
+}
+
+final class _ServerMutex {
+  Future<void> _tail = Future<void>.value();
+
+  Future<T> run<T>(Future<T> Function() body) {
+    final previous = _tail;
+    final current = Completer<void>();
+    _tail = current.future;
+    return previous.then((_) => body()).whenComplete(current.complete);
+  }
+}

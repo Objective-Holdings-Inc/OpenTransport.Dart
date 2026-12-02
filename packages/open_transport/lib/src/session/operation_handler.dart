@@ -1,0 +1,384 @@
+import 'dart:async';
+import 'dart:typed_data';
+
+import 'duplex.dart';
+import 'frame_bytes.dart';
+import 'frame_type.dart';
+import 'open.dart';
+import 'operation_descriptor.dart';
+import 'problem.dart';
+import 'protocol_codec.dart';
+import 'session_cancelled.dart';
+import 'session_clock.dart';
+import 'session_codec_kind.dart';
+import 'session_frame.dart';
+import 'session_principal.dart';
+import 'session_transport_kind.dart';
+import 'stream_reset_code.dart';
+
+/// The application handler of an accepted `OPEN`. This slice does not run record hubs or client channels.
+abstract interface class OperationHandler {
+  /// Runs the call. The session layer has already judged the `OPEN` (OT-SES-310 to 312).
+  Future<void> handle(OperationCall operation);
+}
+
+/// One accepted operation stream.
+final class OperationCall {
+  /// Builds a call the session layer has accepted.
+  OperationCall({
+    required this.operation,
+    required this.open,
+    required this.principal,
+    required DuplexStream stream,
+    required this.codec,
+    required this.transport,
+  }) : _inner = stream;
+
+  /// The catalog descriptor.
+  final OperationDescriptor operation;
+
+  /// The `OPEN`.
+  final Open open;
+
+  /// The principal at `OPEN` time. A unary or client-stream call keeps this across a refresh (OT-SES-253).
+  final SessionPrincipal principal;
+
+  /// The stream. Writes, finish and reset go through this call's gate.
+  late final DuplexStream stream = _GatedStream(this, _inner);
+
+  /// The session codec.
+  final SessionCodecKind codec;
+
+  /// The session transport.
+  final SessionTransportKind transport;
+
+  final DuplexStream _inner;
+  final _write = _CallMutex();
+  final Completer<void> _cancelled = Completer<void>();
+  int _rejudgeEntries = 0;
+  bool _teardownRequested = false;
+  void Function()? _teardownAction;
+  bool _ended = false;
+  bool _abandoned = false;
+  bool _sealed = false;
+  bool _endingOwned = false;
+
+  /// Whether the session layer has cancelled this call (a demote of OT-SES-253).
+  bool get isCancelled => _cancelled.isCompleted;
+
+  /// Completes when [isCancelled] becomes true.
+  Future<void> get cancellation => _cancelled.future;
+
+  /// Cancels the handler so it stops writing; does not write a terminal frame.
+  void cancel() {
+    if (!_cancelled.isCompleted) {
+      _cancelled.complete();
+    }
+  }
+
+  /// Writes one `MESSAGE` whose payload is already encoded.
+  Future<void> writeMessage(Uint8List payload) =>
+      _writeFrame(FrameBytes.encode(SessionFrame(FrameType.message, payload)));
+
+  /// Writes `END` and finishes this direction.
+  Future<void> writeEnd() => _write.run(() async {
+    _throwIfNotWritable();
+    await _inner.write(
+      FrameBytes.encode(SessionFrame.end),
+      abandon: cancellation,
+    );
+    await _inner.finish();
+    _ended = true;
+  });
+
+  /// Writes a terminal `PROBLEM` and finishes this direction.
+  Future<void> writeProblem(Problem problem) => _write.run(() async {
+    _throwIfNotWritable();
+    await _writeTerminal(problem, abandon: cancellation);
+    _ended = true;
+  });
+
+  /// Cancels the call, then writes one terminal [problem] on the write gate.
+  ///
+  /// The in-flight write is cancelled first. The gate and [handlerDone] then share
+  /// [deadline] on [clock]. If that bound expires, the stream is reset
+  /// `internal-error` (the reset used when a `PROBLEM` cannot be sent) and marked
+  /// abandoned. [sessionIsEnding] abandons the wait without that reset, and
+  /// [requestTeardown] does not seal the gate while this entry is in flight.
+  Future<void> endWithProblem(
+    Problem problem, {
+    required SessionClock clock,
+    required Duration deadline,
+    required Future<void> sessionEnded,
+    required bool Function() sessionIsEnding,
+    required Future<void> handlerDone,
+  }) async {
+    enterRejudge();
+    try {
+      cancel();
+      _endingOwned = true;
+      if (sessionIsEnding()) {
+        return;
+      }
+      final bound = Completer<void>();
+      final timer = clock.schedule(deadline, () {
+        if (!bound.isCompleted) {
+          bound.complete();
+        }
+      });
+      _Held? held;
+      try {
+        final acquired = await _write.acquire(
+          until: bound.future,
+          sessionEnded: sessionEnded,
+        );
+        if (acquired is! _Held || sessionIsEnding()) {
+          if (acquired is _Held) {
+            acquired.release();
+          }
+          if (acquired is _BoundExpired && !sessionIsEnding()) {
+            await _abandonReset();
+          }
+          return;
+        }
+        held = acquired;
+        held.release();
+        held = null;
+        final wait = await _waitFor(handlerDone, bound.future, sessionEnded);
+        if (wait == _WaitKind.session || sessionIsEnding()) {
+          return;
+        }
+        if (wait == _WaitKind.bound) {
+          await _abandonReset();
+          return;
+        }
+        if (_ended || _abandoned) {
+          return;
+        }
+        await _write.run(() async {
+          if (_ended || _abandoned || _sealed) {
+            return;
+          }
+          await _writeTerminal(problem);
+          _ended = true;
+        });
+      } finally {
+        timer.cancel();
+        held?.release();
+      }
+    } finally {
+      _endingOwned = false;
+      leaveRejudge();
+    }
+  }
+
+  /// Marks this call as inside a re-judge so [requestTeardown] waits for it.
+  void enterRejudge() {
+    _rejudgeEntries++;
+  }
+
+  /// Leaves a re-judge entry and runs a deferred teardown when it was the last one.
+  void leaveRejudge() {
+    if (_rejudgeEntries == 0) {
+      throw StateError('The re-judge gate was released too many times.');
+    }
+    _rejudgeEntries--;
+    if (_rejudgeEntries == 0 && _teardownRequested) {
+      final action = _teardownAction;
+      _teardownAction = null;
+      action?.call();
+    }
+  }
+
+  /// Runs [action] now, or after the in-flight re-judge entry leaves.
+  void requestTeardown(void Function() action) {
+    if (_rejudgeEntries > 0) {
+      _teardownRequested = true;
+      _teardownAction = action;
+      return;
+    }
+    action();
+  }
+
+  /// Refuses later handler writes. A re-judge that has entered finishes first.
+  void seal() {
+    _sealed = true;
+  }
+
+  Future<void> _writeFrame(Uint8List frame) => _write.run(() async {
+    _throwIfNotWritable();
+    await _inner.write(frame, abandon: cancellation);
+  });
+
+  Future<void> _writeTerminal(Problem problem, {Future<void>? abandon}) async {
+    final bytes = FrameBytes.encodePayload(
+      FrameType.problem,
+      codec,
+      (take) => ProtocolCodec.writeProblem(codec, problem, take),
+    );
+    await _inner.write(bytes, terminal: true, abandon: abandon);
+    await _inner.finish();
+  }
+
+  Future<void> _resetFromHandler(StreamResetCode code) => _write.run(() async {
+    if (_abandoned || _ended || _endingOwned || _sealed || isCancelled) {
+      return;
+    }
+    await _inner.reset(code);
+  });
+
+  Future<void> _abandonReset() async {
+    _abandoned = true;
+    await _inner.reset(StreamResetCode.internalError);
+  }
+
+  Future<_WaitKind> _waitFor(
+    Future<void> handlerDone,
+    Future<void> bound,
+    Future<void> sessionEnded,
+  ) async {
+    final winner = await Future.any<Object?>([
+      sessionEnded.then<Object?>((_) => const _SessionMark()),
+      bound.then<Object?>((_) => const _BoundMark()),
+      handlerDone.then<Object?>((_) => const _DoneMark()),
+    ]);
+    if (winner is _SessionMark) {
+      return _WaitKind.session;
+    }
+    if (winner is _BoundMark) {
+      return _WaitKind.bound;
+    }
+    return _WaitKind.done;
+  }
+
+  void _throwIfNotWritable() {
+    if (_abandoned || _sealed || isCancelled || _ended) {
+      throw const SessionCancelled();
+    }
+  }
+}
+
+final class _GatedStream implements DuplexStream {
+  _GatedStream(this._owner, this._inner);
+
+  final OperationCall _owner;
+  final DuplexStream _inner;
+
+  @override
+  StreamResetCode? get peerReset => _inner.peerReset;
+
+  @override
+  Future<void> write(
+    Uint8List frame, {
+    bool terminal = false,
+    Future<void>? abandon,
+  }) {
+    if (terminal) {
+      return _owner._write.run(() async {
+        _owner._throwIfNotWritable();
+        await _inner.write(frame, terminal: true, abandon: abandon);
+      });
+    }
+    return _owner._writeFrame(frame);
+  }
+
+  @override
+  Future<Uint8List?> read() => _inner.read();
+
+  @override
+  void cancelRead() => _inner.cancelRead();
+
+  @override
+  Future<void> finish() => _owner._write.run(() async {
+    _owner._throwIfNotWritable();
+    await _inner.finish();
+    _owner._ended = true;
+  });
+
+  @override
+  Future<void> reset(StreamResetCode code) => _owner._resetFromHandler(code);
+}
+
+final class _CallMutex {
+  Future<void> _tail = Future<void>.value();
+
+  Future<T> run<T>(Future<T> Function() body) {
+    final queued = _enqueue();
+    return queued.previous.then((_) => body()).whenComplete(queued.release);
+  }
+
+  /// Waits until this caller owns the gate, or [until] or [sessionEnded] completes.
+  Future<_Acquire> acquire({
+    required Future<void> until,
+    required Future<void> sessionEnded,
+  }) async {
+    final queued = _enqueue();
+    final winner = await Future.any<Object?>([
+      sessionEnded.then<Object?>((_) => const _SessionMark()),
+      until.then<Object?>((_) => const _BoundMark()),
+      queued.previous.then<Object?>((_) => const _HeldMark()),
+    ]);
+    if (winner is _HeldMark) {
+      return _Held(queued.release);
+    }
+    unawaited(queued.previous.whenComplete(queued.release));
+    if (winner is _SessionMark) {
+      return const _SessionEnded();
+    }
+    return const _BoundExpired();
+  }
+
+  _Queued _enqueue() {
+    final previous = _tail;
+    final gate = Completer<void>();
+    _tail = gate.future;
+    return _Queued(previous, () {
+      if (!gate.isCompleted) {
+        gate.complete();
+      }
+    });
+  }
+}
+
+final class _Queued {
+  _Queued(this.previous, this.release);
+
+  final Future<void> previous;
+  final void Function() release;
+}
+
+sealed class _Acquire {
+  const _Acquire();
+}
+
+final class _Held extends _Acquire {
+  _Held(this.release);
+
+  final void Function() release;
+}
+
+final class _BoundExpired extends _Acquire {
+  const _BoundExpired();
+}
+
+final class _SessionEnded extends _Acquire {
+  const _SessionEnded();
+}
+
+enum _WaitKind { done, bound, session }
+
+final class _HeldMark {
+  const _HeldMark();
+}
+
+final class _BoundMark {
+  const _BoundMark();
+}
+
+final class _SessionMark {
+  const _SessionMark();
+}
+
+final class _DoneMark {
+  const _DoneMark();
+}

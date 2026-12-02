@@ -26,6 +26,7 @@ const List<String> specFiles = [
   'vectors/fixture.opentransport.json',
   'vectors/generator-diagnostics.json',
   'vectors/manifest.json',
+  'vectors/session.json',
   'spec/slots.json',
 ];
 

@@ -2,6 +2,12 @@
 
 ## 0.1.0
 
+- Session layer of `spec/session.md` as `package:open_transport/session.dart` (serialization stays in
+  `open_transport.dart`, design lock D10): frame codec (1-byte type, shortest QUIC varint length, bounded payload),
+  `HELLO` / `AUTHENTICATE` / `AUTHENTICATED` / `REFRESH` / `REFRESHED` / `DRAIN` / `OPEN` / `PROBLEM`, connect checks
+  (OT-SES-001, 005, 010, 012, 013), client refresh schedule of OT-SES-258 on an injectable clock, and a
+  `CredentialValidator` the library never parses. Record hubs, anonymous sessions and the native binding are later
+  slices. Vectors: `session.json` (81 cases).
 - A uuid is the `UuidValue` of `package:uuid` (OpenTransport design lock D20): `readUuid` returns it and `writeUuid`
   takes it, and `WireUuid` and the `open_transport_uuid_value` package are gone. The reader accepts the ext `0x11` and the
   canonical lowercase text only; the writer writes the canonical lowercase text from the 128 bits however the value was

@@ -8,6 +8,12 @@ nullables, and the object, union and `json` primitives that generated code calls
 MessagePack object is an array of one item per member in position order and a union is `[case rank, members...]`;
 the JSON form keeps the member names in the same order.
 
+It also holds the session layer of `spec/session.md` as `package:open_transport/session.dart` (the Dart twin of
+`OpenTransport.Session`), over an abstract duplex (a control stream, opened streams, and datagrams; no native QUIC or
+WebTransport in this slice): the strict frame codec, `CONNECT` checks, `AUTHENTICATE` / `REFRESH` in the spec's order,
+a client refresh scheduler on an injectable clock, and a credential validator the library never parses. Serialization
+stays in `package:open_transport/open_transport.dart` with no configuration points (design lock D10).
+
 The numeric core:
 
 - IEEE 754 value types for the kinds Dart has no native type for: `Uint64`, `Int128`, `Uint128`,
