@@ -1,0 +1,47 @@
+# Changelog
+
+## 0.1.0
+
+- First release, phase 1 of the Dart generator: types and codecs from an OpenTransport catalog (format 1.0). One command,
+  `dart run open_transport_generator:generate --config open_transport.yaml`, one config file (`catalog`, `output`, `library`,
+  `build_runner`; no wire option), deterministic output (a second run changes nothing), loud errors (the codes of
+  `catalog.md` at JSON pointers, exit 1; usage and config errors exit 64; `--check` for CI).
+- Generates immutable DTOs (`final` fields, `required` constructor parameters, a `const` constructor where no member needs a
+  copy, collections and `bytes` held unmodifiable all the way down) with `@MappableClass` limited to `copyWith`, `==`, `hashCode` and
+  `toString`; Dart `enum`s; flags as an extension type over `int`; unions as `sealed class` with `final class` cases; generics
+  as generic classes with one codec per closed use; `UuidValue` for every `uuid`, `Map<UuidValue, V>` for a `map<uuid,V>`.
+- Generates the strict codecs `writeJson`, `readJson`, `writeMessagePack` and `readMessagePack` per type (members in position
+  order, positional MessagePack arrays, unions as `[case rank, members]`, maps written in the order of their keys' bytes) as plain
+  functions over the readers and writers of `package:open_transport`.
+- The catalog is read with a lossless integer parser (no `double` ever), checked for the structure the generator consumes and
+  for every rule whose violation would make the generated code wrong; the findings of `conformance/catalog/refusals.json` within
+  those rules are reported with the same codes at the same pointers. A wire member or enum member that is a reserved word of Dart
+  is refused as `reserved-word` (`catalog.md` OT-CAT-093), as are the lower-case core type names `int`, `double`, `num`, `bool` and
+  `dynamic`, which a field cannot be named.
+- Review round 1: catalog text is data (one comment writer, forbidden characters refused, terminal output escaped); every
+  input is a finding or a file (numbers, long `closedUses` entries, core-type parameters, positional arguments, IO and formatter failures,
+  `type-nesting-too-deep` beyond 64, `output-too-large` beyond 8 MiB); every generated class carries a hook that makes the
+  `dart_mappable` mapper throw on every encode and decode; a closed generic takes no collection as a type argument
+  (`generic-argument-is-collection`), and a collection of collections is frozen by one function per type instead of nested
+  expressions; `build_runner` runs with `--delete-conflicting-outputs`.
+- Proof: all 192 cases of `objects.json` pass on both wires on the Dart VM and on dart2wasm, 99 with a generated type as the slot,
+  9 through hand-written lists, maps and nullables of the test support over generated types, 84 through the runtime's own codecs
+  only (79 `json` trees, 5 nullable slots); the generated codecs agree with the catalog-driven interpreter of `open_transport`
+  on the vectors and on 10,000 mutations of them.
+- Review round 2: the catalog's own `closedUses` replace the config key `generic_uses` (spec `8d0c55b`); free text is refused as
+  `invalid-text` by exactly OT-CAT-011; `nullable-type-parameter`, `reserved-type-parameter-name` and `redundant-closed-use` are
+  reported; every generated field carries the refusing hook too, so `instantiate`, `Field.encode` and `Field.decode` refuse as
+  well as the container routes; an unreadable or non-UTF-8 config, an unreadable, non-UTF-8, oversized or non-file catalog is a
+  finding, never a stack trace; no write through a symbolic link; a Dartdoc directive in catalog text is inert.
+- Flags are a complete immutable bit-set value type: `none`, `all`, `bits`, `isEmpty`, `isNotEmpty`, `contains`, `containsAny`, `values`,
+  `describe()`, and the operators `|`, `&`, `^`, `-` (`without`) and `~` within the declared mask; no constructor from an integer, no second
+  wire form (the reader still refuses undeclared bits).
+- Review round 4: the output is the same for any order of the catalog's `types` and `members` (alias names are chosen by type name and
+  member position, the types of a file and the values of an enum are written sorted); a symbolic link at any target refuses the whole run
+  before the first write; a flags member `none` must be 0 and `all` every declared bit.
+- Review round 3 (final verification): a member alias never takes a name the generated file uses (`<Type><Member>Type`,
+  `Type2`, ... when taken); the packages `build_runner` needs are checked before the first file is written; the generator stops as
+  soon as the output passes 8 MiB (`output-too-large`) and refuses a catalog with more than 1 MiB of type text
+  (`catalog-too-complex`), so a large catalog ends in a finding in seconds.
+- Review round 3 (formatting time): a member type of more than 80 characters is named by a public alias over a chain of private
+  aliases; a class with more than 8,192 characters of type text is refused as `class-too-complex` before anything is written.

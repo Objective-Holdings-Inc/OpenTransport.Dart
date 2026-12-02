@@ -1,0 +1,47 @@
+{
+  "format": "1.0",
+  "info": { "title": "Generics, and DTOs that hold collections", "version": "1.0" },
+  "types": [
+    { "name": "Box", "entry": "object",
+      "members": [
+        { "name": "inners", "type": "Page<Inner>", "position": 0 },
+        { "name": "maybe", "type": "nullable<Pair<Inner,nullable<Inner>>>", "position": 1 },
+        { "name": "pair", "type": "Pair<string,Inner>", "position": 2 },
+        { "name": "plain", "type": "Page<int32>", "position": 3 }
+      ] },
+    { "name": "Deep", "entry": "object",
+      "description": "Long member types: each is named by one private alias, so the type text is written once.",
+      "members": [
+        { "name": "grid", "type": "list<map<list<map<list<map<list<map<list<map<list<map<int32>>>>>>>>>>>>", "position": 1 },
+        { "name": "chain", "type": "Page<Page<Page<Page<Page<Page<Page<Page<Page<Page<Page<Page<Page<Page<Inner>>>>>>>>>>>>>>", "position": 0 },
+        { "name": "maybeGrid", "type": "nullable<list<map<list<map<list<map<list<map<list<map<list<map<int32>>>>>>>>>>>>>", "position": 2 }
+      ] },
+    { "name": "Envelope", "entry": "object", "abstract": true, "parameters": ["T"],
+      "members": [ { "name": "payload", "type": "T", "position": 0 } ] },
+    { "name": "Holder", "entry": "object", "parent": "Envelope<Inner>",
+      "members": [ { "name": "note", "type": "string", "position": 1 } ] },
+    { "name": "Inner", "entry": "object",
+      "members": [
+        { "name": "blob", "type": "bytes", "position": 0 },
+        { "name": "ids", "type": "list<uuid>", "position": 1 },
+        { "name": "labels", "type": "map<nullable<list<int32>>>", "position": 2 }
+      ] },
+    { "name": "Listing", "entry": "object", "abstract": true, "parameters": ["T"],
+      "members": [ { "name": "items", "type": "list<T>", "position": 0 } ] },
+    { "name": "Names", "entry": "object", "parent": "Listing<string>",
+      "members": [ { "name": "tags", "type": "list<uuid>", "position": 1 } ] },
+    { "name": "Page", "entry": "object", "parameters": ["T"],
+      "members": [
+        { "name": "items", "type": "list<T>", "position": 0 },
+        { "name": "total", "type": "int32", "position": 1 }
+      ] },
+    { "name": "Pair", "entry": "object", "parameters": ["K", "V"],
+      "members": [
+        { "name": "first", "type": "K", "position": 0 },
+        { "name": "second", "type": "V", "position": 1 }
+      ] },
+    { "name": "Rights", "entry": "enum", "underlying": "uint8", "flags": true,
+      "members": [ { "name": "view", "value": 1 }, { "name": "update", "value": 2 }, { "name": "remove", "value": 8 } ] }
+  ],
+  "services": []
+}

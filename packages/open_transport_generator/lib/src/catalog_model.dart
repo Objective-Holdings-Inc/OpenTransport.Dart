@@ -1,0 +1,363 @@
+/// A resolved type expression of a catalog (`catalog.md` section 5).
+sealed class TypeRef {
+  const TypeRef();
+
+  /// The expression with every type parameter of [bound] replaced by its argument.
+  TypeRef substitute(Map<String, TypeRef> bound);
+
+  /// The canonical text, the only form (no space anywhere).
+  @override
+  String toString();
+
+  @override
+  bool operator ==(Object other) =>
+      other is TypeRef && other.toString() == toString();
+
+  @override
+  int get hashCode => toString().hashCode;
+}
+
+/// One of the 26 scalar kinds and `json`.
+final class KindRef extends TypeRef {
+  /// Creates the kind [kind].
+  const KindRef(this.kind);
+
+  /// The kind id, for example `int32` or `uuid`.
+  final String kind;
+
+  @override
+  TypeRef substitute(Map<String, TypeRef> bound) => this;
+
+  @override
+  String toString() => kind;
+}
+
+/// `list<T>`.
+final class ListRef extends TypeRef {
+  /// Creates a list of [item].
+  const ListRef(this.item);
+
+  /// The element type.
+  final TypeRef item;
+
+  @override
+  TypeRef substitute(Map<String, TypeRef> bound) =>
+      ListRef(item.substitute(bound));
+
+  @override
+  String toString() => 'list<$item>';
+}
+
+/// `map<V>` (string keys) or `map<uuid,V>`.
+final class MapRef extends TypeRef {
+  /// Creates a map to [value] with uuid keys when [uuidKey].
+  const MapRef(this.value, {required this.uuidKey});
+
+  /// The value type.
+  final TypeRef value;
+
+  /// Whether the keys are uuids; otherwise they are strings.
+  final bool uuidKey;
+
+  @override
+  TypeRef substitute(Map<String, TypeRef> bound) =>
+      MapRef(value.substitute(bound), uuidKey: uuidKey);
+
+  @override
+  String toString() => uuidKey ? 'map<uuid,$value>' : 'map<$value>';
+}
+
+/// `nullable<T>`.
+final class NullableRef extends TypeRef {
+  /// Creates a nullable [item].
+  const NullableRef(this.item);
+
+  /// The inner type, never nullable.
+  final TypeRef item;
+
+  @override
+  TypeRef substitute(Map<String, TypeRef> bound) =>
+      NullableRef(item.substitute(bound));
+
+  @override
+  String toString() => 'nullable<$item>';
+}
+
+/// The name of a declared type, with its arguments when it is a closed use of a template.
+final class DeclRef extends TypeRef {
+  /// Creates a use of the type [name] with [args].
+  const DeclRef(this.name, [this.args = const []]);
+
+  /// The type's name.
+  final String name;
+
+  /// The type arguments, empty for a plain type.
+  final List<TypeRef> args;
+
+  @override
+  TypeRef substitute(Map<String, TypeRef> bound) => args.isEmpty
+      ? this
+      : DeclRef(name, [for (final a in args) a.substitute(bound)]);
+
+  @override
+  String toString() => args.isEmpty ? name : '$name<${args.join(',')}>';
+}
+
+/// A type parameter of the enclosing template.
+final class ParamRef extends TypeRef {
+  /// Creates a use of the parameter [name].
+  const ParamRef(this.name);
+
+  /// The parameter's name.
+  final String name;
+
+  @override
+  TypeRef substitute(Map<String, TypeRef> bound) => bound[name] ?? this;
+
+  @override
+  String toString() => name;
+}
+
+/// A member of an object or a union's base level.
+final class MemberDecl {
+  /// Creates a member.
+  const MemberDecl({
+    required this.name,
+    required this.type,
+    required this.position,
+    required this.order,
+    required this.description,
+    required this.obsolete,
+    required this.path,
+  });
+
+  /// The wire name.
+  final String name;
+
+  /// The member's type, with type parameters as [ParamRef].
+  final TypeRef type;
+
+  /// The position the catalog carries (OT-WIRE-524).
+  final int position;
+
+  /// The explicit order within the level, or null.
+  final int? order;
+
+  /// Free text, or null.
+  final String? description;
+
+  /// The obsolescence message, or null.
+  final String? obsolete;
+
+  /// The JSON pointer of the member.
+  final String path;
+}
+
+/// A type entry.
+sealed class TypeDecl {
+  const TypeDecl({
+    required this.name,
+    required this.description,
+    required this.obsolete,
+    required this.path,
+  });
+
+  /// The type's name.
+  final String name;
+
+  /// Free text, or null.
+  final String? description;
+
+  /// The obsolescence message, or null.
+  final String? obsolete;
+
+  /// The JSON pointer of the entry.
+  final String path;
+}
+
+/// An `object` entry, a template when it has [parameters].
+final class ObjectDecl extends TypeDecl {
+  /// Creates an object entry.
+  const ObjectDecl({
+    required super.name,
+    required super.description,
+    required super.obsolete,
+    required super.path,
+    required this.parent,
+    required this.parameters,
+    required this.isAbstract,
+    required this.members,
+  });
+
+  /// The base type (a [DeclRef] to an abstract object or a union), or null.
+  final DeclRef? parent;
+
+  /// The type parameter names, empty for a plain type.
+  final List<String> parameters;
+
+  /// Whether no value of the type exists.
+  final bool isAbstract;
+
+  /// The members this type declares itself, in document order.
+  final List<MemberDecl> members;
+}
+
+/// A declared enum value.
+final class EnumValue {
+  /// Creates an enum value.
+  const EnumValue({
+    required this.name,
+    required this.value,
+    required this.description,
+    required this.obsolete,
+  });
+
+  /// The member name as written (its first letter is lowered in Dart).
+  final String name;
+
+  /// The value, read losslessly.
+  final BigInt value;
+
+  /// Free text, or null.
+  final String? description;
+
+  /// The obsolescence message, or null.
+  final String? obsolete;
+}
+
+/// An `enum` entry, `flags` when [isFlags].
+final class EnumDecl extends TypeDecl {
+  /// Creates an enum entry.
+  const EnumDecl({
+    required super.name,
+    required super.description,
+    required super.obsolete,
+    required super.path,
+    required this.underlying,
+    required this.isFlags,
+    required this.values,
+  });
+
+  /// The underlying integer kind.
+  final String underlying;
+
+  /// Whether the type is a flags type.
+  final bool isFlags;
+
+  /// The declared values, ascending by value and then by name: the catalog does not order them.
+  final List<EnumValue> values;
+}
+
+/// A case of a union.
+final class UnionCase {
+  /// Creates a case.
+  const UnionCase({required this.id, required this.type, required this.tag});
+
+  /// The case id, the content of `$type` on JSON.
+  final String id;
+
+  /// The name of the case's object type.
+  final String type;
+
+  /// The tag, the rank of [id] among the case ids by UTF-8 bytes.
+  final int tag;
+}
+
+/// A `union` entry.
+final class UnionDecl extends TypeDecl {
+  /// Creates a union entry.
+  const UnionDecl({
+    required super.name,
+    required super.description,
+    required super.obsolete,
+    required super.path,
+    required this.members,
+    required this.cases,
+  });
+
+  /// The members of the union's own base level, in document order.
+  final List<MemberDecl> members;
+
+  /// The cases, ascending by tag.
+  final List<UnionCase> cases;
+}
+
+/// A member of a type's whole chain with its type as it is for one closed use.
+final class WireMember {
+  /// Creates a wire member.
+  const WireMember(this.decl, this.owner, this.type);
+
+  /// The declaration (name, position, docs).
+  final MemberDecl decl;
+
+  /// The name of the type that declares it.
+  final String owner;
+
+  /// The member type with the closed use's arguments substituted.
+  final TypeRef type;
+}
+
+/// A validated catalog, ready for the emitter.
+final class Catalog {
+  /// Creates a catalog; only the reader builds one.
+  Catalog({
+    required this.title,
+    required this.apiVersion,
+    required this.format,
+    required this.types,
+    required this.serviceCount,
+    required this.closedUses,
+  }) : _byName = {for (final t in types) t.name: t};
+
+  /// `info.title`.
+  final String title;
+
+  /// `info.version`.
+  final String apiVersion;
+
+  /// The catalog format, for example `1.0`.
+  final String format;
+
+  /// Every type entry in document order.
+  final List<TypeDecl> types;
+
+  /// The number of services, which phase 1 does not generate.
+  final int serviceCount;
+
+  /// Every closed use of a template, ascending by text, with the uses its closing met.
+  final List<DeclRef> closedUses;
+
+  final Map<String, TypeDecl> _byName;
+
+  /// The type named [name], or null.
+  TypeDecl? type(String name) => _byName[name];
+
+  /// The members of the whole chain of [name] used with [args], root first, in position order: the members of the
+  /// parents with the parents' arguments substituted, then the type's own.
+  List<WireMember> wireMembers(String name, [List<TypeRef> args = const []]) {
+    final decl = _byName[name];
+    switch (decl) {
+      case UnionDecl():
+        return [for (final m in decl.members) WireMember(m, decl.name, m.type)]
+          ..sort((a, b) => a.decl.position.compareTo(b.decl.position));
+      case ObjectDecl():
+        final bound = {
+          for (var i = 0; i < decl.parameters.length; i++)
+            decl.parameters[i]: args[i],
+        };
+        final parent = decl.parent;
+        final inherited = parent == null
+            ? const <WireMember>[]
+            : wireMembers(parent.name, [
+                for (final a in parent.args) a.substitute(bound),
+              ]);
+        return [
+          ...inherited,
+          for (final m in decl.members)
+            WireMember(m, decl.name, m.type.substitute(bound)),
+        ]..sort((a, b) => a.decl.position.compareTo(b.decl.position));
+      default:
+        throw StateError('$name has no members');
+    }
+  }
+}

@@ -1,5 +1,5 @@
 ---
-lockVersion: 3
+lockVersion: 5
 date: 2026-12-01
 owner: the repository owner
 built: false
@@ -99,6 +99,28 @@ guard exists yet.
 - Guard: `packages/open_transport/test/uuid_key_map_test.dart`; `packages/open_transport/test/bytes_uuid_test.dart`; `packages/open_transport/test/vector_runner_test.dart::wire.json: every case passes and none is skipped`
 - Status: LOCKED
 
+### D8. The generator emits strict, immutable, strongly typed code from the catalog and offers no wire option
+
+- Decision: the Dart generator (`packages/open_transport_generator`) reads the catalog of `OpenTransport` `spec/catalog.md` and writes, per
+  type, an immutable DTO, enum, flags type or union and the strict codecs of both wires as plain functions over the readers and
+  writers of `package:open_transport`. A `uuid` is a `UuidValue` wherever it occurs, a map may have `UuidValue` keys, every DTO has
+  `final` fields, `required` constructor parameters, unmodifiable collections and `@MappableClass` with `generateMethods` limited to
+  copy, equals and stringify, so no `toMap`, `fromMap` or JSON of `dart_mappable` exists on a DTO. The config has layout and tooling
+  keys only: an option that changes a wire form, a naming policy or a converter does not exist, and an unknown key is an error.
+  Every generated class and every generated field carries a `dart_mappable` hook that makes the mapper throw on every encode and
+  decode (`instantiate`, `Field.encode` and `Field.decode` included), so the mapper of a DTO is no second serialization form and
+  no fail-open reader (spike results in `docs/design/open-points.md` S5-Q6); `copyWith`, equality, `hashCode` and `toString` are
+  not affected. A closed generic use takes no list, map or bytes as a type argument (`generic-argument-is-collection`), so
+  generated code never builds a mutable collection in a type argument; Dart cannot forbid a hand-written `Page<List<String>>`,
+  which holds what it is given (S5-Q13).
+  The generator never renames a catalog name (a reserved word of Dart is refused, `catalog.md` OT-CAT-093) and never reads a wire
+  form from anywhere but the specification.
+- Owner words: "All DTOs in all languages that can should be records: on C# IReadOnlyCollection<> (IReadOnlyList/IReadOnlyDictionary as the shape needs) and init-only fields. The same is true for Dart, and in Dart you need to use generators: dart_mappable for copyWith etc., just like swagger_parser. DTOs are always immutable." and "The OpenTransport code should require strong types where the language supports it. Dart and C# do." (relayed by the Orchestrator, 2026-12-01; owner words as relayed, `OpenTransport` D20 and D21)
+- Date: 2026-12-01
+- Ports: `OpenTransport` DESIGN-LOCK D10, D20, D21; `OpenTransport` `docs/design/generator-requirements.md`
+- Guard: `packages/open_transport_generator/test/generated_mapper_refusal_test.dart`; `packages/open_transport_generator/test/generated_frozen_test.dart`; `packages/open_transport_generator/test/generator_test.dart::the guards of generator-requirements.md`; `packages/open_transport_generator/test/cli_test.dart::there is no wire option: an unknown key is an error that names it`; `packages/open_transport_generator/test/generated_objects_vectors_test.dart::objects.json: all 192 cases pass on both wires through the generated codecs`
+- Status: LOCKED
+
 ## Change records
 
 ### C1. Initial lock
@@ -122,3 +144,31 @@ guard exists yet.
 - Change: adds D7. `WireUuid` and `packages/open_transport_uuid_value` are removed; the objects count in the D6 guard is 192.
 - Evidence: `wire.json` 314 of 314, `objects.json` 192 of 192, the other files unchanged, 0 pending-owner, 0 failed, on the Dart VM and on dart2wasm;
   `generator-diagnostics.json` 30 of 30; the dart2js refusal test 2 of 2.
+
+### C4. The generator
+
+- Date: 2026-12-01
+- Owner instruction: the sentences quoted under D8 (`OpenTransport` D20 and D21, relayed by the Orchestrator, 2026-12-01).
+- Change: adds D8 (slice S5, phase 1: types and codecs; the client surface is S5b). D1 to D7 are unchanged; the config of the generator has no wire option, which D1 requires.
+- Evidence: the generated codecs of `objects.catalog.json` pass 192 of 192 cases of `objects.json` on the Dart VM and on dart2wasm; the guard tests of `generator-requirements.md` pass on the generated source of `objects.catalog.json` and `rich.catalog.json`.
+
+### C5. Round 2 of the generator review: the mapper hook and generic arguments
+
+- Date: 2026-12-02
+- Owner instruction: round 2 of the review of the generator (relayed by the Orchestrator, 2026-12-02): keep `dart_mappable`, apply a refusing hook to every generated class if a spike shows it works, and a closed generic use takes no list, map or bytes as a type argument.
+- Change: D8 text; the decision and the spike are S5-Q6, the rule is `generic-argument-is-collection`.
+- Evidence: `test/generated_mapper_refusal_test.dart` (every encode and decode entry point throws on the VM and on dart2wasm, `copyWith`, `==`, `hashCode` and `toString` work), `test/generated_frozen_test.dart`.
+
+### C6. Round 3 of the generator review: the hook on every field, input and formatting limits
+
+- Date: 2026-12-02
+- Owner instruction: the final round of the review of the generator (relayed by the Orchestrator, 2026-12-02): the refusing hook on every field, every unreadable input a finding, a bound on formatting time, and the catch-up with the specification at `8d0c55b`.
+- Change: D8 text (the hook on every field; the sentence on type arguments states what the generator does and what Dart cannot forbid); S5-Q6, S5-Q11 (retired: the catalog's `closedUses`), S5-Q12 items 8 and 9, S5-Q14 (member aliases and the type-text limit).
+- Evidence: `test/generated_mapper_refusal_test.dart` (both routes on every class kind), `test/cli_test.dart` (unreadable inputs), `test/generator_limits_test.dart` and `test/generator_slow_test.dart` (the limits).
+
+### C7. Final verification of the generator: alias names and total work
+
+- Date: 2026-12-02
+- Owner instruction: the final verification of the generator (relayed by the Orchestrator, 2026-12-02): a member alias must not shadow a name the generated file uses, and the time for a whole catalog is bounded.
+- Change: S5-Q14 (the alias rule `Type`, `Type2`, ...; the running output budget; `catalog-too-complex`). D8 is unchanged.
+- Evidence: `test/generator_aliases_test.dart`, `test/cli_end_to_end_test.dart` (the failing inputs built and analysed clean), `test/generator_limits_test.dart` and `test/generator_slow_test.dart` (100 classes and 1,800 classes).

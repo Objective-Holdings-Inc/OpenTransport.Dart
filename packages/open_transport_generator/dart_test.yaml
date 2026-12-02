@@ -1,0 +1,11 @@
+# The default run leaves out the tests tagged `slow` (wall-clock bounds on large catalogs); `dart test -P slow` runs them.
+tags:
+  slow:
+    timeout: 5m
+
+exclude_tags: slow
+
+presets:
+  slow:
+    include_tags: slow
+    exclude_tags: "!slow"

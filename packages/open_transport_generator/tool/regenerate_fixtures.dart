@@ -1,0 +1,42 @@
+/// Regenerates the committed generated fixtures `test/fixtures/out/objects` and `test/fixtures/out/rich` from the catalogs of the spec
+/// checkout (`OPENTRANSPORT_SPEC`, else the sibling `OpenTransport`), the way a user runs the command: a config file
+/// and the CLI, with `build_runner`. `family` and `frozen` are generated from the catalogs and configs committed in
+/// `test/fixtures` by `dart run bin/generate.dart --config test/fixtures/family.yaml`.
+///
+/// ```text
+/// dart run tool/regenerate_fixtures.dart
+/// ```
+library;
+
+import 'dart:io';
+
+import 'package:open_transport_generator/open_transport_generator.dart';
+
+import '../../open_transport/tool/spec_locator.dart';
+
+Future<void> main() async {
+  final spec = locateSpec(Directory.current);
+  final work = Directory('test/e2e_work/regenerate')
+    ..createSync(recursive: true);
+  try {
+    for (final name in ['objects', 'rich']) {
+      final config = File('${work.path}/$name.yaml')
+        ..writeAsStringSync(
+          'catalog: ${spec.absolute.path}/conformance/catalog/$name.catalog.json\n'
+          'output: ${Directory.current.absolute.path}/test/fixtures/out/$name\n'
+          'library: $name\n',
+        );
+      final code = await runGenerator(
+        ['--config', config.path],
+        out: stdout,
+        err: stderr,
+      );
+      if (code != 0) {
+        exitCode = code;
+        return;
+      }
+    }
+  } finally {
+    work.deleteSync(recursive: true);
+  }
+}

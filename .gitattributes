@@ -1,3 +1,5 @@
 * text=auto eol=lf
 *.dart text eol=lf
 *.png binary
+# the generated fixtures are compared byte for byte by --check
+packages/open_transport_generator/test/fixtures/out/** text eol=lf

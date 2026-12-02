@@ -1,0 +1,2135 @@
+import 'dart:convert';
+
+import 'catalog_model.dart';
+import 'dart_names.dart';
+import 'finding.dart';
+import 'lossless_json.dart';
+import 'text_safety.dart';
+
+/// The one catalog format minor this reader implements (`catalog.md` OT-CAT-002): format `1.0`.
+const int _supportedMajor = 1;
+const int _supportedMinor = 0;
+
+/// The 26 scalar kinds and `json` (`catalog.md` section 5).
+const Set<String> catalogKinds = {
+  'int8',
+  'int16',
+  'int32',
+  'int64',
+  'int128',
+  'uint8',
+  'uint16',
+  'uint32',
+  'uint64',
+  'uint128',
+  'binary16',
+  'binary32',
+  'binary64',
+  'binary128',
+  'decimal32',
+  'decimal64',
+  'decimal128',
+  'boolean',
+  'string',
+  'bytes',
+  'uuid',
+  'datetime',
+  'date',
+  'time',
+  'duration',
+  'json',
+};
+
+/// Names that spell a CLR-only or legacy kind (OT-CAT-050): refused as `banned-kind`.
+const Set<String> _bannedKinds = {
+  'money',
+  'decimal',
+  'f16',
+  'f32',
+  'f64',
+  'f128',
+  'set',
+  'integer',
+  'number',
+  'int',
+  'long',
+  'short',
+  'byte',
+  'bool',
+  'float',
+  'double',
+  'char',
+  'object',
+  'dynamic',
+  'Guid',
+  'DateTime',
+  'DateTimeOffset',
+  'TimeSpan',
+  'Decimal',
+};
+
+/// The type names that generated code uses unqualified (OT-CAT-091).
+/// The type names that generated code uses unqualified (OT-CAT-091), as `catalog.md` lists them.
+const Set<String> reservedTypeNames = {
+  'ArgumentError',
+  'Array',
+  'BigInt',
+  'Binary128',
+  'Bool',
+  'Boolean',
+  'Byte',
+  'Char',
+  'Comparable',
+  'DataContract',
+  'DataMember',
+  'DateOnly',
+  'DateTime',
+  'DateTimeOffset',
+  'Decimal',
+  'Decimal128',
+  'Decimal32',
+  'Decimal64',
+  'Dictionary',
+  'Double',
+  'Duration',
+  'Dynamic',
+  'Enum',
+  'EnumMember',
+  'Error',
+  'Exception',
+  'Flags',
+  'Float128',
+  'Float16',
+  'Float32',
+  'FormatException',
+  'Future',
+  'Guid',
+  'Half',
+  'IReadOnlyCollection',
+  'IReadOnlyDictionary',
+  'IReadOnlyList',
+  'IReadOnlySet',
+  'Int',
+  'Int128',
+  'Int16',
+  'Int32',
+  'Int64',
+  'IntPtr',
+  'Integer',
+  'Iterable',
+  'Iterator',
+  'JsonNode',
+  'JsonValue',
+  'KnownType',
+  'List',
+  'LocalDate',
+  'LocalTime',
+  'Map',
+  'MappableClass',
+  'MappableEnum',
+  'MappableField',
+  'MappableValue',
+  'Never',
+  'Null',
+  'Nullable',
+  'Numerics',
+  'Object',
+  'OffsetDateTime',
+  'OpenTransport',
+  'OtReader',
+  'OtWriter',
+  'Pattern',
+  'RangeError',
+  'Record',
+  'SByte',
+  'Serialization',
+  'Set',
+  'Single',
+  'StackTrace',
+  'StateError',
+  'Stream',
+  'String',
+  'Symbol',
+  'System',
+  'Task',
+  'TimeOnly',
+  'TimeSpan',
+  'Type',
+  'TypeError',
+  'UInt128',
+  'UInt16',
+  'UInt32',
+  'UInt64',
+  'UIntPtr',
+  'Uint128',
+  'Uint64',
+  'Uint8List',
+  'UnsupportedError',
+  'Uri',
+  'Uuid',
+  'UuidValue',
+  'Void',
+};
+
+/// The member names every object has (OT-CAT-092), with a lowercase first letter.
+const Set<String> _reservedMemberNames = {
+  'equals',
+  'getHashCode',
+  'toString',
+  'getType',
+  'referenceEquals',
+  'memberwiseClone',
+  'finalize',
+  'equalityContract',
+  'deconstruct',
+  'printMembers',
+  'hashCode',
+  'runtimeType',
+  'noSuchMethod',
+  'copyWith',
+  'identical',
+  'print',
+};
+
+/// The names a Dart `enum` defines itself (OT-CAT-092), with a lowercase first letter.
+const Set<String> _reservedEnumMemberNames = {
+  'values',
+  'index',
+  'name',
+  'hashCode',
+  'toString',
+  'runtimeType',
+  'noSuchMethod',
+};
+
+/// The names a generated flags type defines itself (beyond [_reservedEnumMemberNames]), with a lowercase first letter. `none`
+/// and `all` are not here: a catalog may declare them, and the declared member replaces the generated one.
+const Set<String> _reservedFlagsMemberNames = {
+  'bits',
+  'isEmpty',
+  'isNotEmpty',
+  'contains',
+  'containsAny',
+  'without',
+  'describe',
+};
+
+int _byValueThenName(EnumValue a, EnumValue b) {
+  final byValue = a.value.compareTo(b.value);
+  return byValue != 0 ? byValue : a.name.compareTo(b.name);
+}
+
+const Set<String> _enumUnderlying = {
+  'int8',
+  'int16',
+  'int32',
+  'int64',
+  'uint8',
+  'uint16',
+  'uint32',
+  'uint64',
+};
+
+final RegExp _typeName = RegExp(r'^[A-Z][A-Za-z0-9]*$');
+final RegExp _wireName = RegExp(r'^[a-z][A-Za-z0-9]*$');
+final RegExp _enumMemberName = RegExp(r'^[A-Za-z][A-Za-z0-9]*$');
+final RegExp _expressionChars = RegExp(r'^[A-Za-z0-9<>,]+$');
+final RegExp _majorMinor = RegExp(r'^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$');
+
+/// How deep [t] nests collections and generic uses.
+int _nesting(TypeRef t) => switch (t) {
+  ListRef(:final item) => 1 + _nesting(item),
+  MapRef(:final value) => 1 + _nesting(value),
+  NullableRef(:final item) => _nesting(item),
+  DeclRef(:final args) =>
+    args.isEmpty ? 0 : 1 + args.map(_nesting).reduce((a, b) => a > b ? a : b),
+  KindRef() || ParamRef() => 0,
+};
+
+/// The limits of OT-CAT-022: closed uses of templates and parts of one expression.
+const int _maxClosedUses = 512;
+
+/// The most collections and generic uses one type expression nests: the depth limit of the wire (OT-WIRE-600).
+const int _maxNesting = 64;
+
+/// The most characters of a type expression (OT-CAT-052).
+const int _maxExpressionLength = 4096;
+const int _maxExpressionParts = 1024;
+
+/// Reads and checks a catalog from UTF-8 [bytes]. Throws a [CatalogRefusal] with every finding when the text is
+/// refused; invalid UTF-8 is a `schema` finding of the document.
+Catalog readCatalogBytes(List<int> bytes) {
+  final String text;
+  try {
+    text = utf8.decode(bytes);
+  } on FormatException catch (e) {
+    throw CatalogRefusal([Finding('schema', '', 'not UTF-8: ${e.message}')]);
+  }
+  return readCatalog(text);
+}
+
+/// Reads and checks the catalog [text] against the rules the generator consumes (see `generator.md`): the shape of
+/// the document and of every type, and every rule whose violation would make the generated code wrong. Throws a
+/// [CatalogRefusal] with every finding, sorted by path and code.
+Catalog readCatalog(String text) => _Reader().read(text);
+
+final class _RawMember {
+  _RawMember(
+    this.path,
+    this.name,
+    this.typeText,
+    this.position,
+    this.order,
+    this.description,
+    this.obsolete,
+  );
+
+  final String path;
+  final String name;
+  final String typeText;
+  final int position;
+  final BigInt? order;
+  final String? description;
+  final String? obsolete;
+}
+
+final class _RawCase {
+  _RawCase(this.path, this.id, this.type, this.tag);
+
+  final String path;
+  final String id;
+  final String type;
+  final int tag;
+}
+
+final class _RawType {
+  _RawType(this.index, this.entry, this.name, this.path);
+
+  final int index;
+  final String entry;
+  final String name;
+  final String path;
+  String? description;
+  String? obsolete;
+  String? parentText;
+  List<String> parameters = const [];
+  bool isAbstract = false;
+  bool shapeFault = false;
+  List<_RawMember> members = const [];
+  String underlying = '';
+  bool isFlags = false;
+  List<
+    ({
+      String path,
+      String name,
+      BigInt value,
+      String? description,
+      String? obsolete,
+    })
+  >
+  values = const [];
+  List<_RawCase> cases = const [];
+  bool get isObject => entry == 'object';
+  bool get isEnum => entry == 'enum';
+  bool get isUnion => entry == 'union';
+}
+
+final class _RawExpr {
+  _RawExpr(this.name, this.args);
+
+  final String name;
+  final List<_RawExpr> args;
+}
+
+/// The most UTF-16 code units of a description or an obsolete message, of a title (OT-CAT-011).
+const int _maxTextUnits = 4096;
+const int _maxTitleUnits = 256;
+
+/// The most entries of `closedUses` (OT-CAT-004).
+const int _maxClosedUseEntries = 1024;
+
+final class _Reader {
+  /// The entries of `closedUses` by index; null where the entry is no string of the grammar's characters.
+  List<String?> _closedUses = const [];
+  final Map<(String, String), Finding> _findings = {};
+
+  /// The types whose members have a fault that makes their ranks meaningless.
+  final Set<String> _memberFaults = {};
+
+  void _add(String code, String path, String message) =>
+      _findings.putIfAbsent((code, path), () => Finding(code, path, message));
+
+  Catalog read(String text) {
+    final Object? document;
+    try {
+      document = parseLosslessJson(text);
+    } on FormatException catch (e) {
+      throw CatalogRefusal([Finding('schema', '', 'not JSON: ${e.message}')]);
+    }
+    // A lone surrogate is refused before any other rule is read (OT-CAT-011).
+    _checkSurrogates(document, '');
+    if (_findings.isNotEmpty) {
+      throw CatalogRefusal(_findings.values);
+    }
+    final root = _object(
+      document,
+      '',
+      {r'$schema', 'format', 'info', 'types', 'services', 'closedUses'},
+      {'format', 'info', 'types', 'services'},
+    );
+    if (root == null) {
+      throw CatalogRefusal(_findings.values);
+    }
+    _checkSchemaText(root);
+    _readClosedUses(root);
+    final format = _string(root, 'format', '');
+    var title = '';
+    var apiVersion = '';
+    if (format != null) {
+      if (!_majorMinor.hasMatch(format)) {
+        _add('schema', '/format', 'the format is "<major>.<minor>"');
+      } else {
+        final parts = format.split('.');
+        if (BigInt.parse(parts[0]) != BigInt.from(_supportedMajor) ||
+            BigInt.parse(parts[1]) > BigInt.from(_supportedMinor)) {
+          _add(
+            'unsupported-format',
+            '/format',
+            'this reader implements format $_supportedMajor.$_supportedMinor',
+          );
+          throw CatalogRefusal(_findings.values);
+        }
+      }
+    }
+    final info = _object(
+      root['info'],
+      '/info',
+      {'title', 'version'},
+      {'title', 'version'},
+    );
+    if (info != null) {
+      title = _string(info, 'title', '/info', nonEmpty: true) ?? '';
+      apiVersion = _string(info, 'version', '/info') ?? '';
+      if (apiVersion.isNotEmpty && !_majorMinor.hasMatch(apiVersion)) {
+        _add('schema', '/info/version', 'the API version is "<major>.<minor>"');
+      }
+    }
+    final services = root['services'];
+    if (services != null && services is! List<Object?>) {
+      _add('schema', '/services', 'services is an array');
+    }
+    final types = <_RawType>[];
+    final typeList = root['types'];
+    if (typeList is! List<Object?>) {
+      if (typeList != null || root.containsKey('types')) {
+        _add('schema', '/types', 'types is an array');
+      }
+    } else {
+      for (var i = 0; i < typeList.length; i++) {
+        final raw = _readType(typeList[i], i);
+        if (raw != null) {
+          types.add(raw);
+        }
+      }
+    }
+    if (_findings.isNotEmpty) {
+      // A fault of the shape ends the reading, as it does for CatalogCheck: the rules read a document of the right shape.
+      throw CatalogRefusal(_findings.values);
+    }
+    final catalog = _check(
+      types,
+      title,
+      apiVersion,
+      format ?? '',
+      services is List<Object?> ? services.length : 0,
+    );
+    if (_findings.isNotEmpty) {
+      throw CatalogRefusal(_findings.values);
+    }
+    return catalog!;
+  }
+
+  // ---- shape ----
+
+  /// A lone surrogate in a string of the catalog: in a value it is `invalid-text` at its pointer, in a key the
+  /// document is no JSON for this format (OT-CAT-011).
+  void _checkSurrogates(Object? value, String path) {
+    switch (value) {
+      case final String text when hasLoneSurrogate(text):
+        _add(
+          'invalid-text',
+          path,
+          'a string with a lone surrogate (OT-CAT-011)',
+        );
+      case final Map<String, Object?> map:
+        for (final entry in map.entries) {
+          if (hasLoneSurrogate(entry.key)) {
+            _add(
+              'schema',
+              '',
+              'a member name with a lone surrogate is no text of this format (OT-CAT-011)',
+            );
+          } else {
+            _checkSurrogates(entry.value, pointer(path, entry.key));
+          }
+        }
+      case final List<Object?> list:
+        for (var i = 0; i < list.length; i++) {
+          _checkSurrogates(list[i], pointer(path, i));
+        }
+      default:
+        break;
+    }
+  }
+
+  /// `closedUses` is a non-empty array of at most 1,024 type expressions (OT-CAT-004).
+  void _readClosedUses(Map<String, Object?> root) {
+    if (!root.containsKey('closedUses')) {
+      return;
+    }
+    final value = root['closedUses'];
+    if (value is! List<Object?> ||
+        value.isEmpty ||
+        value.length > _maxClosedUseEntries) {
+      _add(
+        'schema',
+        '/closedUses',
+        'closedUses is an array of 1 to $_maxClosedUseEntries type expressions, and is absent when there are none',
+      );
+      return;
+    }
+    _closedUses = [
+      for (var i = 0; i < value.length; i++)
+        _typeExpressionText(value[i], pointer('/closedUses', i)),
+    ];
+  }
+
+  String? _typeExpressionText(Object? value, String path) {
+    if (value is! String ||
+        value.isEmpty ||
+        value.length > _maxExpressionLength ||
+        !_expressionChars.hasMatch(value)) {
+      _add(
+        'schema',
+        path,
+        'a type expression of 1 to $_maxExpressionLength characters of A-Z a-z 0-9 < > , was expected',
+      );
+      return null;
+    }
+    return value;
+  }
+
+  /// `$schema` is free text of one line (OT-CAT-011).
+  void _checkSchemaText(Map<String, Object?> root) {
+    final value = root[r'$schema'];
+    if (value is String) {
+      final bad = invalidText(
+        value,
+        maxUnits: _maxTitleUnits,
+        singleLine: true,
+      );
+      if (bad != null) {
+        _add(
+          'invalid-text',
+          r'/$schema',
+          'the text of \$schema is refused: $bad (OT-CAT-011)',
+        );
+      }
+    } else if (root.containsKey(r'$schema')) {
+      _add('schema', r'/$schema', 'a string was expected');
+    }
+  }
+
+  Map<String, Object?>? _object(
+    Object? value,
+    String path,
+    Set<String> keys,
+    Set<String> required,
+  ) {
+    if (value is! Map<String, Object?>) {
+      _add('schema', path, 'an object was expected');
+      return null;
+    }
+    for (final key in value.keys) {
+      if (!keys.contains(key)) {
+        _add(
+          'schema',
+          pointer(path, key),
+          'the key "$key" is not in the catalog format',
+        );
+      }
+    }
+    for (final key in required) {
+      if (!value.containsKey(key)) {
+        _add('schema', path, 'the key "$key" is required');
+      }
+    }
+    return value;
+  }
+
+  String? _string(
+    Map<String, Object?> map,
+    String key,
+    String path, {
+    bool nonEmpty = false,
+  }) {
+    if (!map.containsKey(key)) {
+      return null;
+    }
+    final value = map[key];
+    if (value is! String || (nonEmpty && value.isEmpty)) {
+      _add(
+        'schema',
+        pointer(path, key),
+        'a ${nonEmpty ? 'non-empty ' : ''}string was expected',
+      );
+      return null;
+    }
+    if (key == 'title' ||
+        key == 'description' ||
+        key == 'obsolete' ||
+        key == 'summary') {
+      final bad = invalidText(
+        value,
+        maxUnits: key == 'description' || key == 'obsolete'
+            ? _maxTextUnits
+            : _maxTitleUnits,
+        singleLine: key == 'title' || key == 'summary',
+      );
+      if (bad != null) {
+        _add(
+          'invalid-text',
+          pointer(path, key),
+          'the text of $key is refused: $bad (OT-CAT-011)',
+        );
+        return null;
+      }
+    }
+    return value;
+  }
+
+  BigInt? _integer(Map<String, Object?> map, String key, String path) {
+    if (!map.containsKey(key)) {
+      return null;
+    }
+    final value = map[key];
+    if (value is! BigInt) {
+      _add(
+        'schema',
+        pointer(path, key),
+        'an integer in canonical text was expected',
+      );
+      return null;
+    }
+    return value;
+  }
+
+  int? _small(Map<String, Object?> map, String key, String path) {
+    final value = _integer(map, key, path);
+    if (value == null) {
+      return null;
+    }
+    if (value.isNegative || value > BigInt.from(0x7fffffff)) {
+      _add(
+        'schema',
+        pointer(path, key),
+        'an integer from 0 to 2147483647 was expected',
+      );
+      return null;
+    }
+    return value.toInt();
+  }
+
+  _RawType? _readType(Object? value, int index) {
+    final path = pointer('/types', index);
+    if (value is! Map<String, Object?>) {
+      _add('schema', path, 'an object was expected');
+      return null;
+    }
+    final entry = value['entry'];
+    if (entry is! String ||
+        !const {'object', 'enum', 'union'}.contains(entry)) {
+      _add('schema', pointer(path, 'entry'), 'entry is object, enum or union');
+      return null;
+    }
+    final keys = switch (entry) {
+      'object' => {
+        'name',
+        'entry',
+        'parent',
+        'parameters',
+        'abstract',
+        'members',
+        'description',
+        'obsolete',
+      },
+      'enum' => {
+        'name',
+        'entry',
+        'underlying',
+        'flags',
+        'members',
+        'description',
+        'obsolete',
+      },
+      _ => {'name', 'entry', 'members', 'cases', 'description', 'obsolete'},
+    };
+    final required = switch (entry) {
+      'object' => {'name', 'entry', 'members'},
+      'enum' => {'name', 'entry', 'underlying', 'members'},
+      _ => {'name', 'entry', 'cases'},
+    };
+    final map = _object(value, path, keys, required);
+    final name = _string(map!, 'name', path);
+    if (name == null) {
+      return null;
+    }
+    final raw = _RawType(index, entry, name, path)
+      ..description = _string(map, 'description', path, nonEmpty: true)
+      ..obsolete = _string(map, 'obsolete', path, nonEmpty: true);
+    switch (entry) {
+      case 'object':
+        raw
+          ..parentText = _typeText(map, 'parent', path)
+          ..isAbstract = _trueOnly(map, 'abstract', path);
+        final parameters = map['parameters'];
+        if (parameters != null) {
+          if (parameters is! List<Object?> || parameters.isEmpty) {
+            _add(
+              'schema',
+              pointer(path, 'parameters'),
+              'parameters is a non-empty array of names',
+            );
+          } else {
+            raw.parameters = [
+              for (var i = 0; i < parameters.length; i++)
+                if (parameters[i] is String)
+                  parameters[i]! as String
+                else
+                  () {
+                    _add(
+                      'schema',
+                      pointer(pointer(path, 'parameters'), i),
+                      'a name was expected',
+                    );
+                    return '';
+                  }(),
+            ];
+          }
+        }
+        raw.members = _readMembers(map['members'], pointer(path, 'members'));
+        raw.shapeFault = raw.members.length != _count(map['members']);
+      case 'union':
+        final members = map['members'];
+        raw.members = members == null
+            ? const []
+            : _readMembers(members, pointer(path, 'members'));
+        raw.shapeFault =
+            members != null && raw.members.length != _count(members);
+        raw.cases = _readCases(map['cases'], pointer(path, 'cases'));
+      default:
+        final underlying = _string(map, 'underlying', path);
+        if (underlying != null) {
+          if (_enumUnderlying.contains(underlying)) {
+            raw.underlying = underlying;
+          } else {
+            _add(
+              'schema',
+              pointer(path, 'underlying'),
+              'underlying is an integer kind',
+            );
+          }
+        }
+        raw
+          ..isFlags = _trueOnly(map, 'flags', path)
+          ..values = _readEnumValues(map['members'], pointer(path, 'members'));
+    }
+    return raw;
+  }
+
+  int _count(Object? list) => list is List<Object?> ? list.length : -1;
+
+  bool _trueOnly(Map<String, Object?> map, String key, String path) {
+    if (!map.containsKey(key)) {
+      return false;
+    }
+    if (map[key] != true) {
+      _add('schema', pointer(path, key), '$key is true when present');
+      return false;
+    }
+    return true;
+  }
+
+  String? _typeText(Map<String, Object?> map, String key, String path) {
+    if (!map.containsKey(key)) {
+      return null;
+    }
+    final value = map[key];
+    if (value is! String ||
+        value.isEmpty ||
+        value.length > 4096 ||
+        !_expressionChars.hasMatch(value)) {
+      _add(
+        'schema',
+        pointer(path, key),
+        'a type expression of 1 to 4096 characters of A-Z a-z 0-9 < > , was expected',
+      );
+      return null;
+    }
+    return value;
+  }
+
+  List<_RawMember> _readMembers(Object? value, String path) {
+    if (value is! List<Object?>) {
+      _add('schema', path, 'members is an array');
+      return const [];
+    }
+    final members = <_RawMember>[];
+    for (var i = 0; i < value.length; i++) {
+      final memberPath = pointer(path, i);
+      final map = _object(
+        value[i],
+        memberPath,
+        {'name', 'type', 'position', 'order', 'description', 'obsolete'},
+        {'name', 'type', 'position'},
+      );
+      if (map == null) {
+        continue;
+      }
+      final name = _string(map, 'name', memberPath);
+      final type = _typeText(map, 'type', memberPath);
+      final position = _small(map, 'position', memberPath);
+      final order = map.containsKey('order')
+          ? _integer(map, 'order', memberPath)
+          : null;
+      final description = _string(
+        map,
+        'description',
+        memberPath,
+        nonEmpty: true,
+      );
+      final obsolete = _string(map, 'obsolete', memberPath, nonEmpty: true);
+      if (name != null && type != null && position != null) {
+        members.add(
+          _RawMember(
+            memberPath,
+            name,
+            type,
+            position,
+            order,
+            description,
+            obsolete,
+          ),
+        );
+      }
+    }
+    return members;
+  }
+
+  List<_RawCase> _readCases(Object? value, String path) {
+    if (value is! List<Object?> || value.isEmpty) {
+      _add('schema', path, 'cases is a non-empty array');
+      return const [];
+    }
+    final cases = <_RawCase>[];
+    for (var i = 0; i < value.length; i++) {
+      final casePath = pointer(path, i);
+      final map = _object(
+        value[i],
+        casePath,
+        {'id', 'type', 'tag'},
+        {'id', 'type', 'tag'},
+      );
+      if (map == null) {
+        continue;
+      }
+      final id = _string(map, 'id', casePath);
+      final type = _string(map, 'type', casePath);
+      final tag = _small(map, 'tag', casePath);
+      if (id != null && type != null && tag != null) {
+        cases.add(_RawCase(casePath, id, type, tag));
+      }
+    }
+    return cases;
+  }
+
+  List<
+    ({
+      String path,
+      String name,
+      BigInt value,
+      String? description,
+      String? obsolete,
+    })
+  >
+  _readEnumValues(Object? value, String path) {
+    if (value is! List<Object?> || value.isEmpty) {
+      _add('schema', path, 'members is a non-empty array');
+      return const [];
+    }
+    final values =
+        <
+          ({
+            String path,
+            String name,
+            BigInt value,
+            String? description,
+            String? obsolete,
+          })
+        >[];
+    for (var i = 0; i < value.length; i++) {
+      final memberPath = pointer(path, i);
+      final map = _object(
+        value[i],
+        memberPath,
+        {'name', 'value', 'description', 'obsolete'},
+        {'name', 'value'},
+      );
+      if (map == null) {
+        continue;
+      }
+      final name = _string(map, 'name', memberPath);
+      final number = _integer(map, 'value', memberPath);
+      final description = _string(
+        map,
+        'description',
+        memberPath,
+        nonEmpty: true,
+      );
+      final obsolete = _string(map, 'obsolete', memberPath, nonEmpty: true);
+      if (name != null && number != null) {
+        values.add((
+          path: memberPath,
+          name: name,
+          value: number,
+          description: description,
+          obsolete: obsolete,
+        ));
+      }
+    }
+    return values;
+  }
+
+  // ---- rules ----
+
+  late Map<String, _RawType> _byName;
+
+  Catalog? _check(
+    List<_RawType> types,
+    String title,
+    String apiVersion,
+    String format,
+    int serviceCount,
+  ) {
+    _byName = {};
+    final seen = <String, String>{};
+    final folded = <String, String>{};
+    for (final t in types) {
+      final namePath = pointer(t.path, 'name');
+      if (!_typeName.hasMatch(t.name)) {
+        _add(
+          'invalid-type-name',
+          namePath,
+          'a type name matches ^[A-Z][A-Za-z0-9]*\$',
+        );
+        continue;
+      }
+      if (seen.containsKey(t.name)) {
+        _add(
+          'duplicate-type-name',
+          namePath,
+          'the type name ${t.name} is declared twice',
+        );
+        continue;
+      }
+      seen[t.name] = t.name;
+      final key = t.name.toLowerCase();
+      if (folded.containsKey(key)) {
+        _add(
+          'name-case-collision',
+          namePath,
+          '${t.name} differs from ${folded[key]} only in case',
+        );
+      }
+      folded[key] = t.name;
+      if (t.name == 'Function') {
+        _add(
+          'reserved-word',
+          namePath,
+          'Function is a built-in identifier of Dart and cannot be declared as a type',
+        );
+      } else if (reservedTypeNames.contains(t.name) ||
+          generatedLibraryNames.contains(t.name)) {
+        _add(
+          'reserved-type-name',
+          namePath,
+          'generated code uses ${t.name} unqualified',
+        );
+      }
+      _byName[t.name] = t;
+    }
+    _checkGeneratedNames(types);
+
+    final decls = <String, TypeDecl>{};
+    final parents = <String, DeclRef?>{};
+    final memberTypes = <String, Map<_RawMember, TypeRef?>>{};
+    for (final t in types) {
+      if (_byName[t.name] != t) {
+        continue;
+      }
+      switch (t.entry) {
+        case 'object':
+          _resolveObject(t, parents, memberTypes);
+        case 'union':
+          _resolveMembers(t, const {}, memberTypes);
+      }
+    }
+    _checkParents(types, parents);
+    for (final t in types) {
+      if (_byName[t.name] != t || t.isEnum) {
+        continue;
+      }
+      _checkMembers(t, parents, memberTypes);
+    }
+    for (final t in types) {
+      if (_byName[t.name] == t && !t.isEnum && !t.shapeFault) {
+        _checkPositions(t, parents);
+      }
+    }
+    for (final t in types) {
+      if (_byName[t.name] != t) {
+        continue;
+      }
+      if (t.isEnum) {
+        _checkEnum(t);
+      } else if (t.isUnion) {
+        _checkUnion(t, parents);
+      }
+    }
+    _checkSubtypesAreCases(types, parents);
+    _checkParameters(types);
+    if (_findings.isNotEmpty) {
+      return null;
+    }
+    final uses = _closeGenerics(types, parents, memberTypes);
+    if (_findings.isNotEmpty) {
+      return null;
+    }
+    for (final t in types) {
+      decls[t.name] = _decl(
+        t,
+        parents[t.name],
+        memberTypes[t.name] ?? const {},
+      );
+    }
+    return Catalog(
+      title: title,
+      apiVersion: apiVersion,
+      format: format,
+      types: [for (final t in types) decls[t.name]!],
+      serviceCount: serviceCount,
+      closedUses: uses,
+    );
+  }
+
+  TypeDecl _decl(
+    _RawType t,
+    DeclRef? parent,
+    Map<_RawMember, TypeRef?> memberTypes,
+  ) {
+    List<MemberDecl> members() => [
+      for (final m in t.members)
+        MemberDecl(
+          name: m.name,
+          type: memberTypes[m]!,
+          position: m.position,
+          order: m.order?.toInt(),
+          description: m.description,
+          obsolete: m.obsolete,
+          path: m.path,
+        ),
+    ];
+    switch (t.entry) {
+      case 'object':
+        return ObjectDecl(
+          name: t.name,
+          description: t.description,
+          obsolete: t.obsolete,
+          path: t.path,
+          parent: parent,
+          parameters: t.parameters,
+          isAbstract: t.isAbstract,
+          members: members(),
+        );
+      case 'union':
+        return UnionDecl(
+          name: t.name,
+          description: t.description,
+          obsolete: t.obsolete,
+          path: t.path,
+          members: members(),
+          cases: [
+            for (final c in t.cases)
+              UnionCase(id: c.id, type: c.type, tag: c.tag),
+          ],
+        );
+      default:
+        return EnumDecl(
+          name: t.name,
+          description: t.description,
+          obsolete: t.obsolete,
+          path: t.path,
+          underlying: t.underlying,
+          isFlags: t.isFlags,
+          // The declared values are unordered in the catalog: ascending by value (then name) is the one order of the output.
+          values: [
+            for (final v in t.values)
+              EnumValue(
+                name: v.name,
+                value: v.value,
+                description: v.description,
+                obsolete: v.obsolete,
+              ),
+          ]..sort(_byValueThenName),
+        );
+    }
+  }
+
+  /// Two declarations of one Dart name: a type and the codec or mapper of another type, or two snake-case file names.
+  void _checkGeneratedNames(List<_RawType> types) {
+    final taken = <String, String>{};
+    final files = <String, String>{};
+    for (final t in types) {
+      if (_byName[t.name] != t) {
+        continue;
+      }
+      final namePath = pointer(t.path, 'name');
+      for (final suffix in ['', ...generatedNameSuffixes]) {
+        final derived = '${t.name}$suffix';
+        final owner = taken[derived];
+        if (owner != null && owner != t.name) {
+          _add(
+            'generated-name-collision',
+            namePath,
+            'the generated name $derived of ${t.name} is also generated for $owner',
+          );
+        }
+        taken[derived] = t.name;
+      }
+      final file = snakeCase(t.name);
+      final fileOwner = files[file];
+      final caseCollides = types.any(
+        (o) =>
+            o != t &&
+            _byName[o.name] == o &&
+            o.name.toLowerCase() == t.name.toLowerCase(),
+      );
+      if (fileOwner != null && fileOwner != t.name && !caseCollides) {
+        _add(
+          'generated-name-collision',
+          namePath,
+          'the file $file.dart of ${t.name} is also the file of $fileOwner',
+        );
+      }
+      files[file] = t.name;
+    }
+  }
+
+  void _checkParameters(List<_RawType> types) {
+    for (final t in types) {
+      if (!t.isObject || t.parameters.isEmpty) {
+        continue;
+      }
+      final path = pointer(t.path, 'parameters');
+      final seen = <String>{};
+      for (var i = 0; i < t.parameters.length; i++) {
+        final p = t.parameters[i];
+        if (!_typeName.hasMatch(p)) {
+          _add(
+            'invalid-name',
+            pointer(path, i),
+            'a type parameter matches ^[A-Z][A-Za-z0-9]*\$',
+          );
+        } else if (!seen.add(p)) {
+          _add(
+            'duplicate-parameter',
+            path,
+            'the type parameter $p is declared twice',
+          );
+        } else if (_byName.containsKey(p) || catalogKinds.contains(p)) {
+          _add(
+            'parameter-shadows-type',
+            path,
+            'the type parameter $p is also a type name',
+          );
+        } else if (p == 'Function') {
+          _add(
+            'reserved-type-parameter-name',
+            pointer(path, i),
+            'Function is a built-in identifier of Dart and cannot be a type parameter (OT-CAT-094)',
+          );
+        } else if (reservedTypeNames.contains(p) ||
+            generatedLibraryNames.contains(p) ||
+            dartCoreTypeNames.contains(p)) {
+          _add(
+            'reserved-type-parameter-name',
+            pointer(path, i),
+            'the type parameter $p would hide a type that the generated code uses (OT-CAT-094)',
+          );
+        }
+      }
+    }
+  }
+
+  // ---- type expressions ----
+
+  _RawExpr? _parseExpression(String text) {
+    var index = 0;
+    _RawExpr? parse() {
+      final start = index;
+      while (index < text.length &&
+          RegExp(r'[A-Za-z0-9]').hasMatch(text[index])) {
+        index++;
+      }
+      final name = text.substring(start, index);
+      if (name.isEmpty || !RegExp(r'^[A-Za-z]').hasMatch(name)) {
+        return null;
+      }
+      final args = <_RawExpr>[];
+      if (index < text.length && text[index] == '<') {
+        index++;
+        while (true) {
+          final arg = parse();
+          if (arg == null) {
+            return null;
+          }
+          args.add(arg);
+          if (index < text.length && text[index] == ',') {
+            index++;
+            continue;
+          }
+          if (index < text.length && text[index] == '>') {
+            index++;
+            break;
+          }
+          return null;
+        }
+      }
+      return _RawExpr(name, args);
+    }
+
+    final result = parse();
+    return result == null || index != text.length ? null : result;
+  }
+
+  /// Resolves the type expression [text] at [path]. [params] are the type parameters in scope. Findings are added at
+  /// [path]; null means a finding was added.
+  TypeRef? _resolve(String text, String path, Set<String> params) {
+    final raw = _parseExpression(text);
+    if (raw == null) {
+      _add('invalid-type-expression', path, 'not a type expression: $text');
+      return null;
+    }
+    final resolved = _resolveRaw(raw, path, params);
+    return resolved == null ? null : _withinDepth(resolved, path);
+  }
+
+  /// A type expression nests at most [_maxNesting] collections and generic uses: a value nested deeper can never be
+  /// read (OT-WIRE-600), and the generated code for it would only grow.
+  TypeRef? _withinDepth(TypeRef type, String path) {
+    if (_nesting(type) > _maxNesting) {
+      _add(
+        'type-nesting-too-deep',
+        path,
+        'the type nests more than $_maxNesting collections and generic uses, the depth no value can have (OT-WIRE-600)',
+      );
+      return null;
+    }
+    return type;
+  }
+
+  TypeRef? _resolveRaw(_RawExpr e, String path, Set<String> params) {
+    final name = e.name;
+    if (_bannedKinds.contains(name)) {
+      _add('banned-kind', path, '$name is not a kind of the catalog');
+      return null;
+    }
+    switch (name) {
+      case 'list' || 'nullable':
+        if (e.args.length != 1) {
+          _add('arity-mismatch', path, '$name takes one type argument');
+          return null;
+        }
+        final inner = _resolveRaw(e.args.single, path, params);
+        if (inner == null) {
+          return null;
+        }
+        if (name == 'list') {
+          return ListRef(inner);
+        }
+        return _nullable(inner, path);
+      case 'map':
+        if (e.args.length == 1) {
+          final value = _resolveRaw(e.args.single, path, params);
+          return value == null ? null : MapRef(value, uuidKey: false);
+        }
+        if (e.args.length == 2) {
+          final key = e.args.first;
+          if (key.args.isEmpty && key.name == 'string') {
+            _add(
+              'non-canonical-type-expression',
+              path,
+              'a map with string keys is map<V>, not map<string,V>',
+            );
+            return null;
+          }
+          if (key.args.isNotEmpty || key.name != 'uuid') {
+            _add(
+              'invalid-map-key',
+              path,
+              'a map key is string (map<V>) or uuid (map<uuid,V>)',
+            );
+            return null;
+          }
+          final value = _resolveRaw(e.args.last, path, params);
+          return value == null ? null : MapRef(value, uuidKey: true);
+        }
+        _add('arity-mismatch', path, 'map takes one or two type arguments');
+        return null;
+    }
+    if (catalogKinds.contains(name)) {
+      if (e.args.isNotEmpty) {
+        _add('arity-mismatch', path, '$name takes no type arguments');
+        return null;
+      }
+      return KindRef(name);
+    }
+    if (params.contains(name)) {
+      if (e.args.isNotEmpty) {
+        _add(
+          'arity-mismatch',
+          path,
+          'the type parameter $name takes no type arguments',
+        );
+        return null;
+      }
+      return ParamRef(name);
+    }
+    final declared = _byName[name];
+    if (declared == null) {
+      _add('unknown-type', path, 'there is no type $name');
+      return null;
+    }
+    final expected = declared.isObject ? declared.parameters.length : 0;
+    if (e.args.length != expected) {
+      _add(
+        'arity-mismatch',
+        path,
+        '$name takes $expected type arguments, not ${e.args.length}',
+      );
+      return null;
+    }
+    final args = <TypeRef>[];
+    for (final a in e.args) {
+      final arg = _resolveRaw(a, path, params);
+      if (arg == null) {
+        return null;
+      }
+      args.add(arg);
+    }
+    if (declared.isObject && declared.isAbstract) {
+      _add('abstract-type-used', path, '$name is abstract and has no value');
+      return null;
+    }
+    for (final arg in args) {
+      if (_isCollection(arg)) {
+        _add(
+          'generic-argument-is-collection',
+          path,
+          'a closed generic takes no list, map or bytes as a type argument: $arg is one; wrap it in an object type',
+        );
+        return null;
+      }
+    }
+    return DeclRef(name, args);
+  }
+
+  /// Whether [t] is a collection (a list, a map or bytes, also under `nullable`).
+  bool _isCollection(TypeRef t) => switch (t) {
+    ListRef() || MapRef() => true,
+    KindRef(:final kind) => kind == 'bytes',
+    NullableRef(:final item) => _isCollection(item),
+    _ => false,
+  };
+
+  TypeRef? _nullable(TypeRef inner, String path) {
+    if (inner is ParamRef) {
+      _add(
+        'nullable-type-parameter',
+        path,
+        'nullable<${inner.name}> wraps a type parameter; write the nullable in the argument (OT-CAT-055)',
+      );
+      return NullableRef(inner);
+    }
+    if (inner is NullableRef) {
+      _add('nested-nullable', path, 'nullable does not nest');
+      return null;
+    }
+    if (inner is KindRef && inner.kind == 'json') {
+      _add('redundant-nullable', path, 'a json slot holds null itself');
+      return null;
+    }
+    return NullableRef(inner);
+  }
+
+  void _resolveObject(
+    _RawType t,
+    Map<String, DeclRef?> parents,
+    Map<String, Map<_RawMember, TypeRef?>> memberTypes,
+  ) {
+    final params = t.parameters.toSet();
+    if (!t.parameters.every(_typeName.hasMatch)) {
+      // An invalid parameter name is the one finding; its members cannot be resolved against it.
+      memberTypes[t.name] = {for (final m in t.members) m: null};
+      return;
+    }
+    final parentText = t.parentText;
+    if (parentText != null) {
+      parents[t.name] = _resolveParent(
+        t,
+        parentText,
+        pointer(t.path, 'parent'),
+        params,
+      );
+    }
+    _resolveMembers(t, params, memberTypes);
+  }
+
+  DeclRef? _resolveParent(
+    _RawType child,
+    String text,
+    String path,
+    Set<String> params,
+  ) {
+    final raw = _parseExpression(text);
+    if (raw == null) {
+      _add('invalid-type-expression', path, 'not a type expression: $text');
+      return null;
+    }
+    final parent = _byName[raw.name];
+    if (catalogKinds.contains(raw.name) ||
+        const {'list', 'map', 'nullable'}.contains(raw.name)) {
+      _add('parent-not-object', path, '${raw.name} is not an object type');
+      return null;
+    }
+    if (parent == null) {
+      if (_bannedKinds.contains(raw.name)) {
+        _add('banned-kind', path, '${raw.name} is not a kind of the catalog');
+      } else {
+        _add('unknown-type', path, 'there is no type ${raw.name}');
+      }
+      return null;
+    }
+    if (parent.isEnum) {
+      _add('parent-not-object', path, '${raw.name} is an enum');
+      return null;
+    }
+    final expected = parent.isObject ? parent.parameters.length : 0;
+    if (raw.args.length != expected) {
+      _add(
+        'arity-mismatch',
+        path,
+        '${raw.name} takes $expected type arguments, not ${raw.args.length}',
+      );
+      return null;
+    }
+    final args = <TypeRef>[];
+    for (final a in raw.args) {
+      final arg = _resolveRaw(a, path, params);
+      if (arg == null) {
+        return null;
+      }
+      args.add(arg);
+    }
+    if (args.any(_isCollection)) {
+      _add(
+        'generic-argument-is-collection',
+        path,
+        'a closed generic takes no list, map or bytes as a type argument; wrap it in an object type',
+      );
+      return null;
+    }
+    if (parent.isObject && !parent.isAbstract) {
+      _add(
+        'parent-not-abstract',
+        path,
+        '${raw.name} is a base type and must be abstract',
+      );
+    }
+    final use = DeclRef(raw.name, args);
+    return _withinDepth(use, path) == null ? null : use;
+  }
+
+  void _resolveMembers(
+    _RawType t,
+    Set<String> params,
+    Map<String, Map<_RawMember, TypeRef?>> memberTypes,
+  ) {
+    memberTypes[t.name] = {
+      for (final m in t.members)
+        m: _resolve(m.typeText, pointer(m.path, 'type'), params),
+    };
+  }
+
+  // ---- chains ----
+
+  void _checkParents(List<_RawType> types, Map<String, DeclRef?> parents) {
+    for (final t in types) {
+      if (_byName[t.name] != t || !t.isObject || t.parentText == null) {
+        continue;
+      }
+      // A cycle: following the parents from t comes back to t.
+      var name = parents[t.name]?.name;
+      final visited = <String>{t.name};
+      while (name != null && visited.add(name)) {
+        name = parents[name]?.name;
+      }
+      if (name == t.name) {
+        _add(
+          'parent-cycle',
+          pointer(t.path, 'parent'),
+          '${t.name} is its own ancestor',
+        );
+      }
+    }
+  }
+
+  /// The chain of ancestors of [t], root first, ending with [t]; null when a parent is unresolved or cyclic.
+  List<_RawType>? _chain(_RawType t, Map<String, DeclRef?> parents) {
+    final chain = <_RawType>[];
+    _RawType? current = t;
+    final seen = <String>{};
+    while (current != null) {
+      if (!seen.add(current.name)) {
+        return null;
+      }
+      chain.insert(0, current);
+      if (!current.isObject || current.parentText == null) {
+        break;
+      }
+      final parent = parents[current.name];
+      if (parent == null) {
+        return null;
+      }
+      current = _byName[parent.name];
+    }
+    return chain;
+  }
+
+  void _checkMembers(
+    _RawType t,
+    Map<String, DeclRef?> parents,
+    Map<String, Map<_RawMember, TypeRef?>> memberTypes,
+  ) {
+    for (final m in t.members) {
+      final namePath = pointer(m.path, 'name');
+      if (!_wireName.hasMatch(m.name) ||
+          _reservedMemberNames.contains(m.name) ||
+          dartReservedMemberNames.contains(m.name) ||
+          upperFirst(m.name) == t.name ||
+          t.parameters.contains(upperFirst(m.name))) {
+        _memberFaults.add(t.name);
+      }
+      if (!_wireName.hasMatch(m.name)) {
+        _add(
+          'invalid-member-name',
+          namePath,
+          'a wire name matches ^[a-z][A-Za-z0-9]*\$',
+        );
+      } else if (_reservedMemberNames.contains(m.name)) {
+        _add(
+          'reserved-member-name',
+          namePath,
+          '${m.name} is a member every object has',
+        );
+      } else if (dartReservedMemberNames.contains(m.name)) {
+        _add(
+          'reserved-word',
+          namePath,
+          '${m.name} is a reserved word or core type name of Dart, which has no escape; the generator never renames a member',
+        );
+      } else if (upperFirst(m.name) == t.name) {
+        _add(
+          'member-named-as-its-type',
+          namePath,
+          '${m.name} has the name of its type ${t.name}',
+        );
+      } else if (t.parameters.contains(upperFirst(m.name))) {
+        _add(
+          'member-named-as-type-parameter',
+          namePath,
+          '${m.name} has the name of a type parameter of ${t.name} in another first-letter case',
+        );
+      }
+      final order = m.order;
+      if (order != null && order.isNegative) {
+        _memberFaults.add(t.name);
+        _add(
+          'negative-order',
+          pointer(m.path, 'order'),
+          'an order is at least 0',
+        );
+      }
+    }
+    // Two members of one level with the same order.
+    final orders = <BigInt>{};
+    for (final m in t.members) {
+      final order = m.order;
+      if (order != null && !order.isNegative && !orders.add(order)) {
+        _memberFaults.add(t.name);
+        _add(
+          'duplicate-order',
+          pointer(m.path, 'order'),
+          'two members of ${t.name} have the order $order',
+        );
+      }
+    }
+    final chain = _chain(t, parents);
+    if (chain == null) {
+      _memberFaults.add(t.name);
+      return;
+    }
+    // A wire name occurs once in the chain.
+    final names = <String>{};
+    for (final level in chain.take(chain.length - 1)) {
+      names.addAll(level.members.map((m) => m.name));
+    }
+    for (final m in t.members) {
+      if (!names.add(m.name)) {
+        _memberFaults.add(t.name);
+        _add(
+          'duplicate-member-name',
+          pointer(m.path, 'name'),
+          'the wire name ${m.name} occurs twice in the chain of ${t.name}',
+        );
+      }
+    }
+  }
+
+  /// The position of every member is the rank of its sort key among the members of the whole chain (OT-CAT-020). A
+  /// type whose chain has another fault in its members has no rank worth comparing.
+  void _checkPositions(_RawType t, Map<String, DeclRef?> parents) {
+    final chain = _chain(t, parents);
+    if (chain == null ||
+        chain.any(
+          (level) => level.shapeFault || _memberFaults.contains(level.name),
+        )) {
+      return;
+    }
+    final ranked = <_RawMember>[];
+    for (final level in chain) {
+      final ordered = [
+        for (final m in level.members)
+          if (m.order != null && !m.order!.isNegative) m,
+      ]..sort((a, b) => a.order!.compareTo(b.order!));
+      final unordered = [
+        for (final m in level.members)
+          if (m.order == null) m,
+      ]..sort((a, b) => a.name.compareTo(b.name));
+      ranked
+        ..addAll(ordered)
+        ..addAll(unordered);
+    }
+    for (final m in t.members) {
+      final rank = ranked.indexOf(m);
+      if (rank >= 0 && rank != m.position) {
+        _add(
+          'invalid-position',
+          pointer(m.path, 'position'),
+          'the position of ${m.name} is its rank $rank',
+        );
+      }
+    }
+  }
+
+  void _checkEnum(_RawType t) {
+    final names = <String>{};
+    final folded = <String>{};
+    final values = <BigInt>{};
+    final range = _enumRange(t.underlying);
+    for (final v in t.values) {
+      final namePath = pointer(v.path, 'name');
+      if (!_enumMemberName.hasMatch(v.name)) {
+        _add(
+          'invalid-name',
+          namePath,
+          'an enum member name matches ^[A-Za-z][A-Za-z0-9]*\$',
+        );
+      } else if (!names.add(v.name)) {
+        _add(
+          'duplicate-enum-name',
+          namePath,
+          'the enum member ${v.name} is declared twice',
+        );
+      } else if (!folded.add(v.name.toLowerCase())) {
+        _add(
+          'name-case-collision',
+          namePath,
+          '${v.name} differs from another member only in case',
+        );
+      } else if (_reservedEnumMemberNames.contains(lowerFirst(v.name))) {
+        _add(
+          'reserved-member-name',
+          namePath,
+          '${v.name} is a member a Dart enum defines itself',
+        );
+      } else if (t.isFlags &&
+          _reservedFlagsMemberNames.contains(lowerFirst(v.name))) {
+        _add(
+          'reserved-member-name',
+          namePath,
+          '${v.name} is a member a generated flags type defines itself',
+        );
+      } else if (dartReservedMemberNames.contains(lowerFirst(v.name))) {
+        _add(
+          'reserved-word',
+          namePath,
+          '${v.name} is, with its first letter lowered, a reserved word or core type name of Dart, which has no escape',
+        );
+      }
+      final valuePath = pointer(v.path, 'value');
+      if (!values.add(v.value)) {
+        _add(
+          'duplicate-enum-value',
+          valuePath,
+          'the value ${v.value} is declared twice',
+        );
+      }
+      if (range != null && (v.value < range.$1 || v.value > range.$2)) {
+        _add(
+          'enum-value-range',
+          valuePath,
+          '${v.value} is outside the range of ${t.underlying}',
+        );
+      } else if (t.isFlags && v.value.isNegative) {
+        _add('flags-negative-value', valuePath, 'a flags value is at least 0');
+      }
+    }
+    if (t.isFlags) {
+      // A generated flags type has `none` (no bit) and `all` (every declared bit); a catalog that declares members of
+      // those names may only declare those meanings, or `Rights.none` would not be empty and `Rights.all` not everything.
+      final mask = t.values.fold(BigInt.zero, (sum, v) => sum | v.value);
+      for (final v in t.values) {
+        final name = lowerFirst(v.name);
+        if (name == 'none' && v.value != BigInt.zero) {
+          _add(
+            'flags-member-named-none-nonzero',
+            pointer(v.path, 'value'),
+            'the flags member ${v.name} must be 0: the generated type calls the empty set `none`',
+          );
+        } else if (name == 'all' && v.value != mask) {
+          _add(
+            'flags-member-named-all-partial',
+            pointer(v.path, 'value'),
+            'the flags member ${v.name} must be every declared bit ($mask): the generated type calls that set `all`',
+          );
+        }
+      }
+    }
+  }
+
+  (BigInt, BigInt)? _enumRange(String kind) {
+    final bits = int.tryParse(kind.replaceAll(RegExp(r'[a-z]'), ''));
+    if (bits == null) {
+      return null;
+    }
+    final one = BigInt.one;
+    return kind.startsWith('u')
+        ? (BigInt.zero, (one << bits) - one)
+        : (-(one << (bits - 1)), (one << (bits - 1)) - one);
+  }
+
+  void _checkUnion(_RawType t, Map<String, DeclRef?> parents) {
+    final ids = <String>{};
+    final types = <String>{};
+    var duplicateIds = false;
+    for (final c in t.cases) {
+      if (!_wireName.hasMatch(c.id)) {
+        _add(
+          'invalid-case-id',
+          pointer(c.path, 'id'),
+          'a case id matches ^[a-z][A-Za-z0-9]*\$',
+        );
+      } else if (!ids.add(c.id)) {
+        duplicateIds = true;
+        _add(
+          'duplicate-case-id',
+          pointer(c.path, 'id'),
+          'the case id ${c.id} is declared twice',
+        );
+      }
+      final typePath = pointer(c.path, 'type');
+      if (_wireName.hasMatch(c.id) && c.id != lowerFirst(c.type)) {
+        _add(
+          'case-id-not-type-name',
+          pointer(c.path, 'id'),
+          'the case id ${c.id} is not its case type ${c.type} with the first letter lowered',
+        );
+      }
+      if (!types.add(c.type)) {
+        _add(
+          'duplicate-case-type',
+          typePath,
+          'the case type ${c.type} is declared twice',
+        );
+      }
+      final target = _byName[c.type];
+      if (target == null) {
+        _add('unknown-type', typePath, 'there is no type ${c.type}');
+      } else if (!target.isObject ||
+          target.isAbstract ||
+          target.parameters.isNotEmpty) {
+        _add(
+          'case-not-object',
+          typePath,
+          '${c.type} is not a concrete, non-generic object type',
+        );
+      } else {
+        final chain = _chain(target, parents);
+        if (chain != null && !chain.any((level) => level.name == t.name)) {
+          _add(
+            'union-case-not-derived',
+            typePath,
+            '${c.type} does not have ${t.name} in its parent chain',
+          );
+        }
+        final other = [
+          for (final u in _byName.values)
+            if (u.isUnion &&
+                u != t &&
+                u.index < t.index &&
+                u.cases.any((o) => o.type == c.type))
+              u,
+        ];
+        if (other.isNotEmpty) {
+          _add(
+            'case-of-two-unions',
+            typePath,
+            '${c.type} is a case of ${other.first.name} too',
+          );
+        }
+      }
+    }
+    if (!duplicateIds && t.cases.every((c) => _wireName.hasMatch(c.id))) {
+      final sorted = ids.toList()..sort();
+      for (final c in t.cases) {
+        final rank = sorted.indexOf(c.id);
+        if (rank >= 0 && rank != c.tag) {
+          _add(
+            'union-tag',
+            pointer(c.path, 'tag'),
+            'the tag of ${c.id} is its rank $rank',
+          );
+        }
+      }
+    }
+    for (var i = 1; i < t.cases.length; i++) {
+      if (t.cases[i].tag <= t.cases[i - 1].tag) {
+        _add(
+          'case-order',
+          pointer(t.path, 'cases'),
+          'the cases are listed in ascending tag order',
+        );
+        break;
+      }
+    }
+  }
+
+  void _checkSubtypesAreCases(
+    List<_RawType> types,
+    Map<String, DeclRef?> parents,
+  ) {
+    for (final t in types) {
+      if (_byName[t.name] != t ||
+          !t.isObject ||
+          t.isAbstract ||
+          t.parentText == null) {
+        continue;
+      }
+      final chain = _chain(t, parents);
+      if (chain == null) {
+        continue;
+      }
+      for (final level in chain) {
+        if (level.isUnion && !level.cases.any((c) => c.type == t.name)) {
+          _add(
+            'union-subtype-not-case',
+            pointer(t.path, 'parent'),
+            '${t.name} has ${level.name} in its parent chain and is not one of its cases',
+          );
+        }
+      }
+    }
+  }
+
+  // ---- generics ----
+
+  /// Closes every template use of the catalog (OT-CAT-022): checks regular recursion, the limits and the member types
+  /// after substitution, and returns every closed use ascending by text.
+  List<DeclRef> _closeGenerics(
+    List<_RawType> types,
+    Map<String, DeclRef?> parents,
+    Map<String, Map<_RawMember, TypeRef?>> memberTypes,
+  ) {
+    void uses(TypeRef t, void Function(DeclRef) add) {
+      switch (t) {
+        case ListRef():
+          uses(t.item, add);
+        case MapRef():
+          uses(t.value, add);
+        case NullableRef():
+          uses(t.item, add);
+        case DeclRef():
+          if (t.args.isNotEmpty) {
+            add(t);
+            for (final a in t.args) {
+              uses(a, add);
+            }
+          }
+        case KindRef() || ParamRef():
+          break;
+      }
+    }
+
+    // Templates that use templates, for the regularity check.
+    final templates = {
+      for (final t in types)
+        if (t.isObject && t.parameters.isNotEmpty) t.name: t,
+    };
+    final edges = <String, Set<String>>{
+      for (final t in templates.values) t.name: <String>{},
+    };
+    final bodyUses = <String, List<(DeclRef, String)>>{};
+    for (final t in templates.values) {
+      final list = bodyUses[t.name] = [];
+      final parent = parents[t.name];
+      if (parent != null) {
+        uses(parent, (u) => list.add((u, pointer(t.path, 'parent'))));
+      }
+      for (final m in t.members) {
+        final type = memberTypes[t.name]![m];
+        if (type != null) {
+          uses(type, (u) => list.add((u, pointer(m.path, 'type'))));
+        }
+      }
+      for (final (use, _) in list) {
+        edges[t.name]!.add(use.name);
+      }
+    }
+    bool reaches(String from, String to) {
+      final seen = <String>{};
+      final stack = [from];
+      while (stack.isNotEmpty) {
+        final name = stack.removeLast();
+        if (name == to) {
+          return true;
+        }
+        if (seen.add(name)) {
+          stack.addAll(edges[name] ?? const {});
+        }
+      }
+      return false;
+    }
+
+    var regular = true;
+    for (final t in templates.values) {
+      for (final (use, path) in bodyUses[t.name]!) {
+        if (templates.containsKey(use.name) && reaches(use.name, t.name)) {
+          final own = [for (final p in t.parameters) ParamRef(p)];
+          final bare =
+              use.args.length == own.length &&
+              [for (var i = 0; i < own.length; i++) use.args[i] == own[i]]
+                  .every((same) => same);
+          if (!bare) {
+            regular = false;
+            _add(
+              'non-regular-generic',
+              path,
+              '${t.name} names ${use.name} with arguments other than its own parameters',
+            );
+          }
+        }
+      }
+    }
+    if (!regular) {
+      return const [];
+    }
+
+    final closed = <String, DeclRef>{};
+    for (final t in types) {
+      if (_byName[t.name] != t ||
+          t.isEnum ||
+          (t.isObject && t.parameters.isNotEmpty)) {
+        continue;
+      }
+      void root(TypeRef type, String path) => uses(
+        type,
+        (u) => _close(u, path, templates, parents, memberTypes, closed, uses),
+      );
+      final parent = parents[t.name];
+      if (parent != null) {
+        root(parent, pointer(t.path, 'parent'));
+      }
+      for (final m in t.members) {
+        final type = memberTypes[t.name]![m];
+        if (type != null) {
+          root(type, pointer(m.path, 'type'));
+        }
+      }
+    }
+    _closeEntries(templates, parents, memberTypes, closed, uses);
+    return [for (final key in closed.keys.toList()..sort()) closed[key]!];
+  }
+
+  /// The entries of `closedUses` (OT-CAT-004): each a closed use of a template, in order, unique, and not already named
+  /// or reached by the rest of the catalog. A use that only an operation names cannot be seen here, because the
+  /// services are not read; `CatalogCheck` finds that redundancy.
+  void _closeEntries(
+    Map<String, _RawType> templates,
+    Map<String, DeclRef?> parents,
+    Map<String, Map<_RawMember, TypeRef?>> memberTypes,
+    Map<String, DeclRef> closed,
+    void Function(TypeRef, void Function(DeclRef)) uses,
+  ) {
+    final base = closed.keys.toSet();
+    final entries = <int, DeclRef>{};
+    final reached = <int, Map<String, DeclRef>>{};
+    for (var i = 0; i < _closedUses.length; i++) {
+      final text = _closedUses[i];
+      if (text == null) {
+        continue;
+      }
+      final path = pointer('/closedUses', i);
+      final use = _resolve(text, path, const {});
+      if (use == null) {
+        continue;
+      }
+      if (use is! DeclRef || use.args.isEmpty) {
+        _add(
+          'invalid-closed-use',
+          path,
+          'an entry of closedUses is a closed use of a template, and $text is not',
+        );
+        continue;
+      }
+      entries[i] = use;
+      final own = <String, DeclRef>{};
+      _close(use, path, templates, parents, memberTypes, own, uses);
+      reached[i] = own;
+      closed.addAll(own);
+    }
+    final texts = [for (final t in _closedUses) ?t];
+    if (texts.toSet().length != texts.length) {
+      _add(
+        'duplicate-closed-use',
+        '/closedUses',
+        'an entry of closedUses is written twice',
+      );
+    }
+    for (var i = 1; i < _closedUses.length; i++) {
+      final a = _closedUses[i - 1];
+      final b = _closedUses[i];
+      if (a != null && b != null && _compareBytes(a, b) > 0) {
+        _add(
+          'closed-use-order',
+          '/closedUses',
+          'closedUses is ascending by the UTF-8 bytes of its entries',
+        );
+        break;
+      }
+    }
+    if (texts.toSet().length != texts.length) {
+      return;
+    }
+    for (final i in entries.keys) {
+      final key = entries[i].toString();
+      var redundant = base.contains(key);
+      for (final j in entries.keys) {
+        if (redundant || j == i) {
+          continue;
+        }
+        final reachesIt =
+            reached[j]!.containsKey(key) && entries[j].toString() != key;
+        final reachesBack = reached[i]!.containsKey(entries[j].toString());
+        // Of two entries that reach each other, the later one is redundant.
+        if (reachesIt && (!reachesBack || j < i)) {
+          redundant = true;
+        }
+      }
+      if (redundant) {
+        _add(
+          'redundant-closed-use',
+          pointer('/closedUses', i),
+          '$key is already named or reached by the rest of the catalog',
+        );
+      }
+    }
+  }
+
+  /// Compares two ASCII texts by their UTF-8 bytes.
+  int _compareBytes(String a, String b) => a.compareTo(b);
+
+  void _close(
+    DeclRef use,
+    String origin,
+    Map<String, _RawType> templates,
+    Map<String, DeclRef?> parents,
+    Map<String, Map<_RawMember, TypeRef?>> memberTypes,
+    Map<String, DeclRef> closed,
+    void Function(TypeRef, void Function(DeclRef)) uses,
+  ) {
+    final key = use.toString();
+    if (closed.containsKey(key)) {
+      return;
+    }
+    if (closed.length >= _maxClosedUses ||
+        key.split(RegExp(r'[<>,]')).length > _maxExpressionParts) {
+      _add(
+        'generic-instantiation-limit',
+        origin,
+        'closing the templates needs more than $_maxClosedUses closed uses or an expression of more than $_maxExpressionParts parts',
+      );
+      return;
+    }
+    closed[key] = use;
+    final template = templates[use.name];
+    if (template == null) {
+      return;
+    }
+    final bound = {
+      for (var i = 0; i < template.parameters.length; i++)
+        template.parameters[i]: use.args[i],
+    };
+    void visit(TypeRef type) {
+      final substituted = type.substitute(bound);
+      if (_withinDepth(substituted, origin) == null) {
+        return;
+      }
+      uses(
+        substituted,
+        (u) => _close(u, origin, templates, parents, memberTypes, closed, uses),
+      );
+    }
+
+    final parent = parents[template.name];
+    if (parent != null) {
+      visit(parent);
+    }
+    for (final m in template.members) {
+      final type = memberTypes[template.name]![m];
+      if (type != null) {
+        visit(type);
+      }
+    }
+  }
+}

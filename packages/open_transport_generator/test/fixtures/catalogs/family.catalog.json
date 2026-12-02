@@ -1,0 +1,26 @@
+{
+  "format": "1.0",
+  "info": { "title": "Family of a union", "version": "1.0" },
+  "types": [
+    { "name": "Animal", "entry": "union",
+      "description": "An animal. Dartdoc directives in catalog text stay inert: {@template animals} {@macro animals} {@youtube 1 2 x} and a line\n@nodoc",
+      "members": [ { "name": "name", "type": "string", "position": 0 } ],
+      "cases": [ { "id": "cat", "type": "Cat", "tag": 0 }, { "id": "dog", "type": "Dog", "tag": 1 } ] },
+    { "name": "Cat", "entry": "object", "parent": "Pet",
+      "members": [ { "name": "lives", "type": "int32", "position": 3 } ] },
+    { "name": "Dog", "entry": "object", "parent": "Pet",
+      "members": [ { "name": "barks", "type": "list<int32>", "position": 3 } ] },
+    { "name": "Pet", "entry": "object", "abstract": true, "parent": "Animal",
+      "members": [
+        { "name": "owner", "type": "nullable<string>", "position": 1 },
+        { "name": "tags", "type": "map<nullable<string>>", "position": 2 }
+      ] },
+    { "name": "Zoo", "entry": "object",
+      "members": [
+        { "name": "all", "type": "list<Animal>", "position": 0 },
+        { "name": "maybe", "type": "nullable<Animal>", "position": 1 },
+        { "name": "star", "type": "Dog", "position": 2 }
+      ] }
+  ],
+  "services": []
+}

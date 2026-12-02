@@ -1,0 +1,3 @@
+catalog: catalogs/frozen.catalog.json
+output: out/frozen
+library: frozen

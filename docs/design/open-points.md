@@ -1,4 +1,4 @@
-# Open points of slices S4a, S4b and S4c
+# Open points of slices S4a, S4b, S4c, ST1 and S5
 
 The first part is S4a (the numeric core); S4b (strings, bytes, uuid, dates and times, lists, maps, nullables) follows it
 and resolves two of its questions; S4c (objects, unions and `json` values, JSON first and then MessagePack) is the last
@@ -373,3 +373,214 @@ Evidence at spec `wp/st1-strong-types`: `wire.json` 314 and `objects.json` 192 o
   no uuid sorts before every uuid so a sort never throws. `writeUuid` and `writeMapUuidKey` are `@useResult` (`package:meta`
   becomes a dependency); the other writers keep their pre-existing signatures. A key built from uppercase text is written
   lowercase and reads back unequal to the original (design lock D7), stated on both writers.
+
+## Slice S5: the Dart generator, phase 1 (`packages/open_transport_generator`)
+
+Design note: `packages/open_transport_generator/docs/design/generator.md`. Each point has a recommended default, built in.
+The spec repository was not edited.
+
+### S5-Q1. Dart reserved words and core type names as wire member names
+
+`catalog.md` OT-CAT-093 (final text of catalog format 1.0) refuses the reserved words of Dart (with `await` and `yield`) as wire
+member names, enum member names, operation names and path parameter names, as `reserved-word`, and the type name `Function`;
+the generator reports exactly that. It never renames a member (no naming policy, `catalog.md` section 10), so a word that
+reached the emitter would be a reader defect, and the emitter fails loudly on one (`StateError`). OT-CAT-093 does not cover the
+lower-case core type names: a field named `int`, `double`, `num`, `bool` or `dynamic` does not compile (`final int int;`: "'int' isn't
+a type"), so the generator also refuses them as `reserved-word`. Recommended default: as built; the spec adds those five names to
+OT-CAT-093 so `CatalogCheck` refuses them too. Flipped: a `$` suffix on the field (`class$`) would be a naming rule outside "the
+first letter only".
+
+### S5-Q2. `build_runner` runs by default
+
+`dart_mappable` writes its part files with `build_runner`, so one command per app means the CLI runs it. Recommended
+default: `build_runner: true`; `false` skips it and the CLI prints the command to run. An app that does not have
+`build_runner` and `dart_mappable_builder` in its dev dependencies gets an error that names them.
+
+### S5-Q3. Retired: a type argument is never a collection
+
+The first build froze the collections of a type argument only on the read path and documented the hand-built case as a
+limit; the review (quality B2, security B5) refused that limit. The generator cannot freeze a value of a type parameter at
+run time (Dart generics are reified but cannot be taken apart: an unmodifiable `List<X>` needs the element type `X`, which a
+generic `deepFreeze<T>` cannot name), so the owner decided that a closed generic use takes no list, map or bytes as a type
+argument. The generator refuses it (`generic-argument-is-collection`, at the use, in a member, a parent or `closedUses`),
+the generic classes need no freezing of a `T`-typed value, and the reader no longer pre-freezes anything. The one case left
+is S5-Q13.
+
+### S5-Q4. A read copies each collection once more
+
+The reader builds a growable list and the constructor copies it into an unmodifiable list. Recommended default: as built
+(two allocations per collection, correct on every path, including `copyWith`). Flipped: a private factory the reader
+calls that adopts the list without a copy, which `dart_mappable`'s `copyWith` cannot use.
+
+### S5-Q5. `obsolete` is a doc comment, not `@Deprecated`
+
+A catalog `obsolete` message is written into the doc comment of the type, member or enum constant. `@Deprecated` would
+make the generated codecs of the other files report `deprecated_member_use_from_same_package` (an info, and
+`--fatal-infos` is the gate). Recommended default: as built; revisit when the generated code can be excluded from that lint
+without an `ignore`.
+
+### S5-Q6. `dart_mappable` could encode and decode a DTO in a second form (resolved: a refusing hook)
+
+`generateMethods` limited to `copy | equals | stringify` generates no `toMap`, `fromMap`, `toJson` or `fromJson` on a DTO,
+but the builder emits a public mapper per class (`XMapper extends ClassMapperBase<X>`) that registers itself in
+`MapperContainer.globals`, and `XMapper.encodeJson`, `decodeJson`, `encodeMap`, `decodeMap` and the container's
+`toJson`, `fromJson`, `toMap`, `fromMap` encode a DTO in `dart_mappable`'s own form and build one from text the strict reader
+refuses (a number as text, a fraction, an unknown member: review security B4, quality N1).
+
+**Spike, run first (`dart_mappable` 4.11, `build_runner` 2.16):** a class-level `hook:` (`@MappableClass(hook: Refuse())` with
+`final class Refuse extends MappingHook` whose `beforeEncode` and `beforeDecode` throw) makes every encode and decode throw
+for a plain class, an inherited class, a `sealed` union and its case, an abstract parent and a generic class: `encodeJson`,
+`encodeMap`, `encodeValue`, `decodeJson<T>`, `decodeMap<T>`, `decodeValue<T>`, `MapperContainer.globals.toJson`, `toMap`,
+`toValue`, `fromJson`, `fromMap`, `fromValue`, a list or a map of DTOs, and the polymorphic decode through the sealed base. The
+hook is called only on the encode and decode paths (`InterfaceMapperBase.decoder` and `encoder`), so `copyWith`, `==`,
+`hashCode` and `toString` (`equalsValue`, `hashValue`, `stringifyValue`, the copy-with machinery) work unchanged. One
+detail: `decodeJson` without a type argument (`decodeValue<dynamic>`) returns the decoded JSON as a plain map, which is
+`jsonDecode`, not a DTO.
+
+**Second spike (round 3, NB1):** the class-level hook stops `encode`/`decode` of the mapper, but `instantiate(DecodingData)` and
+the per-field `Field.encode` / `Field.decode` bypass the class hook: `TickMapper.ensureInitialized().instantiate(DecodingData({'count':
+'5'}, DecodingContext()))` returned `Tick(count: 5)` from text. A field-level hook, `@MappableField(hook: SerializationRefused())` on
+every generated field, stops them: `instantiate`, `Field.encode` and `Field.decode` throw the hook's refusal for a plain class, a
+generic class (with its type arguments supplied through `DecodingContext(args:)`), a union case, an abstract parent, a class that
+inherits fields (the hook is inherited with the field) and a class that extends a closed generic. Surfaces checked and left: the
+protected `encode(value, shallow)` with the shallow option returns the values of the public getters in a map (no wire form, no
+decode; the analyzer flags a call as `invalid_use_of_protected_member`); `ensureInitialized`, `MapperContainer.globals.use`,
+`isEqual`, `Field.get` and `copyWith` carry no encoding or decoding. A fresh `MapperContainer(mappers: {...})` refuses like the global one.
+
+Decision (owner round 2, point 4; round 3, NB1): keep `dart_mappable` and apply the hook to every generated class and to every generated
+field (`serialization_refused.dart` holds `SerializationRefused`). The tests (`generated_mapper_refusal_test.dart`, on the VM and on dart2wasm) call every public
+encode and decode entry point on DTOs of every shape and require a throw, and require `copyWith`, `==`, `hashCode` and
+`toString` to work. Not covered, by nature: a hand-written decoder that reads a DTO's fields by name and calls the constructor
+is code the app wrote.
+
+### S5-Q7. Derived names that can collide
+
+A type named `Flat5Codec` beside `Flat5`, or `Flat5Mapper`, `Flat5Mappable`, `Flat5CopyWith`, or two names whose snake
+case is one file name, would produce two declarations of one name. The catalog's reserved list (OT-CAT-091) cannot hold
+them because they depend on the other types. Recommended default: the generator refuses the catalog as
+`generated-name-collision` at the pointer of the later type. Flipped: the spec adds the generated suffixes `Codec`,
+`Mapper`, `Mappable`, `CopyWith`, `ValueCopy` to the one-namespace rule of OT-CAT-091 so `CatalogCheck` refuses it.
+
+### S5-Q8. A union and its cases are one file
+
+A Dart `sealed` class and its subtypes must be in one library, so the file of a union holds the union, its cases and every
+abstract type between them. A case type used elsewhere is imported from the union's file. Recommended default: as built
+(exhaustive `switch` over a union is the point of `sealed`). Flipped: `base` classes in one file per type, with no
+exhaustiveness.
+
+### S5-Q9. Flags are an extension type, so `1 as Permission` compiles
+
+The `flags` row of `slots.json` says "extension type over int". An extension type cannot stop `int as Flags`, so a value with
+undeclared bits can exist; the writer refuses it (`flags-mask`) and the reader never builds one. Recommended default: as
+built (the slot table). Flipped: a `final class` with a private constructor, which is not what the table says.
+
+**Flags ergonomics (owner request, round 4).** The flags type is a bit-set value type (README). Three facts the owner should know:
+an extension type over `int` cannot override `toString` ("conflicts with Object member"), so the readable form is `describe()`
+and `'$rights'` prints the integer; it is not an `Object` either (item 6 of S5-Q12); and `none` / `all` are generated only when
+the catalog does not declare members of those names (`rich.catalog.json` declares `Permission.none` and `Mask64.all`), in which
+case the declared member is the constant and `~` still complements within the OR of every declared member. A declared `none` must
+be 0 and a declared `all` every declared bit, or the catalog is refused (`flags-member-named-none-nonzero`,
+`flags-member-named-all-partial`): the other choice, keeping both under distinct names, would put two spellings of one set in the API.
+The declared values of an enum or flags type are unordered in the catalog; the generator writes them ascending by value, then name,
+so `values` lists the set members in that order.
+
+### S5-Q10. `services` are read and ignored
+
+The catalog's services, hubs and operations are client surface (S5b). The CLI prints the number of services it did not
+generate and nothing refuses them. Recommended default: as built.
+
+### S5-Q11. Retired: the catalog's `closedUses` replace the config key `generic_uses`
+
+A template is closed by a type expression such as `Page<Note>`. Phase 1 first had a config key `generic_uses` for the closed uses
+that only an operation names (the services are not read). The specification now carries them in the catalog itself
+(`closedUses`, `catalog.md` OT-CAT-004, spec `8d0c55b`), so the generator reads them there, the config key is gone, and a closed
+use that members and parents already reach is refused as `redundant-closed-use`. Two of those cases need the services and are left
+to `CatalogCheck`.
+
+### S5-Q13. A collection type argument can still be written by hand
+
+The catalog refuses `Page<list<uuid>>` (`generic-argument-is-collection`), so no generated codec, reader or client builds a
+generic with a collection in a `T`. Dart's type system cannot forbid `Page<List<String>>(items: [['a']], total: 1)` in an
+app's own code: the class is generic, `T` has no bound that excludes collections, and the generated class holds what it is
+given. It is the one place where a `T`-typed value can be a mutable collection, and it is outside the catalog's types.
+Recommended default: as built, documented in the README. Flipped: a scan of every `T`-typed value in the constructor that
+throws an `ArgumentError` for an `Iterable` or a `Map` (a cost on every construction, including every read).
+
+### S5-Q12. Spec gaps found (the spec repository was not edited)
+
+1. **Lower-case core type names are not refused.** OT-CAT-093 refuses the reserved words of Dart, but a field named `int`,
+   `double`, `num`, `bool` or `dynamic` does not compile (`final int int;`: "'int' isn't a type"). The generator refuses them as
+   `reserved-word`; `CatalogCheck` accepts them. The same holds for a type parameter or enum member of those names.
+2. **The reserved type names omit part of the runtime.** OT-CAT-091's list has the runtime names that the C# and Dart columns of
+   `slots.json` mention, but not the other exports of `package:open_transport` (`WireReason`, `WireEnums`, `MapKeyOrder`,
+   `JsonReader`, `JsonWriter`, `MessagePackReader`, `MessagePackWriter`, `JsonNull`, `WireException`, ...) nor the names the
+   `dart_mappable` builder's output uses (`Field`, `Then`, `ClassMapperBase`, ...). The generator refuses them as
+   `reserved-type-name`; a test pins the list against the runtime's exports and against every capitalised identifier in the
+   generated and mapper files.
+3. **The generated names depend on other types.** `Flat5` beside `Flat5Codec`, `Flat5Mapper`, `Flat5Mappable`, `Flat5CopyWith` or
+   `Flat5ValueCopy` collides (S5-Q7); OT-CAT-091 cannot list them. The generator refuses it as `generated-name-collision`.
+4. **A closed use that no member names had no home in the catalog.** Resolved by the spec's `closedUses` (S5-Q11).
+5. **`uninhabitable-type`, services, hubs and operations are not checked by the generator** (by design; `CatalogCheck` checks them).
+6. **A flags value in Dart is not an `Object`.** The `flags` row of `slots.json` says "extension type over int"; an extension type
+   without `implements` is not a subtype of `Object`, so a generic helper `T extends Object` cannot hold one. Not a defect of the
+   row, noted for generators that compose codecs generically (the generated code does not).
+7. **`catalog.md` OT-CAT-040's rank rule and the new case-id rule overlap.** Since the case id is the lower-cased case type name
+   (`case-id-not-type-name`), the id carries no information the type name does not; the tag is then the rank of the type names
+   lower-cased, which is a property worth one sentence.
+8. **Catalog free text has no character rule.** Resolved: `catalog.md` OT-CAT-011 and `invalid-text` (spec `8d0c55b`). The generator
+   applies the same table (controls except line feed and tab, U+2028 and U+2029, bidirectional and other invisible formatting
+   characters, private use, noncharacters, unpaired surrogates), at the same pointers, with the same limits (a title of 256
+   single-line characters, the other texts of 4,096), and never looser. It also writes every line terminator as a line break and a
+   Dartdoc directive (`{@template x}`, a leading `@`) inert.
+9. **OT-CAT-091 covers type names, not type parameters.** `"parameters": ["String", "List", "Duration"]` generates code that
+   does not compile. The generator refuses every reserved type name, the runtime's and `dart_mappable`'s names and the core
+   types as a parameter name (`reserved-type-parameter-name`, spec `8d0c55b`; `Function` as `reserved-word`).
+10. **Nesting beyond OT-WIRE-600 is allowed by the catalog.** OT-CAT-052 bounds the text (4,096 characters), not the depth, so
+    `list` nested 680 deep is a valid type that no value can have. The generator refuses more than 64 levels of lists, maps and
+    generic uses as `type-nesting-too-deep`.
+11. **Closed generics with a collection argument.** Resolved in the spec (`generic-argument-is-collection`, `8d0c55b`): the fixtures
+    no longer close a template with a list, so the generator reads the specification's own `objects` and `rich` catalogs and
+    keeps no copy of them.
+
+### S5-Q14. A long member type is a public alias, and a class has a type-text limit
+
+The formatter's time grows steeply with the length of one line of nested type arguments: 20 members of 64 distinct levels took 22 s
+(40 took more than a minute and a half, 80 more than five), because the type is written in the field, the constructor and the
+initializer, and `dart_style` solves each line. Spike: `// dart format off` fences did not help (the formatter still processes the
+fenced text); a private alias in a public member is the lint `library_private_types_in_public_api`, which no rule ignore may hide
+(`analysis_options.yaml`). What works: a member type of more than 80 characters that mentions no type parameter is named by a
+public alias `<Type><Member>` (`typedef BoxItems = _C41;`, documented) over a chain of private aliases, each naming only its own
+constructor and its item, so the text is written once; 20 such members are formatted in about 4 s. The alias names are
+chosen so that none is taken (below). A class whose type text (its member types, its base type, and for a template
+its closed uses and their members) exceeds 8,192 characters is refused as `class-too-complex` at its type before anything is
+written, and 8 MiB of unformatted source remains the outer bound (`output-too-large`, checked before formatting). The wall-clock
+bounds are in `test/generator_slow_test.dart` (`dart test -P slow`); the default suite asserts the refusals and the bounded output.
+The alias is `<Type><Member>`; when that name is taken (reserved, runtime, `dart_mappable` or core name, a kind's Dart type, a type,
+derived or codec name of the catalog, a type parameter of the class, an earlier alias) it becomes `<Type><Member>Type`, then
+`Type2`, `Type3`, going through the types sorted by name and each type's members sorted by position (the arrays of a catalog
+are unordered, so no name depends on where an entry sits; review round 4, NB-C), claimed after every type and codec so an alias never moves a name of the catalog (review
+round 3, NB-A: `Uint8.list` was `Uint8List`, `Local.date` was `LocalDate`, `Mappable.field` was `MappableField`).
+
+The class limit bounds one class, not the catalog (about 1.6 s and 4 MB of source per class at the limit): the generator counts the
+source it writes and stops with `output-too-large` as soon as the total passes 8 MiB (100 classes at the class limit: 160 s
+before, about 4 s now), and the type text of all classes together is limited to 1 MiB (`catalog-too-complex`, before anything is
+emitted; a 1,800-class catalog of 15 MiB is read and refused in about 6 s). The CLI checks the packages `build_runner` needs before
+it writes a file. Recommended default: as built. Flipped: a larger limit, at the cost of a formatting time over ten seconds for one
+class.
+
+### S5 results
+
+Spec `OpenTransport` main `8d0c55b` (catalog format 1.0). The generated codecs of `objects.catalog.json` (with its `closedUses`):
+
+| Vector file | Cases | Dart VM | dart2wasm | Failed |
+| --- | ---: | ---: | ---: | ---: |
+| `objects.json` (ref 59, union 26, enum 7, flags 6, generic 7, nullable 8, `json` 79) | 192 | 192 passed | 192 passed | 0 |
+
+Of the 192, exactly 99 have a generated type as the slot, 9 have a hand-written list, map or nullable of the test support over
+generated types (`list<Shape>`, `map<Shape>`, `nullable<Level>`, `nullable<Shape>` and the five 64-level lists), and 84 reach
+only the runtime's own codecs (79 `json` trees, which generated code reads with `readJsonValue` and `writeJsonValue`, and five
+`nullable<int32>` or `nullable<list<int32>>` slots); a test pins these numbers. Two write refusals (`enum.write-refuse.undeclared-value`,
+`ref.write-refuse.null-in-non-nullable`) cannot be built as a generated value; the interpreter's refusal reason stands for them.
+10,000 mutations of the goldens give the same reason (or the same re-encoded bytes) from the generated codecs and the interpreter.
+`refusals.json`: 207 of 294 cases fall within the generator's checks and are reported exactly; the rest are services, operations
+and rules the generator leaves to `CatalogCheck` (two `redundant-closed-use` cases need the services).

@@ -88,14 +88,21 @@ final class FileReport {
 /// enum, flags and union slots of `objects.json`. Every case ends in exactly one outcome: passed,
 /// pending-owner (the owner has not answered), out-of-scope (a kind these codecs do not implement) or
 /// failed.
-FileReport runVectorFile(VectorFile file, {Catalog? catalog}) {
+///
+/// [codecFor], when given, supplies the codec of a case instead of the interpreter's own: the generator package
+/// runs the same vectors against its generated codecs through it.
+FileReport runVectorFile(
+  VectorFile file, {
+  Catalog? catalog,
+  KindCodec? Function(VectorCase vector)? codecFor,
+}) {
   final report = FileReport(file.name);
   for (final vector in file.cases) {
     report.total++;
     final counts = report._kind(vector.kind);
     final codec = vector.op != null
         ? null
-        : slotCodec(vector.kind, vector.slot, catalog);
+        : (codecFor ?? (v) => slotCodec(v.kind, v.slot, catalog))(vector);
     if (vector.status == 'pending-owner') {
       report.pendingIds.add(vector.id);
       counts.pending++;
