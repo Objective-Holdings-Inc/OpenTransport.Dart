@@ -55,12 +55,15 @@ final class AuthenticationRefreshFailed implements Exception {
 /// [AccessTokenProvider], the refresh schedule of OT-SES-258, and the SignalR-parity events of
 /// appendix A.
 final class SessionClient {
-  /// Builds a client for one duplex session.
-  SessionClient({
+  /// Builds a client for one duplex session. [options] are validated first.
+  factory SessionClient({
     required DuplexSession transport,
     required SessionClientOptions options,
     required AccessTokenProvider tokens,
-  }) : this._(transport, options, tokens);
+  }) {
+    options.validate();
+    return SessionClient._(transport, options, tokens);
+  }
 
   SessionClient._(this._transport, this._options, this._tokens);
 

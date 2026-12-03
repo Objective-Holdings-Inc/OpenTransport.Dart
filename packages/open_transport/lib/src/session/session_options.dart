@@ -17,6 +17,12 @@ final class SessionOptions {
     this.handshakeTimeout = const Duration(
       seconds: SessionLimits.handshakeTimeoutSeconds,
     ),
+    this.idleTimeout = const Duration(
+      seconds: SessionLimits.idleTimeoutSeconds,
+    ),
+    this.keepAliveInterval = const Duration(
+      seconds: SessionLimits.keepAliveIntervalSeconds,
+    ),
     this.drainDeadline = const Duration(seconds: 30),
     this.rejudgeDeadline = const Duration(
       seconds: SessionLimits.rejudgeDeadlineSeconds,
@@ -38,6 +44,19 @@ final class SessionOptions {
 
   /// The handshake wait of OT-SES-222, default ten seconds.
   final Duration handshakeTimeout;
+
+  /// The WebTransport idle timeout of OT-SES-021, default thirty seconds. The floor is thirty
+  /// seconds and the ceiling is one hour. A value outside that range throws; the library does
+  /// not cap it silently. Zero is not a value of this option. This slice has no transport
+  /// binding; the value is carried for the native binding to apply.
+  final Duration idleTimeout;
+
+  /// The WebTransport keep-alive interval of OT-SES-021, default ten seconds. The minimum is
+  /// one second and ten seconds is also the maximum. A value outside that range throws; the
+  /// library does not cap it silently. Zero is not a value of this option. The QUIC layer
+  /// sends the PING. This is not a session frame. This slice has no transport binding; the
+  /// value is carried for the native binding to apply.
+  final Duration keepAliveInterval;
 
   /// After `DRAIN`, how long open streams may run before the session closes `going-away`.
   final Duration drainDeadline;
@@ -63,6 +82,9 @@ final class SessionOptions {
   final Future<void>? holdAuthentication;
 
   /// Throws when a value is outside the specification's ceiling.
+  ///
+  /// The idle timeout must be at least 30 s and at most one hour, and the keep-alive interval
+  /// at least 1 s and at most 10 s (OT-SES-021).
   void validate() {
     if (expiryGrace < Duration.zero ||
         expiryGrace >
@@ -85,6 +107,32 @@ final class SessionOptions {
         handshakeTimeout,
         'handshakeTimeout',
         'must be greater than zero',
+      );
+    }
+    if (idleTimeout <
+            const Duration(seconds: SessionLimits.idleTimeoutFloorSeconds) ||
+        idleTimeout >
+            const Duration(
+              hours: SessionLimits.maximumCredentialLifetimeHours,
+            )) {
+      throw ArgumentError.value(
+        idleTimeout,
+        'idleTimeout',
+        'idleTimeout is at least 30 seconds and at most one hour (OT-SES-021).',
+      );
+    }
+    if (keepAliveInterval <
+            const Duration(
+              seconds: SessionLimits.keepAliveIntervalMinimumSeconds,
+            ) ||
+        keepAliveInterval >
+            const Duration(
+              seconds: SessionLimits.keepAliveIntervalMaximumSeconds,
+            )) {
+      throw ArgumentError.value(
+        keepAliveInterval,
+        'keepAliveInterval',
+        'keepAliveInterval is at least 1 second and at most 10 seconds (OT-SES-021).',
       );
     }
     if (drainDeadline < Duration.zero) {
@@ -118,6 +166,12 @@ final class SessionClientOptions {
     this.refreshBeforeExpiration = const Duration(
       minutes: SessionLimits.refreshBeforeExpirationMinutes,
     ),
+    this.idleTimeout = const Duration(
+      seconds: SessionLimits.idleTimeoutSeconds,
+    ),
+    this.keepAliveInterval = const Duration(
+      seconds: SessionLimits.keepAliveIntervalSeconds,
+    ),
   });
 
   /// The clock the refresh schedule uses.
@@ -129,6 +183,48 @@ final class SessionClientOptions {
   /// The margin of OT-SES-258, default five minutes.
   final Duration refreshBeforeExpiration;
 
+  /// The client's WebTransport idle timeout (OT-SES-021). The default, floor and ceiling are the
+  /// server's: thirty seconds, thirty seconds and one hour. Any other value throws before a
+  /// session is opened. This slice has no transport binding; the value is carried for the native
+  /// binding to apply.
+  final Duration idleTimeout;
+
+  /// The client's WebTransport keep-alive interval (OT-SES-021). A client that controls its QUIC
+  /// stack sends the same traffic as the server. The default is ten seconds, the minimum one
+  /// second and the maximum ten seconds. This slice has no transport binding; the value is
+  /// carried for the native binding to apply.
+  final Duration keepAliveInterval;
+
   /// The catalog version the client writes in `HELLO`.
   final String catalogVersion;
+
+  /// Throws when [idleTimeout] or [keepAliveInterval] is outside OT-SES-021.
+  void validate() {
+    if (idleTimeout <
+            const Duration(seconds: SessionLimits.idleTimeoutFloorSeconds) ||
+        idleTimeout >
+            const Duration(
+              hours: SessionLimits.maximumCredentialLifetimeHours,
+            )) {
+      throw ArgumentError.value(
+        idleTimeout,
+        'idleTimeout',
+        'idleTimeout is at least 30 seconds and at most one hour (OT-SES-021).',
+      );
+    }
+    if (keepAliveInterval <
+            const Duration(
+              seconds: SessionLimits.keepAliveIntervalMinimumSeconds,
+            ) ||
+        keepAliveInterval >
+            const Duration(
+              seconds: SessionLimits.keepAliveIntervalMaximumSeconds,
+            )) {
+      throw ArgumentError.value(
+        keepAliveInterval,
+        'keepAliveInterval',
+        'keepAliveInterval is at least 1 second and at most 10 seconds (OT-SES-021).',
+      );
+    }
+  }
 }

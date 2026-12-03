@@ -47,8 +47,12 @@ void main() {
     'control-stream-ended',
     'control-stream-unknown-frame',
     'datagram-refused',
+    'idle-timeout-below-floor-refused',
+    'keep-alive-interval-above-maximum-refused',
   };
 
+  // server-keep-alive sends a QUIC PING (WebTransport) then a WebSocket ping.
+  // This slice has no transport binding, so the scenario waits for that package.
   const sessionLaterSlice = {
     'client-close',
     'unidirectional-stream-refused',
@@ -99,6 +103,28 @@ void main() {
 
   test('OT-SES refresh.json in-slice ids are known', () {
     _assertFile('refresh.json', refreshInSlice, refreshLaterSlice);
+  });
+
+  test('idle-timeout-below-floor-refused', () {
+    expect(
+      () => SessionHarness.create(
+        idleTimeout: const Duration(milliseconds: 29999),
+      ),
+      throwsA(
+        isA<ArgumentError>().having((e) => e.name, 'name', 'idleTimeout'),
+      ),
+    );
+  });
+
+  test('keep-alive-interval-above-maximum-refused', () {
+    expect(
+      () => SessionHarness.create(
+        keepAliveInterval: const Duration(milliseconds: 10001),
+      ),
+      throwsA(
+        isA<ArgumentError>().having((e) => e.name, 'name', 'keepAliveInterval'),
+      ),
+    );
   });
 
   test('OT-SES-259 refresh-demote-deadline-expires', () async {

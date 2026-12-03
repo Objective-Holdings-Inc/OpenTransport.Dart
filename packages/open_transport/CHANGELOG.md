@@ -2,6 +2,10 @@
 
 ## 0.1.0
 
+- Session options carry the WebTransport idle timeout and keep-alive interval of OT-SES-021
+  (`idleTimeout` default 30 s, floor 30 s, ceiling 1 h; `keepAliveInterval` default and maximum
+  10 s, minimum 1 s). Values outside those bounds are refused before serving or connecting, with no
+  silent cap. This slice has no transport binding; the values are for the native binding to apply.
 - Session layer of `spec/session.md` as `package:open_transport/session.dart` (serialization stays in
   `open_transport.dart`, design lock D10): frame codec (1-byte type, shortest QUIC varint length, bounded payload),
   `HELLO` / `AUTHENTICATE` / `AUTHENTICATED` / `REFRESH` / `REFRESHED` / `DRAIN` / `OPEN` / `PROBLEM`, connect checks

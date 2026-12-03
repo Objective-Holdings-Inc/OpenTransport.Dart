@@ -134,6 +134,12 @@ final class SessionHarness {
     void Function(SessionPrincipal principal)? onCredentialRefreshed,
     CredentialValidator? validator,
     OperationHandler? handler,
+    Duration idleTimeout = const Duration(
+      seconds: SessionLimits.idleTimeoutSeconds,
+    ),
+    Duration keepAliveInterval = const Duration(
+      seconds: SessionLimits.keepAliveIntervalSeconds,
+    ),
   }) {
     final harness = create(
       policy: policy,
@@ -143,6 +149,8 @@ final class SessionHarness {
       onCredentialRefreshed: onCredentialRefreshed,
       validator: validator,
       handler: handler,
+      idleTimeout: idleTimeout,
+      keepAliveInterval: keepAliveInterval,
     );
     harness.server.start();
     return harness;
@@ -157,6 +165,12 @@ final class SessionHarness {
     void Function(SessionPrincipal principal)? onCredentialRefreshed,
     CredentialValidator? validator,
     OperationHandler? handler,
+    Duration idleTimeout = const Duration(
+      seconds: SessionLimits.idleTimeoutSeconds,
+    ),
+    Duration keepAliveInterval = const Duration(
+      seconds: SessionLimits.keepAliveIntervalSeconds,
+    ),
   }) {
     final time = FakeSessionClock(harnessStart);
     final duplex = MemoryDuplexPair(transport: transport, codec: codec);
@@ -166,6 +180,8 @@ final class SessionHarness {
       refreshPolicy: policy ?? DefaultRefreshPolicy.instance,
       holdAuthentication: holdAuthentication,
       onCredentialRefreshed: onCredentialRefreshed,
+      idleTimeout: idleTimeout,
+      keepAliveInterval: keepAliveInterval,
     );
     final server = SessionServer(
       transport: duplex.server,
