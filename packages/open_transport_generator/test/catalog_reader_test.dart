@@ -67,6 +67,12 @@ const Set<String> implemented = {
   'redundant-closed-use',
   'generic-argument-is-collection',
   'nullable-type-parameter',
+  'client-default-ineligible',
+  'client-default-not-constant',
+  'client-default-missing',
+  'client-default-kind',
+  'client-default-range',
+  'client-default-undeclared',
 };
 
 /// Writes a value of the lossless parser back as JSON text, integers exactly.
@@ -89,8 +95,8 @@ const Set<String> _needsServices = {
 };
 
 void main() {
-  test('the three fixtures of the spec are accepted', () async {
-    for (final name in ['minimal', 'objects', 'rich']) {
+  test('the spec fixtures the generator reads are accepted', () async {
+    for (final name in ['minimal', 'objects', 'rich', 'client-defaults']) {
       final catalog = readCatalog(await readSpecFile('$name.catalog.json'));
       expect(catalog.format, '1.0', reason: name);
     }

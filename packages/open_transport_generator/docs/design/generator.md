@@ -34,11 +34,15 @@ The input is a catalog JSON file. The reader is the generator's own:
    092). A finding is `{code, path, message}`: a code of `catalog.md` section 12 and the JSON pointer of the faulty
    element. Findings are sorted by path, then code (the order of `conformance/catalog/refusals.json`), all are printed, and
    the exit code is non-zero.
-3. **What it does not check**: the services, hubs and operations (OT-CAT-060 to 080, 090), `uninhabitable-type` and the
+3. **What it does not check**: the services, hubs and operations (OT-CAT-060 to 080, 090), `uninhabitable-type`, the
+   request-only walk of a `clientDefault` (OT-CAT-111: `client-default-on-read`, `client-default-not-request`), and the
    rules that only a merge or a drift guard needs. `CatalogCheck` (`tools/CatalogCheck` of the spec repository) is the
    conformance validator of the catalog format; the generator is not a second one. The tests run `CatalogCheck` on every
    fixture catalog they generate from (a documented step, below), and run the generator's reader against every refusal case
-   of `refusals.json` that falls within its checks, asserting the same codes at the same pointers.
+   of `refusals.json` that falls within its checks, asserting the same codes at the same pointers. The generator does
+   check OT-CAT-110 (`client-default-ineligible`, `client-default-not-constant`, `client-default-missing`,
+   `client-default-kind`, `client-default-range`, `client-default-undeclared`, and `invalid-text` on a string
+   `clientDefault`).
 
 Dart-specific refusals use the codes the catalog has. A wire member name or enum member name (first letter lowered) that is a
 reserved word of Dart, and the type name `Function`, are `reserved-word` (OT-CAT-093); the generator also refuses the lower-case
@@ -71,7 +75,7 @@ final text.
 
 | Catalog | Dart |
 | --- | --- |
-| `object` | `final class` (`abstract class` when `abstract`), `@MappableClass`, `final` fields, constructor with `required` named parameters for every member including the nullable ones, `const` when no member needs a copy |
+| `object` | `final class` (`abstract class` when `abstract`), `@MappableClass`, `final` fields, constructor with `required` named parameters for every member including the nullable ones, except a member with `clientDefault` (OT-CAT-110) whose parameter is named and has that constant as its default; `const` when no member needs a copy |
 | `object` with `parameters` | a generic class `Page<T>` |
 | `object` with `parent` | `extends` the parent (the closed parent for a generic one: `extends Envelope<String>`); `super.x` for the parent's members |
 | `union` | `sealed class`; its `members` are the fields of the base; each case is a `final class` that extends it (in the same file) |

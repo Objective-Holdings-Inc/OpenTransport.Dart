@@ -17,6 +17,7 @@ String? invalidText(
   String text, {
   required int maxUnits,
   bool singleLine = false,
+  bool allowTab = true,
 }) {
   if (text.length > maxUnits) {
     return 'it has ${text.length} UTF-16 code units, more than $maxUnits';
@@ -37,7 +38,9 @@ String? invalidText(
     } else if (unit >= 0xdc00 && unit <= 0xdfff) {
       return 'it has a lone surrogate';
     }
-    if (_forbidden(code) || (singleLine && code == 0x0a)) {
+    if (_forbidden(code) ||
+        (singleLine && code == 0x0a) ||
+        (!allowTab && code == 0x09)) {
       return 'it has the character U+${code.toRadixString(16).toUpperCase().padLeft(4, '0')}';
     }
   }

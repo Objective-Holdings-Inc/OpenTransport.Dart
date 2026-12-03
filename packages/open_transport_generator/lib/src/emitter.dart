@@ -909,6 +909,7 @@ final class SerializationRefused extends MappingHook {
   /// integer literal that a JavaScript number cannot hold exactly, and a generated type must compile there to
   /// reach the runtime's clear refusal (design lock D4). A `uint64` of 2^63 or more is its 64-bit pattern, which
   /// the shift wraps to. A [pattern] is a `const (...)` pattern, which a constant pattern of an expression needs.
+  /// The halves form is a compile-time constant, so a constructor default may name it.
   String _intLiteral(BigInt value, {bool pattern = false}) {
     final magnitude = value.abs();
     if (magnitude <= BigInt.one << 53) {
@@ -919,6 +920,83 @@ final class SerializationRefused extends MappingHook {
     final bits = '0x$high << 32 | 0x$low';
     final signed = value.isNegative ? '-($bits)' : bits;
     return pattern ? 'const ($signed)' : signed;
+  }
+
+  /// A named constructor parameter: `required` unless the catalog gives the member a `clientDefault`.
+  /// Inherited members always forward with `super.`; freeze (unmodifiable list/map) is only the own-member form.
+  String _ctorParam(
+    MemberDecl m, {
+    required bool inherited,
+    required String Function(MemberDecl) memberType,
+  }) {
+    if (inherited) {
+      if (!m.hasClientDefault) {
+        return 'required super.${m.name}';
+      }
+      if (m.clientDefault == null) {
+        return 'super.${m.name}';
+      }
+      return 'super.${m.name} = ${_clientDefaultLiteral(m)}';
+    }
+    if (needsFreeze(m.type)) {
+      return 'required ${memberType(m)} ${m.name}';
+    }
+    if (m.hasClientDefault) {
+      if (m.clientDefault == null) {
+        return 'this.${m.name}';
+      }
+      return 'this.${m.name} = ${_clientDefaultLiteral(m)}';
+    }
+    return 'required this.${m.name}';
+  }
+
+  /// A compile-time constant of [m]'s `clientDefault` (OT-CAT-110).
+  String _clientDefaultLiteral(MemberDecl m) {
+    final value = m.clientDefault;
+    if (value == null) {
+      return 'null';
+    }
+    if (value is bool) {
+      return value ? 'true' : 'false';
+    }
+    if (value is String) {
+      return dartString(value);
+    }
+    if (value is! BigInt) {
+      throw StateError(
+        'clientDefault of ${m.name} is not a constant the emitter can write: $value',
+      );
+    }
+    final core = m.type is NullableRef ? (m.type as NullableRef).item : m.type;
+    if (core is DeclRef) {
+      final decl = catalog.type(core.name);
+      if (decl is EnumDecl) {
+        for (final v in decl.values) {
+          if (v.value == value) {
+            return '${decl.name}.${lowerFirst(v.name)}';
+          }
+        }
+      }
+    }
+    if (core is KindRef) {
+      switch (core.kind) {
+        case 'uint64':
+          return 'const Uint64.fromBits(${_intLiteral(value)})';
+        case 'int128':
+          return _fromParts('Int128', value);
+        case 'uint128':
+          return _fromParts('Uint128', value);
+      }
+    }
+    return _intLiteral(value);
+  }
+
+  /// `const Int128.fromParts(hi, lo)` / `const Uint128.fromParts(hi, lo)`: both constructors are const so a
+  /// generated default can name them. The low half is the unsigned 64 bits.
+  String _fromParts(String type, BigInt value) {
+    final lo = value.toUnsigned(64);
+    final hi = value >> 64;
+    return 'const $type.fromParts(${_intLiteral(hi)}, ${_intLiteral(lo)})';
   }
 
   String _enumCodec(EnumDecl d, _Context ctx) {
@@ -1063,6 +1141,9 @@ final class SerializationRefused extends MappingHook {
     };
     String memberType(MemberDecl m) =>
         aliased.contains(m.name) ? _aliasNames[m.path]! : ctx.type(m.type);
+    final hasClientDefault =
+        inherited.any((m) => m.decl.hasClientDefault) ||
+        own.any((m) => m.hasClientDefault);
     final out = StringBuffer();
     for (final m in own.where((m) => aliased.contains(m.name))) {
       out
@@ -1086,18 +1167,25 @@ final class SerializationRefused extends MappingHook {
       )
       ..writeln(')');
     final extendsClause = parent == null ? '' : ' extends ${ctx.type(parent)}';
-    // The constructor: every member is required, the nullable ones too (OT-WIRE-552).
+    // The constructor: every member is required on the wire (OT-WIRE-552). A clientDefault
+    // makes the Dart parameter optional; the writer still writes the member.
     out
       ..writeln(
         '$modifier class ${_declaredName(d)}$extendsClause with ${d.name}Mappable${_typeParameters(d)} {',
       )
-      ..write(_doc('  ', 'Creates a `${d.name}`; every member is required.'));
+      ..write(
+        _doc(
+          '  ',
+          hasClientDefault
+              ? 'Creates a `${d.name}`; a member with a client default may be omitted.'
+              : 'Creates a `${d.name}`; every member is required.',
+        ),
+      );
     final params = [
-      for (final m in inherited) 'required super.${m.decl.name}',
+      for (final m in inherited)
+        _ctorParam(m.decl, inherited: true, memberType: memberType),
       for (final m in own)
-        needsFreeze(m.type)
-            ? 'required ${memberType(m)} ${m.name}'
-            : 'required this.${m.name}',
+        _ctorParam(m, inherited: false, memberType: memberType),
     ];
     final initializers = [
       for (final m in own)

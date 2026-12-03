@@ -129,6 +129,8 @@ final class MemberDecl {
     required this.description,
     required this.obsolete,
     required this.path,
+    this.hasClientDefault = false,
+    this.clientDefault,
   });
 
   /// The wire name.
@@ -151,6 +153,12 @@ final class MemberDecl {
 
   /// The JSON pointer of the member.
   final String path;
+
+  /// Whether the catalog writes `clientDefault` on this member (OT-CAT-110), JSON null included.
+  final bool hasClientDefault;
+
+  /// The constant, when [hasClientDefault]: a [bool], a [BigInt], a [String], or null of a nullable member.
+  final Object? clientDefault;
 }
 
 /// A type entry.

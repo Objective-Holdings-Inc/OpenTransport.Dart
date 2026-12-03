@@ -1,7 +1,6 @@
 import 'dart:convert';
 
 import 'bits.dart';
-import 'exact_integers.dart';
 import 'json_number_reader.dart';
 import 'wire_exception.dart';
 import 'wire_reason.dart';
@@ -16,9 +15,10 @@ final BigInt _maxValue = (BigInt.one << 127) - BigInt.one;
 /// with [Int128.fromBigInt].
 final class Int128 {
   /// The value with these 64-bit patterns: [hi] is the signed high half, [lo] the low half.
-  Int128.fromParts(this.hi, this.lo) {
-    ensureExactIntegers();
-  }
+  ///
+  /// Const so a generated constructor default can name it (OT-CAT-110). Readers and writers still
+  /// refuse to start under dart2js.
+  const Int128.fromParts(this.hi, this.lo);
 
   /// The value of [value]; throws a [WireException] (`range`) outside -2^127 to 2^127 - 1.
   factory Int128.fromBigInt(BigInt value) {

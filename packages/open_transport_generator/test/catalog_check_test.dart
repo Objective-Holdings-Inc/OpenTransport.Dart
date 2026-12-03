@@ -99,7 +99,7 @@ void main() {
       final work = Directory('test/e2e_work/catalog_check_spec')
         ..createSync(recursive: true);
       addTearDown(() => work.deleteSync(recursive: true));
-      for (final name in ['minimal', 'objects', 'rich']) {
+      for (final name in ['minimal', 'objects', 'rich', 'client-defaults']) {
         final file = File('${work.path}/$name.catalog.json')
           ..writeAsStringSync(await readSpecFile('$name.catalog.json'));
         final r = await check(file.path);

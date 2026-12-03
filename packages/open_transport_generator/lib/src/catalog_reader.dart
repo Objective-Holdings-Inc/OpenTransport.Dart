@@ -40,6 +40,20 @@ const Set<String> catalogKinds = {
   'json',
 };
 
+/// The ten integer kinds a `clientDefault` may name (OT-CAT-110).
+const Set<String> _integerKinds = {
+  'int8',
+  'int16',
+  'int32',
+  'int64',
+  'int128',
+  'uint8',
+  'uint16',
+  'uint32',
+  'uint64',
+  'uint128',
+};
+
 /// Names that spell a CLR-only or legacy kind (OT-CAT-050): refused as `banned-kind`.
 const Set<String> _bannedKinds = {
   'money',
@@ -281,8 +295,10 @@ final class _RawMember {
     this.position,
     this.order,
     this.description,
-    this.obsolete,
-  );
+    this.obsolete, {
+    this.hasClientDefault = false,
+    this.clientDefault,
+  });
 
   final String path;
   final String name;
@@ -291,6 +307,8 @@ final class _RawMember {
   final BigInt? order;
   final String? description;
   final String? obsolete;
+  final bool hasClientDefault;
+  final Object? clientDefault;
 }
 
 final class _RawCase {
@@ -790,7 +808,15 @@ final class _Reader {
       final map = _object(
         value[i],
         memberPath,
-        {'name', 'type', 'position', 'order', 'description', 'obsolete'},
+        {
+          'name',
+          'type',
+          'position',
+          'order',
+          'description',
+          'obsolete',
+          'clientDefault',
+        },
         {'name', 'type', 'position'},
       );
       if (map == null) {
@@ -809,6 +835,23 @@ final class _Reader {
         nonEmpty: true,
       );
       final obsolete = _string(map, 'obsolete', memberPath, nonEmpty: true);
+      final hasClientDefault = map.containsKey('clientDefault');
+      final clientDefault = map['clientDefault'];
+      if (hasClientDefault && clientDefault is String) {
+        final bad = invalidText(
+          clientDefault,
+          maxUnits: _maxTitleUnits,
+          singleLine: true,
+          allowTab: false,
+        );
+        if (bad != null) {
+          _add(
+            'invalid-text',
+            pointer(memberPath, 'clientDefault'),
+            'the text of clientDefault is refused: $bad (OT-CAT-011)',
+          );
+        }
+      }
       if (name != null && type != null && position != null) {
         members.add(
           _RawMember(
@@ -819,6 +862,8 @@ final class _Reader {
             order,
             description,
             obsolete,
+            hasClientDefault: hasClientDefault,
+            clientDefault: clientDefault,
           ),
         );
       }
@@ -1008,6 +1053,7 @@ final class _Reader {
     }
     _checkSubtypesAreCases(types, parents);
     _checkParameters(types);
+    _checkClientDefaults(types, memberTypes);
     if (_findings.isNotEmpty) {
       return null;
     }
@@ -1047,6 +1093,8 @@ final class _Reader {
           description: m.description,
           obsolete: m.obsolete,
           path: m.path,
+          hasClientDefault: m.hasClientDefault,
+          clientDefault: m.clientDefault,
         ),
     ];
     switch (t.entry) {
@@ -1180,6 +1228,179 @@ final class _Reader {
       }
     }
   }
+
+  /// OT-CAT-110: a `clientDefault` is one constant of an eligible slot. OT-CAT-111 (request-only
+  /// reachability) walks services; this reader does not, and `CatalogCheck` owns those codes.
+  void _checkClientDefaults(
+    List<_RawType> types,
+    Map<String, Map<_RawMember, TypeRef?>> memberTypes,
+  ) {
+    final unionNames = {
+      for (final t in types)
+        if (_byName[t.name] == t && t.isUnion) t.name,
+    };
+    final caseNames = {
+      for (final t in types)
+        if (_byName[t.name] == t && t.isUnion)
+          for (final c in t.cases) c.type,
+    };
+    for (final t in types) {
+      if (_byName[t.name] != t || t.isEnum) {
+        continue;
+      }
+      final resolved = memberTypes[t.name];
+      if (resolved == null) {
+        continue;
+      }
+      for (final m in t.members) {
+        if (!m.hasClientDefault) {
+          continue;
+        }
+        _checkClientDefault(t, m, resolved[m], unionNames, caseNames);
+      }
+    }
+  }
+
+  void _checkClientDefault(
+    _RawType owner,
+    _RawMember member,
+    TypeRef? type,
+    Set<String> unionNames,
+    Set<String> caseNames,
+  ) {
+    final path = pointer(member.path, 'clientDefault');
+    final label = "'${owner.name}.${member.name}'";
+    if (unionNames.contains(owner.name) || caseNames.contains(owner.name)) {
+      _add(
+        'client-default-ineligible',
+        path,
+        '$label is a member of a union or of a union case, and a client default stops at the case constructor, so it is not eligible in v1 (OT-CAT-110)',
+      );
+      return;
+    }
+    if (type == null) {
+      return;
+    }
+    var core = type;
+    var nullable = false;
+    if (core is NullableRef) {
+      nullable = true;
+      core = core.item;
+    }
+    final slot = _clientDefaultSlot(core);
+    if (slot == null) {
+      _add(
+        'client-default-ineligible',
+        path,
+        '$label is not a slot a client default can carry: clientDefault is a boolean, an integer, a plain enum integer, a string, or null of one of those, and not a flags member (OT-CAT-110)',
+      );
+      return;
+    }
+    final value = member.clientDefault;
+    if (value is List || value is Map) {
+      _add(
+        'client-default-not-constant',
+        path,
+        '$label clientDefault is a collection or an object, not a constant of the slot (OT-CAT-110)',
+      );
+      return;
+    }
+    if (value == null) {
+      if (!nullable) {
+        _add(
+          'client-default-missing',
+          path,
+          '$label is marked with clientDefault and the value is null, and the member is not nullable, so there is no constant default (OT-CAT-110)',
+        );
+      }
+      return;
+    }
+    switch (slot) {
+      case _BoolSlot():
+        if (value is! bool) {
+          _clientDefaultKind(label, path, value, 'a boolean');
+        }
+      case _IntSlot(:final kind):
+        if (value is! BigInt) {
+          _clientDefaultKind(label, path, value, '${_article(kind)} $kind');
+          return;
+        }
+        final range = _enumRange(kind);
+        if (range != null && (value < range.$1 || value > range.$2)) {
+          _add(
+            'client-default-range',
+            path,
+            '$label clientDefault $value is outside the range of $kind (${range.$1} to ${range.$2}) (OT-CAT-110)',
+          );
+        }
+      case _StringSlot():
+        if (value is! String) {
+          _clientDefaultKind(label, path, value, 'a string');
+        }
+      case _EnumSlot(:final decl):
+        if (value is! BigInt) {
+          _clientDefaultKind(label, path, value, 'an integer of ${decl.name}');
+          return;
+        }
+        final range = _enumRange(decl.underlying);
+        if (range != null && (value < range.$1 || value > range.$2)) {
+          _add(
+            'client-default-range',
+            path,
+            '$label clientDefault $value is outside the range of ${decl.underlying} (${range.$1} to ${range.$2}) (OT-CAT-110)',
+          );
+          return;
+        }
+        if (!decl.values.any((v) => v.value == value)) {
+          _add(
+            'client-default-undeclared',
+            path,
+            '$label clientDefault $value is not a declared value of ${decl.name} (OT-CAT-110)',
+          );
+        }
+    }
+  }
+
+  _ClientDefaultSlot? _clientDefaultSlot(TypeRef core) {
+    switch (core) {
+      case KindRef(:final kind) when kind == 'boolean':
+        return const _BoolSlot();
+      case KindRef(:final kind) when _integerKinds.contains(kind):
+        return _IntSlot(kind);
+      case KindRef(:final kind) when kind == 'string':
+        return const _StringSlot();
+      case DeclRef(:final name, :final args) when args.isEmpty:
+        final decl = _byName[name];
+        if (decl != null && decl.isEnum && !decl.isFlags) {
+          return _EnumSlot(decl);
+        }
+        return null;
+      default:
+        return null;
+    }
+  }
+
+  void _clientDefaultKind(
+    String label,
+    String path,
+    Object value,
+    String expected,
+  ) {
+    _add(
+      'client-default-kind',
+      path,
+      '$label clientDefault is a ${_clientDefaultShape(value)}, not $expected (OT-CAT-110)',
+    );
+  }
+
+  String _clientDefaultShape(Object value) => switch (value) {
+    bool() => 'boolean',
+    BigInt() || NonIntegerNumber() => 'number',
+    String() => 'string',
+    _ => 'value',
+  };
+
+  String _article(String word) => 'aeiouAEIOU'.contains(word[0]) ? 'an' : 'a';
 
   // ---- type expressions ----
 
@@ -2132,4 +2353,26 @@ final class _Reader {
       }
     }
   }
+}
+
+sealed class _ClientDefaultSlot {
+  const _ClientDefaultSlot();
+}
+
+final class _BoolSlot extends _ClientDefaultSlot {
+  const _BoolSlot();
+}
+
+final class _IntSlot extends _ClientDefaultSlot {
+  const _IntSlot(this.kind);
+  final String kind;
+}
+
+final class _StringSlot extends _ClientDefaultSlot {
+  const _StringSlot();
+}
+
+final class _EnumSlot extends _ClientDefaultSlot {
+  const _EnumSlot(this.decl);
+  final _RawType decl;
 }

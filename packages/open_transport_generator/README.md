@@ -187,8 +187,9 @@ What changes at a call site:
 
 - A DTO is immutable. Where code changed a field (`note.text = 'x'`) it uses `note.copyWith(text: 'x')`; a list or map of a
   DTO cannot be changed in place, so code builds the list it wants and passes it to the constructor or to `copyWith`.
-- Every constructor parameter is `required`, a nullable one included: there is no default value and no member that may be
-  left out.
+- Every constructor parameter is `required`, a nullable one included, except a member whose catalog entry carries
+  `clientDefault` (OT-CAT-110): that parameter is named and defaults to the constant. The writer still writes the
+  member; a reader still refuses a frame that omits it. A member without the key stays required.
 - An id that was a `String` is a `UuidValue` (`UuidValue.fromString('...')`); a map keyed by a uuid is a `Map<UuidValue, V>`.
 - A date is an `OffsetDateTime`, `LocalDate` or `LocalTime`, a duration a `Duration`, money a `Decimal128`, a 64-bit unsigned
   integer a `Uint64`, and a `json` value a `JsonValue`; none of them is a `DateTime`, a `double` or a `dynamic`.
@@ -206,7 +207,8 @@ dart run tool/embed_spec.dart                         # the spec files for the b
 dart test                                             # the Dart VM (the tests tagged slow are left out)
 dart test -P slow                                     # the wall-clock bounds on large catalogs
 dart test -p chrome --compiler dart2wasm test/generated_objects_vectors_test.dart test/generated_rich_test.dart \
-  test/generated_family_test.dart test/generated_frozen_test.dart test/generated_mapper_refusal_test.dart test/generated_flags_test.dart
+  test/generated_family_test.dart test/generated_frozen_test.dart test/generated_mapper_refusal_test.dart test/generated_flags_test.dart \
+  test/generated_client_defaults_test.dart
 dart test -p chrome test/generated_dart2js_refusal_test.dart
 dart run tool/regenerate_fixtures.dart                # objects and rich, from the specification's catalogs
 dart run bin/generate.dart --config test/fixtures/family.yaml   # family and frozen: catalogs committed here

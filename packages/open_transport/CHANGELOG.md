@@ -6,6 +6,8 @@
   (`idleTimeout` default 30 s, floor 30 s, ceiling 1 h; `keepAliveInterval` default and maximum
   10 s, minimum 1 s). Values outside those bounds are refused before serving or connecting, with no
   silent cap. This slice has no transport binding; the values are for the native binding to apply.
+- `Int128.fromParts` and `Uint128.fromParts` are const constructors so a generated DTO constructor default can name
+  them (OT-CAT-110). Readers and writers still refuse to start under dart2js.
 - Session layer of `spec/session.md` as `package:open_transport/session.dart` (serialization stays in
   `open_transport.dart`, design lock D10): frame codec (1-byte type, shortest QUIC varint length, bounded payload),
   `HELLO` / `AUTHENTICATE` / `AUTHENTICATED` / `REFRESH` / `REFRESHED` / `DRAIN` / `OPEN` / `PROBLEM`, connect checks

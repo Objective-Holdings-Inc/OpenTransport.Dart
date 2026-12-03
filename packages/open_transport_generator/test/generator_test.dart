@@ -124,9 +124,11 @@ void main() {
     late Map<String, String> objects;
     late Map<String, String> rich;
     late Map<String, String> family;
+    late Map<String, String> clientDefaults;
     late Catalog familyCatalog;
     late Catalog richCatalog;
     late Catalog objectsCatalog;
+    late Catalog clientDefaultsCatalog;
 
     setUpAll(() async {
       objectsCatalog = readCatalog(await readSpecFile('objects.catalog.json'));
@@ -137,6 +139,13 @@ void main() {
         File('test/fixtures/catalogs/family.catalog.json').readAsStringSync(),
       );
       family = generateCatalog(familyCatalog, library: 'family');
+      clientDefaultsCatalog = readCatalog(
+        await readSpecFile('client-defaults.catalog.json'),
+      );
+      clientDefaults = generateCatalog(
+        clientDefaultsCatalog,
+        library: 'client_defaults',
+      );
     });
 
     /// The Dart type that a catalog type expression must have, written independently of the emitter.
@@ -217,6 +226,7 @@ void main() {
         ...objects.values,
         ...rich.values,
         ...family.values,
+        ...clientDefaults.values,
       ]) {
         final unit = parseString(content: source).unit;
         for (final cls in unit.declarations.whereType<ClassDeclaration>()) {
@@ -279,6 +289,7 @@ void main() {
         ...objects.values,
         ...rich.values,
         ...family.values,
+        ...clientDefaults.values,
       ]) {
         final unit = parseString(content: source).unit;
         for (final cls in unit.declarations.whereType<ClassDeclaration>()) {
@@ -317,6 +328,7 @@ void main() {
           [
                 ...Directory('test/fixtures/out/objects').listSync(),
                 ...Directory('test/fixtures/out/rich').listSync(),
+                ...Directory('test/fixtures/out/client_defaults').listSync(),
               ]
               .whereType<File>()
               .where((f) => f.path.endsWith('.mapper.dart'))
@@ -342,6 +354,7 @@ void main() {
         ('objects', objects),
         ('rich', rich),
         ('family', family),
+        ('client_defaults', clientDefaults),
       ]) {
         for (final e in files.entries) {
           expect(

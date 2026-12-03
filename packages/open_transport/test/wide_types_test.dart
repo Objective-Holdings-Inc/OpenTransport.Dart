@@ -97,7 +97,18 @@ void main() {
       throwsA(isA<WireException>()),
     );
     expect(Int128.fromInt(-1).compareTo(Int128.fromInt(1)), lessThan(0));
-    expect(Int128.fromInt(-1), Int128.fromParts(-1, -1));
+    expect(Int128.fromInt(-1), const Int128.fromParts(-1, -1));
+  });
+
+  test('Int128.fromParts and Uint128.fromParts are const so a generated constructor default can name them', () {
+    const zero = Int128.fromParts(0, 0);
+    const wide = Int128.fromParts(1, 2);
+    const unsigned = Uint128.fromParts(0, 3);
+    const highBit = Uint64.fromBits(0x80000000 << 32 | 0x0);
+    expect(zero.toBigInt(), BigInt.zero);
+    expect(wide.toBigInt(), (BigInt.one << 64) + BigInt.two);
+    expect(unsigned.toBigInt(), BigInt.from(3));
+    expect(highBit.toString(), '9223372036854775808');
   });
 
   test(
