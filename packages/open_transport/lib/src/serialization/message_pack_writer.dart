@@ -212,6 +212,13 @@ final class MessagePackWriter {
     _buffer[_length++] = 0xc0;
   }
 
+  /// Writes [bytes] as the next value: they are already one encoded MessagePack value (OT-SES-611).
+  void writeEncodedValue(Uint8List bytes) {
+    _reserve(bytes.length);
+    _buffer.setRange(_length, _length + bytes.length, bytes);
+    _length += bytes.length;
+  }
+
   /// Writes a string as a `str` in its shortest header; a string with an unpaired surrogate is
   /// `unpaired-surrogate` and nothing is written (OT-WIRE-024).
   WireReason writeString(String value) {

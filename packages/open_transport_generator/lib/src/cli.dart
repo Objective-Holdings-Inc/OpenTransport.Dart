@@ -43,7 +43,9 @@ Future<int> runGenerator(
   }
   if (args.flag('help')) {
     out
-      ..writeln('Generates Dart types and OpenTransport codecs from a catalog.')
+      ..writeln(
+        'Generates Dart types, OpenTransport codecs and typed session clients from a catalog.',
+      )
       ..writeln()
       ..writeln('Usage: dart run open_transport_generator:generate [options]')
       ..writeln(parser.usage);
@@ -92,7 +94,7 @@ Future<int> runGenerator(
     out.writeln(
       'catalog "${visible(catalog.title)}" ${catalog.apiVersion}: ${catalog.types.length} types, '
       '${catalog.closedUses.length} closed generic uses'
-      '${catalog.serviceCount == 0 ? '' : ', ${catalog.serviceCount} services (not generated: clients are a later release)'}',
+      '${catalog.services.isEmpty ? '' : ', ${catalog.services.length} services'}',
     );
   } on CatalogRefusal catch (e) {
     err.writeln('${visible(config.catalogPath)} is refused:');

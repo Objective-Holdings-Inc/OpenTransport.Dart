@@ -292,6 +292,9 @@ void main() {
         ...clientDefaults.values,
       ]) {
         final unit = parseString(content: source).unit;
+        if (source.contains("import 'package:open_transport/session.dart';")) {
+          continue;
+        }
         for (final cls in unit.declarations.whereType<ClassDeclaration>()) {
           final name = cls.namePart.typeName.lexeme;
           if (name.endsWith('Codec') || name == 'SerializationRefused') {

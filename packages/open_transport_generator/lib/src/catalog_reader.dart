@@ -4,6 +4,7 @@ import 'catalog_model.dart';
 import 'dart_names.dart';
 import 'finding.dart';
 import 'lossless_json.dart';
+import 'service_rules.dart';
 import 'text_safety.dart';
 
 /// The one catalog format minor this reader implements (`catalog.md` OT-CAT-002): format `1.0`.
@@ -249,6 +250,19 @@ final RegExp _wireName = RegExp(r'^[a-z][A-Za-z0-9]*$');
 final RegExp _enumMemberName = RegExp(r'^[A-Za-z][A-Za-z0-9]*$');
 final RegExp _expressionChars = RegExp(r'^[A-Za-z0-9<>,]+$');
 final RegExp _majorMinor = RegExp(r'^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$');
+final RegExp _serviceId = RegExp(r'^[a-z][a-z0-9]*(-[a-z0-9]+)*$');
+final RegExp _roleName = RegExp(r'^[A-Za-z][A-Za-z0-9._-]*$');
+
+const Set<String> _operationShapes = {
+  'unary',
+  'server-stream',
+  'client-stream',
+  'duplex',
+  'push',
+};
+const Set<String> _httpMethods = {'GET', 'DELETE', 'POST', 'PATCH'};
+const Set<String> _transportNames = {'rest', 'websocket', 'webtransport'};
+const Set<int> _problemStatuses = {400, 401, 403, 404, 409, 413, 422, 429, 503};
 
 /// How deep [t] nests collections and generic uses.
 int _nesting(TypeRef t) => switch (t) {
@@ -450,8 +464,9 @@ final class _Reader {
         }
       }
     }
-    if (_findings.isNotEmpty) {
+    if (_findings.values.any((f) => f.code == 'schema')) {
       // A fault of the shape ends the reading, as it does for CatalogCheck: the rules read a document of the right shape.
+      // `invalid-text` is OT-CAT-011, not a shape fault: services still have to be walked so every free-text field is checked.
       throw CatalogRefusal(_findings.values);
     }
     final catalog = _check(
@@ -459,7 +474,7 @@ final class _Reader {
       title,
       apiVersion,
       format ?? '',
-      services is List<Object?> ? services.length : 0,
+      services is List<Object?> ? services : null,
     );
     if (_findings.isNotEmpty) {
       throw CatalogRefusal(_findings.values);
@@ -955,6 +970,464 @@ final class _Reader {
     return values;
   }
 
+  List<RawService> _readServices(List<Object?>? services) {
+    if (services == null) {
+      return const [];
+    }
+    final result = <RawService>[];
+    for (var i = 0; i < services.length; i++) {
+      final parsed = _readService(services[i], pointer('/services', i));
+      if (parsed != null) {
+        result.add(parsed);
+      }
+    }
+    return result;
+  }
+
+  RawService? _readService(Object? value, String path) {
+    final map = _object(
+      value,
+      path,
+      {
+        'id',
+        'pattern',
+        'mount',
+        'security',
+        'hubs',
+        'operations',
+        'description',
+        'obsolete',
+      },
+      {'id', 'hubs', 'operations'},
+    );
+    if (map == null) {
+      return null;
+    }
+    final id = _patternString(
+      map,
+      'id',
+      path,
+      _serviceId,
+      'a service id',
+      code: 'invalid-name',
+    );
+    final hubsValue = map['hubs'];
+    final operationsValue = map['operations'];
+    if (hubsValue is! List<Object?>) {
+      if (map.containsKey('hubs')) {
+        _add('schema', pointer(path, 'hubs'), 'hubs is an array');
+      }
+    }
+    if (operationsValue is! List<Object?>) {
+      if (map.containsKey('operations')) {
+        _add('schema', pointer(path, 'operations'), 'operations is an array');
+      }
+    }
+    if (id == null) {
+      return null;
+    }
+    return RawService(
+      id: id,
+      pattern: _string(map, 'pattern', path, nonEmpty: true),
+      mount: _string(map, 'mount', path, nonEmpty: true),
+      security: _readSecurity(map['security'], pointer(path, 'security')),
+      hubs: [
+        if (hubsValue is List<Object?>)
+          for (var i = 0; i < hubsValue.length; i++)
+            ?_readHub(hubsValue[i], pointer(pointer(path, 'hubs'), i)),
+      ],
+      operations: [
+        if (operationsValue is List<Object?>)
+          for (var i = 0; i < operationsValue.length; i++)
+            ?_readOperation(
+              operationsValue[i],
+              pointer(pointer(path, 'operations'), i),
+            ),
+      ],
+      description: _string(map, 'description', path, nonEmpty: true),
+      obsolete: _string(map, 'obsolete', path, nonEmpty: true),
+      path: path,
+    );
+  }
+
+  RawHub? _readHub(Object? value, String path) {
+    final map = _object(
+      value,
+      path,
+      {
+        'id',
+        'pattern',
+        'security',
+        'record',
+        'operations',
+        'description',
+        'obsolete',
+      },
+      {'id', 'pattern', 'operations'},
+    );
+    if (map == null) {
+      return null;
+    }
+    final id = _patternString(
+      map,
+      'id',
+      path,
+      _serviceId,
+      'a hub id',
+      code: 'invalid-name',
+    );
+    final pattern = _string(map, 'pattern', path, nonEmpty: true);
+    final operationsValue = map['operations'];
+    if (operationsValue is! List<Object?> || operationsValue.isEmpty) {
+      if (map.containsKey('operations')) {
+        _add(
+          'schema',
+          pointer(path, 'operations'),
+          'operations is a non-empty array',
+        );
+      }
+    }
+    if (id == null || pattern == null) {
+      return null;
+    }
+    return RawHub(
+      id: id,
+      pattern: pattern,
+      security: _readSecurity(map['security'], pointer(path, 'security')),
+      record: _readRecord(map['record'], pointer(path, 'record')),
+      operations: [
+        if (operationsValue is List<Object?>)
+          for (var i = 0; i < operationsValue.length; i++)
+            ?_readOperation(
+              operationsValue[i],
+              pointer(pointer(path, 'operations'), i),
+            ),
+      ],
+      description: _string(map, 'description', path, nonEmpty: true),
+      obsolete: _string(map, 'obsolete', path, nonEmpty: true),
+      path: path,
+    );
+  }
+
+  RecordDecl? _readRecord(Object? value, String path) {
+    if (value == null) {
+      return null;
+    }
+    final map = _object(value, path, {'type', 'patch'}, {'type', 'patch'});
+    if (map == null) {
+      return null;
+    }
+    final type = _patternString(
+      map,
+      'type',
+      path,
+      _typeName,
+      'a type name',
+      code: 'invalid-type-name',
+    );
+    final patch = _patternString(
+      map,
+      'patch',
+      path,
+      _typeName,
+      'a type name',
+      code: 'invalid-type-name',
+    );
+    if (type == null || patch == null) {
+      return null;
+    }
+    return RecordDecl(type: type, patch: patch);
+  }
+
+  SecurityDecl? _readSecurity(Object? value, String path) {
+    if (value == null) {
+      return null;
+    }
+    final map = _object(value, path, {'roles'}, {'roles'});
+    if (map == null) {
+      return null;
+    }
+    final rolesValue = map['roles'];
+    if (rolesValue is! List<Object?>) {
+      _add('schema', pointer(path, 'roles'), 'roles is an array');
+      return null;
+    }
+    final roles = <String>[];
+    final seen = <String>{};
+    for (var i = 0; i < rolesValue.length; i++) {
+      final role = rolesValue[i];
+      if (role is! String || !_roleName.hasMatch(role)) {
+        _add(
+          'invalid-name',
+          pointer(pointer(path, 'roles'), i),
+          'a role name was expected',
+        );
+        continue;
+      }
+      if (!seen.add(role)) {
+        _add('schema', pointer(path, 'roles'), 'roles are unique');
+      }
+      roles.add(role);
+    }
+    return SecurityDecl(roles: roles);
+  }
+
+  RawOperation? _readOperation(Object? value, String path) {
+    final map = _object(
+      value,
+      path,
+      {
+        'name',
+        'pattern',
+        'shape',
+        'method',
+        'transports',
+        'parameters',
+        'request',
+        'response',
+        'problems',
+        'summary',
+        'description',
+        'obsolete',
+      },
+      {
+        'name',
+        'pattern',
+        'shape',
+        'method',
+        'transports',
+        'parameters',
+        'response',
+        'problems',
+      },
+    );
+    if (map == null) {
+      return null;
+    }
+    final name = _patternString(
+      map,
+      'name',
+      path,
+      _typeName,
+      'an operation name',
+      code: 'invalid-name',
+    );
+    if (!map.containsKey('pattern') || map['pattern'] is! String) {
+      if (map.containsKey('pattern')) {
+        _add('schema', pointer(path, 'pattern'), 'a string was expected');
+      }
+    }
+    final pattern = map['pattern'] is String ? map['pattern']! as String : '';
+    final shape = _enumString(map, 'shape', path, _operationShapes);
+    final method = _enumString(map, 'method', path, _httpMethods);
+    final transports = _readTransports(
+      map['transports'],
+      pointer(path, 'transports'),
+    );
+    final parameters = _readPathParameters(
+      map['parameters'],
+      pointer(path, 'parameters'),
+    );
+    final response = _typeText(map, 'response', path);
+    final problems = _readProblems(map['problems'], pointer(path, 'problems'));
+    if (name == null || shape == null || method == null || response == null) {
+      return null;
+    }
+    return RawOperation(
+      name: name,
+      pattern: pattern,
+      shape: shape,
+      method: method,
+      transports: transports,
+      parameters: parameters,
+      requestText: _typeText(map, 'request', path),
+      responseText: response,
+      problems: problems,
+      summary: _string(map, 'summary', path, nonEmpty: true),
+      description: _string(map, 'description', path, nonEmpty: true),
+      obsolete: _string(map, 'obsolete', path, nonEmpty: true),
+      path: path,
+    );
+  }
+
+  List<String> _readTransports(Object? value, String path) {
+    if (value is! List<Object?> || value.isEmpty) {
+      if (value != null) {
+        _add('schema', path, 'transports is a non-empty array');
+      }
+      return const [];
+    }
+    final transports = <String>[];
+    final seen = <String>{};
+    for (var i = 0; i < value.length; i++) {
+      final item = value[i];
+      if (item is! String || !_transportNames.contains(item)) {
+        _add(
+          'schema',
+          pointer(path, i),
+          'a transport is rest, websocket or webtransport',
+        );
+        continue;
+      }
+      if (!seen.add(item)) {
+        _add('invalid-transports', path, 'transports are unique');
+      }
+      transports.add(item);
+    }
+    return transports;
+  }
+
+  List<int> _readProblems(Object? value, String path) {
+    if (value is! List<Object?>) {
+      if (value != null) {
+        _add('schema', path, 'problems is an array');
+      }
+      return const [];
+    }
+    final problems = <int>[];
+    final seen = <int>{};
+    for (var i = 0; i < value.length; i++) {
+      final item = value[i];
+      if (item is! BigInt ||
+          item > BigInt.from(0x7fffffff) ||
+          !_problemStatuses.contains(item.toInt())) {
+        _add(
+          'schema',
+          pointer(path, i),
+          'a problem status is 400, 401, 403, 404, 409, 413, 422, 429 or 503',
+        );
+        continue;
+      }
+      final status = item.toInt();
+      if (!seen.add(status)) {
+        _add('schema', path, 'problems are unique');
+      }
+      problems.add(status);
+    }
+    return problems;
+  }
+
+  List<RawPathParameter> _readPathParameters(Object? value, String path) {
+    if (value is! List<Object?>) {
+      if (value != null) {
+        _add('schema', path, 'parameters is an array');
+      }
+      return const [];
+    }
+    final parameters = <RawPathParameter>[];
+    for (var i = 0; i < value.length; i++) {
+      final itemPath = pointer(path, i);
+      final map = _object(
+        value[i],
+        itemPath,
+        {'name', 'type', 'description'},
+        {'name', 'type'},
+      );
+      if (map == null) {
+        continue;
+      }
+      final name = _patternString(
+        map,
+        'name',
+        itemPath,
+        _wireName,
+        'a path parameter name',
+        code: 'invalid-name',
+      );
+      final type = _typeText(map, 'type', itemPath);
+      if (name == null || type == null) {
+        continue;
+      }
+      parameters.add(
+        RawPathParameter(
+          name: name,
+          typeText: type,
+          description: _string(map, 'description', itemPath, nonEmpty: true),
+        ),
+      );
+    }
+    return parameters;
+  }
+
+  String? _patternString(
+    Map<String, Object?> map,
+    String key,
+    String path,
+    RegExp pattern,
+    String expected, {
+    String code = 'schema',
+  }) {
+    final value = _string(map, key, path, nonEmpty: true);
+    if (value == null) {
+      return null;
+    }
+    if (!pattern.hasMatch(value)) {
+      _add(code, pointer(path, key), '$expected was expected');
+      return null;
+    }
+    return value;
+  }
+
+  String? _enumString(
+    Map<String, Object?> map,
+    String key,
+    String path,
+    Set<String> allowed,
+  ) {
+    final value = _string(map, key, path);
+    if (value == null) {
+      return null;
+    }
+    if (!allowed.contains(value)) {
+      _add(
+        'schema',
+        pointer(path, key),
+        '$key is one of ${allowed.join(', ')}',
+      );
+      return null;
+    }
+    return value;
+  }
+
+  List<(TypeRef, String)> _serviceTypeRoots(List<RawService> services) {
+    final roots = <(TypeRef, String)>[];
+    void addText(String? text, String path) {
+      if (text == null) {
+        return;
+      }
+      final type = _resolve(text, path, const {});
+      if (type != null) {
+        roots.add((type, path));
+      }
+    }
+
+    for (final service in services) {
+      for (final operation in service.operations) {
+        addText(operation.requestText, pointer(operation.path, 'request'));
+        addText(operation.responseText, pointer(operation.path, 'response'));
+        for (var i = 0; i < operation.parameters.length; i++) {
+          addText(
+            operation.parameters[i].typeText,
+            '${pointer(pointer(operation.path, 'parameters'), i)}/type',
+          );
+        }
+      }
+      for (final hub in service.hubs) {
+        for (final operation in hub.operations) {
+          addText(operation.requestText, pointer(operation.path, 'request'));
+          addText(operation.responseText, pointer(operation.path, 'response'));
+          for (var i = 0; i < operation.parameters.length; i++) {
+            addText(
+              operation.parameters[i].typeText,
+              '${pointer(pointer(operation.path, 'parameters'), i)}/type',
+            );
+          }
+        }
+      }
+    }
+    return roots;
+  }
+
   // ---- rules ----
 
   late Map<String, _RawType> _byName;
@@ -964,7 +1437,7 @@ final class _Reader {
     String title,
     String apiVersion,
     String format,
-    int serviceCount,
+    List<Object?>? servicesJson,
   ) {
     _byName = {};
     final seen = <String, String>{};
@@ -1054,26 +1527,48 @@ final class _Reader {
     _checkSubtypesAreCases(types, parents);
     _checkParameters(types);
     _checkClientDefaults(types, memberTypes);
+    final beforeServices = _findings.length;
+    final rawServices = _readServices(servicesJson);
+    var uses = const <DeclRef>[];
+    var services = const <ServiceDecl>[];
+    // CatalogCheck returns after schema and free-text faults and does not run
+    // ServiceRules. A clientDefault finding is a later rule: services still run.
+    if (_findings.length == beforeServices) {
+      final extraRoots = _serviceTypeRoots(rawServices);
+      uses = _closeGenerics(types, parents, memberTypes, extraRoots);
+      for (final t in types) {
+        if (_byName[t.name] != t) {
+          continue;
+        }
+        if (!t.isEnum) {
+          final resolved = memberTypes[t.name];
+          if (resolved == null || t.members.any((m) => resolved[m] == null)) {
+            continue;
+          }
+        }
+        decls[t.name] = _decl(
+          t,
+          parents[t.name],
+          memberTypes[t.name] ?? const {},
+        );
+      }
+      services = ServiceRules(
+        _add,
+        (text, path) => _resolve(text, path, const {}),
+        (name) => decls[name],
+        decls.keys,
+      ).run(rawServices);
+      _checkClientDefaultReach(types, parents, memberTypes, services, uses);
+    }
     if (_findings.isNotEmpty) {
       return null;
-    }
-    final uses = _closeGenerics(types, parents, memberTypes);
-    if (_findings.isNotEmpty) {
-      return null;
-    }
-    for (final t in types) {
-      decls[t.name] = _decl(
-        t,
-        parents[t.name],
-        memberTypes[t.name] ?? const {},
-      );
     }
     return Catalog(
       title: title,
       apiVersion: apiVersion,
       format: format,
       types: [for (final t in types) decls[t.name]!],
-      serviceCount: serviceCount,
+      services: services,
       closedUses: uses,
     );
   }
@@ -1230,7 +1725,7 @@ final class _Reader {
   }
 
   /// OT-CAT-110: a `clientDefault` is one constant of an eligible slot. OT-CAT-111 (request-only
-  /// reachability) walks services; this reader does not, and `CatalogCheck` owns those codes.
+  /// reachability) is [_checkClientDefaultReach], after the services are read.
   void _checkClientDefaults(
     List<_RawType> types,
     Map<String, Map<_RawMember, TypeRef?>> memberTypes,
@@ -1401,6 +1896,75 @@ final class _Reader {
   };
 
   String _article(String word) => 'aeiouAEIOU'.contains(word[0]) ? 'an' : 'a';
+
+  /// OT-CAT-111: a `clientDefault` is allowed only on a type reachable from a request and not from a read.
+  void _checkClientDefaultReach(
+    List<_RawType> types,
+    Map<String, DeclRef?> parents,
+    Map<String, Map<_RawMember, TypeRef?>> memberTypes,
+    List<ServiceDecl> services,
+    List<DeclRef> closedUses,
+  ) {
+    final marked = <({_RawType owner, _RawMember member})>[];
+    for (final t in types) {
+      if (_byName[t.name] != t || t.isEnum) {
+        continue;
+      }
+      for (final m in t.members) {
+        if (m.hasClientDefault) {
+          marked.add((owner: t, member: m));
+        }
+      }
+    }
+    if (marked.isEmpty) {
+      return;
+    }
+    final walk = _ReachWalk(_byName, parents, memberTypes);
+    for (final service in services) {
+      service.operations.forEach(walk.consider);
+      for (final hub in service.hubs) {
+        final record = hub.record;
+        if (record != null) {
+          walk
+            ..rootName(record.patch, request: true)
+            ..rootName(record.type, request: false);
+        }
+        hub.operations.forEach(walk.consider);
+      }
+    }
+    for (final use in closedUses) {
+      walk.walk(use, asValue: true, request: false, depth: 0);
+    }
+    if (walk.limited) {
+      _add(
+        'generic-instantiation-limit',
+        '/types',
+        'the client-default reachability walk hit its bound and stopped, so every clientDefault is treated as reachable from a read (OT-CAT-111)',
+      );
+      for (final t in types) {
+        if (t.isObject || t.isUnion) {
+          walk.readNames.add(t.name);
+        }
+      }
+    }
+    for (final item in marked) {
+      final path = pointer(item.member.path, 'clientDefault');
+      final label = "'${item.owner.name}.${item.member.name}'";
+      if (walk.readNames.contains(item.owner.name)) {
+        _add(
+          'client-default-on-read',
+          path,
+          "$label has a clientDefault and '${item.owner.name}' is reachable from a response, a push, a record, or a closed use, so a generated client would hide a missing member (OT-CAT-111)",
+        );
+      } else if (!walk.requestNames.contains(item.owner.name)) {
+        _add(
+          'client-default-not-request',
+          path,
+          "$label has a clientDefault and '${item.owner.name}' is not reachable from a request or a parameter (OT-CAT-111)",
+        );
+      }
+    }
+  }
 
   // ---- type expressions ----
 
@@ -2101,6 +2665,7 @@ final class _Reader {
     List<_RawType> types,
     Map<String, DeclRef?> parents,
     Map<String, Map<_RawMember, TypeRef?>> memberTypes,
+    List<(TypeRef, String)> extraRoots,
   ) {
     void uses(TypeRef t, void Function(DeclRef) add) {
       switch (t) {
@@ -2187,16 +2752,16 @@ final class _Reader {
     }
 
     final closed = <String, DeclRef>{};
+    void root(TypeRef type, String path) => uses(
+      type,
+      (u) => _close(u, path, templates, parents, memberTypes, closed, uses),
+    );
     for (final t in types) {
       if (_byName[t.name] != t ||
           t.isEnum ||
           (t.isObject && t.parameters.isNotEmpty)) {
         continue;
       }
-      void root(TypeRef type, String path) => uses(
-        type,
-        (u) => _close(u, path, templates, parents, memberTypes, closed, uses),
-      );
       final parent = parents[t.name];
       if (parent != null) {
         root(parent, pointer(t.path, 'parent'));
@@ -2208,13 +2773,15 @@ final class _Reader {
         }
       }
     }
+    for (final (type, path) in extraRoots) {
+      root(type, path);
+    }
     _closeEntries(templates, parents, memberTypes, closed, uses);
     return [for (final key in closed.keys.toList()..sort()) closed[key]!];
   }
 
   /// The entries of `closedUses` (OT-CAT-004): each a closed use of a template, in order, unique, and not already named
-  /// or reached by the rest of the catalog. A use that only an operation names cannot be seen here, because the
-  /// services are not read; `CatalogCheck` finds that redundancy.
+  /// or reached by the rest of the catalog, including the types operations name.
   void _closeEntries(
     Map<String, _RawType> templates,
     Map<String, DeclRef?> parents,
@@ -2375,4 +2942,200 @@ final class _StringSlot extends _ClientDefaultSlot {
 final class _EnumSlot extends _ClientDefaultSlot {
   const _EnumSlot(this.decl);
   final _RawType decl;
+}
+
+/// OT-CAT-111 request and read sets. A union reached as a parent does not pull its cases; a union
+/// reached as a value does.
+final class _ReachWalk {
+  _ReachWalk(this._byName, this._parents, this._memberTypes);
+
+  final Map<String, _RawType> _byName;
+  final Map<String, DeclRef?> _parents;
+  final Map<String, Map<_RawMember, TypeRef?>> _memberTypes;
+  final Set<String> _expanded = {};
+  int _steps = 0;
+
+  final Set<String> requestNames = {};
+  final Set<String> readNames = {};
+  bool limited = false;
+
+  void consider(OperationDecl operation) {
+    final request = operation.shape != 'push';
+    walk(operation.response, asValue: true, request: false, depth: 0);
+    final body = operation.request;
+    if (body != null) {
+      walk(body, asValue: true, request: request, depth: 0);
+    }
+    for (final parameter in operation.parameters) {
+      walk(parameter.type, asValue: true, request: request, depth: 0);
+    }
+  }
+
+  void rootName(String name, {required bool request}) {
+    walk(DeclRef(name), asValue: true, request: request, depth: 0);
+  }
+
+  void walk(
+    TypeRef expression, {
+    required bool asValue,
+    required bool request,
+    required int depth,
+  }) {
+    if (limited) {
+      return;
+    }
+    if (depth > _maxNesting ||
+        expression.toString().length > _maxExpressionLength) {
+      limited = true;
+      return;
+    }
+    _steps++;
+    if (_steps > 8192) {
+      limited = true;
+      return;
+    }
+    switch (expression) {
+      case ListRef(:final item):
+        walk(item, asValue: true, request: request, depth: depth + 1);
+      case MapRef(:final value):
+        walk(value, asValue: true, request: request, depth: depth + 1);
+      case NullableRef(:final item):
+        walk(item, asValue: true, request: request, depth: depth + 1);
+      case KindRef() || ParamRef():
+        return;
+      case DeclRef(:final name, :final args):
+        _walkNamed(
+          name,
+          args,
+          asValue: asValue,
+          request: request,
+          depth: depth,
+        );
+    }
+  }
+
+  void _walkNamed(
+    String name,
+    List<TypeRef> args, {
+    required bool asValue,
+    required bool request,
+    required int depth,
+  }) {
+    final decl = _byName[name];
+    if (decl == null || decl.isEnum) {
+      return;
+    }
+    if (decl.isUnion) {
+      if (args.isEmpty) {
+        _walkUnion(decl, asValue: asValue, request: request, depth: depth);
+      }
+      return;
+    }
+    _walkObject(decl, DeclRef(name, args), request: request, depth: depth);
+  }
+
+  void _walkObject(
+    _RawType obj,
+    DeclRef named, {
+    required bool request,
+    required int depth,
+  }) {
+    if (!_expanded.add('${_side(request)}obj:$named') || limited) {
+      return;
+    }
+    _names(request).add(obj.name);
+    if (obj.parameters.length != named.args.length) {
+      return;
+    }
+    final bound = {
+      for (var i = 0; i < obj.parameters.length; i++)
+        obj.parameters[i]: named.args[i],
+    };
+    final members = _memberTypes[obj.name];
+    if (members != null) {
+      for (final member in obj.members) {
+        final type = members[member];
+        if (type != null) {
+          walk(
+            type.substitute(bound),
+            asValue: true,
+            request: request,
+            depth: depth + 1,
+          );
+          if (limited) {
+            return;
+          }
+        }
+      }
+    }
+    final parent = _parents[obj.name];
+    if (parent != null) {
+      walk(
+        parent.substitute(bound),
+        asValue: false,
+        request: request,
+        depth: depth + 1,
+      );
+    }
+  }
+
+  void _walkUnion(
+    _RawType union, {
+    required bool asValue,
+    required bool request,
+    required int depth,
+  }) {
+    final side = _side(request);
+    if (asValue) {
+      if (!_expanded.add('${side}uval:${union.name}')) {
+        return;
+      }
+      _names(request).add(union.name);
+      _walkUnionMembers(union, request: request, depth: depth);
+      for (final c in union.cases) {
+        walk(
+          DeclRef(c.type),
+          asValue: true,
+          request: request,
+          depth: depth + 1,
+        );
+        if (limited) {
+          return;
+        }
+      }
+      return;
+    }
+    if (!_expanded.add('${side}upar:${union.name}')) {
+      return;
+    }
+    _names(request).add(union.name);
+    _walkUnionMembers(union, request: request, depth: depth);
+  }
+
+  void _walkUnionMembers(
+    _RawType union, {
+    required bool request,
+    required int depth,
+  }) {
+    if (!_expanded.add('${_side(request)}umem:${union.name}')) {
+      return;
+    }
+    final members = _memberTypes[union.name];
+    if (members == null) {
+      return;
+    }
+    for (final member in union.members) {
+      final type = members[member];
+      if (type != null) {
+        walk(type, asValue: true, request: request, depth: depth + 1);
+        if (limited) {
+          return;
+        }
+      }
+    }
+  }
+
+  Set<String> _names(bool request) => request ? requestNames : readNames;
+
+  static String _side(bool request) => request ? 'req:' : 'read:';
 }

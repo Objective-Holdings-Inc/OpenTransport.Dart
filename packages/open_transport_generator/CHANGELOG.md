@@ -2,15 +2,21 @@
 
 ## 0.1.0
 
+- Typed session clients from the catalog's `services`: one `final` class per service and hub over
+  `package:open_transport/session.dart` (`SessionClient.openCall` / `openClientChannel`). Unary methods return
+  `Future<TResponse>`, server-stream `Stream<T>`, client-stream and duplex typed handles, a record hub a typed handle
+  (snapshot, `changes`, `edit`), pushes a sealed `{Hub}HubPush` hierarchy, and problems `{Library}Problem` wrapping
+  the session `Problem`. REST-only operations are omitted. The C# Notes `catalog.json` was not on
+  OpenTransport.NET `wp/s7f-hub-generator`; the fixture is `test/fixtures/catalogs/desk.catalog.json` (CatalogCheck
+  clean). Generated clients depend only on the abstract session API.
 - A catalog `clientDefault` (OT-CAT-110) on an eligible request-only member becomes a named constructor default on the
   generated DTO (`this.x = <literal>`, not `required`): boolean, the ten integer kinds, a plain enum as `Type.caseName`,
   a string as an escaped single-quoted literal, or `null` of a nullable of those. The field stays `final`. The writer
   still writes the member; the reader still requires it. A member without the key stays `required`. Integers above 2^53
   use the existing two 32-bit halves, which are compile-time constants; `uint64` is `const Uint64.fromBits(...)`,
   `int128`/`uint128` are `const Type.fromParts(...)`. The catalog reader reports the OT-CAT-110 codes of
-  `refusals.json`; OT-CAT-111 (`client-default-on-read`, `client-default-not-request`) stays with `CatalogCheck`, which
-  walks services. The fixture is `conformance/catalog/client-defaults.catalog.json` (`Draft.literal` is
-  `say "hi" \\ $ {x} café`).
+  `refusals.json` and OT-CAT-111 (`client-default-on-read`, `client-default-not-request`) by walking services. The
+  fixture is `conformance/catalog/client-defaults.catalog.json` (`Draft.literal` is `say "hi" \\ $ {x} café`).
 - First release, phase 1 of the Dart generator: types and codecs from an OpenTransport catalog (format 1.0). One command,
   `dart run open_transport_generator:generate --config open_transport.yaml`, one config file (`catalog`, `output`, `library`,
   `build_runner`; no wire option), deterministic output (a second run changes nothing), loud errors (the codes of

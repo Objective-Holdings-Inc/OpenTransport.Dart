@@ -1,6 +1,5 @@
 // OT-CAT-110: a `clientDefault` is a named constructor default on the generated DTO. The writer still writes the
-// member; the reader still requires it. OT-CAT-111 (request-only) walks services; this generator does not read
-// services, and CatalogCheck owns those codes.
+// member; the reader still requires it. OT-CAT-111 (request-only) walks services.
 @TestOn('vm')
 library;
 
@@ -65,8 +64,10 @@ void main() {
   test('a child forwards an inherited clientDefault with super and a default', () {
     final catalog = readCatalog(
       catalogOf(
+        '${object('Ack', '')},'
         '${object('Base', member('flag', 'boolean', 0, extra: ',"clientDefault":true'), extra: '"abstract":true,')},'
         '${object('Kid', '', extra: '"parent":"Base",')}',
+        services: requestService('Kid'),
       ),
     );
     final files = generateCatalog(catalog, library: 'api');
@@ -107,6 +108,7 @@ void main() {
       catalogOf(
         '${object('Ack', '')},'
         '${object('Wide', [member('big', 'int64', 0, extra: ',"clientDefault":9007199254740993'), member('high', 'uint64', 1, extra: ',"clientDefault":9223372036854775808'), member('lo', 'int128', 2, extra: ',"clientDefault":0'), member('uhi', 'uint128', 3, extra: ',"clientDefault":0')].join(','))}',
+        services: requestService('Wide'),
       ),
     );
     final source = generateCatalog(catalog, library: 'api')['wide.dart']!;

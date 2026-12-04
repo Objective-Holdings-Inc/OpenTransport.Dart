@@ -1,0 +1,926 @@
+import 'catalog_model.dart';
+import 'dart_names.dart';
+import 'finding.dart';
+
+/// The kinds of a path parameter that need no declared type (OT-CAT-062).
+const Set<String> pathKinds = {
+  'int8',
+  'int16',
+  'int32',
+  'int64',
+  'int128',
+  'uint8',
+  'uint16',
+  'uint32',
+  'uint64',
+  'uint128',
+  'boolean',
+  'string',
+  'uuid',
+  'date',
+  'time',
+  'datetime',
+};
+
+/// The transport lists OT-CAT-061 allows, in this order.
+const List<List<String>> transportSets = [
+  ['rest'],
+  ['rest', 'websocket', 'webtransport'],
+  ['websocket', 'webtransport'],
+];
+
+final RegExp _pathPattern = RegExp(
+  r'^([A-Za-z0-9][A-Za-z0-9._-]*|\{[a-z][A-Za-z0-9]*\})(/([A-Za-z0-9][A-Za-z0-9._-]*|\{[a-z][A-Za-z0-9]*\}))*$',
+);
+
+final RegExp _mountPattern = RegExp(
+  r'^\.?[A-Za-z0-9][A-Za-z0-9._-]*(/\.?[A-Za-z0-9][A-Za-z0-9._-]*)*$',
+);
+
+final RegExp _pathParam = RegExp(r'\{([a-z][A-Za-z0-9]*)\}');
+
+/// The route with every `{name}` replaced by `{}`; literals keep their case.
+String routeNormalize(String route) => route.replaceAll(_pathParam, '{}');
+
+/// The route as a template, folded to lower case.
+String routeFold(String route) => routeNormalize(route).toLowerCase();
+
+/// The names of the `{name}` parameters of a route, in order.
+List<String> routeNames(String route) => [
+  for (final m in _pathParam.allMatches(route)) m.group(1)!,
+];
+
+/// Joins non-empty path segments with `/`.
+String joinPath(Iterable<String?> segments) =>
+    segments.where((s) => s != null && s.isNotEmpty).join('/');
+
+/// Members C# or Dart define on every object (OT-CAT-092), as lowered names.
+const Set<String> catalogReservedMemberNames = {
+  'equals',
+  'getHashCode',
+  'toString',
+  'getType',
+  'referenceEquals',
+  'memberwiseClone',
+  'finalize',
+  'equalityContract',
+  'deconstruct',
+  'printMembers',
+  'hashCode',
+  'runtimeType',
+  'noSuchMethod',
+  'copyWith',
+  'identical',
+  'print',
+};
+
+/// The core type identifiers of Dart that a lowered operation name must not hide (OT-CAT-093).
+const Set<String> dartCoreTypeIdentifiers = {
+  'bool',
+  'double',
+  'dynamic',
+  'int',
+  'num',
+};
+
+/// The reserved words of Dart plus `await` and `yield` (OT-CAT-093).
+const Set<String> dartReservedWords = {
+  'assert',
+  'await',
+  'break',
+  'case',
+  'catch',
+  'class',
+  'const',
+  'continue',
+  'default',
+  'do',
+  'else',
+  'enum',
+  'extends',
+  'false',
+  'final',
+  'finally',
+  'for',
+  'if',
+  'in',
+  'is',
+  'new',
+  'null',
+  'rethrow',
+  'return',
+  'super',
+  'switch',
+  'this',
+  'throw',
+  'true',
+  'try',
+  'var',
+  'void',
+  'while',
+  'with',
+  'yield',
+};
+
+/// The rules of spec/catalog.md sections 7 and 8 over the services of a shape-valid catalog.
+final class ServiceRules {
+  /// Creates the rules.
+  ServiceRules(this._add, this._resolve, this._typeOf, this._declaredNames);
+
+  final void Function(String code, String path, String message) _add;
+  final TypeRef? Function(String text, String path) _resolve;
+  final TypeDecl? Function(String name) _typeOf;
+  final Iterable<String> _declaredNames;
+
+  final Map<String, String> _composedPaths = {};
+  final Map<String, String> _foldedPaths = {};
+  final Map<String, String> _mounts = {};
+  final List<(String name, String path)> _clientNames = [];
+  final Set<String> _serviceIds = {};
+  final Set<String> _reservedRoutes = {};
+
+  /// Runs every service rule and returns the services when the document is still usable.
+  List<ServiceDecl> run(List<RawService> services) {
+    for (final service in services) {
+      for (final hub in service.hubs) {
+        _reservedRoutes.add(
+          routeFold(joinPath([service.pattern, hub.pattern, 'client'])),
+        );
+      }
+    }
+
+    final ids = <String, String>{};
+    final decls = <ServiceDecl>[];
+    for (final service in services) {
+      if (!ids.containsKey(service.id)) {
+        ids[service.id] = service.path;
+      } else {
+        _add(
+          'duplicate-service-id',
+          pointer(service.path, 'id'),
+          "the service id '${service.id}' is already used at ${ids[service.id]}",
+        );
+      }
+      decls.add(_checkService(service));
+    }
+    _checkMountsAgainstPaths();
+    _checkGeneratedNames();
+    return decls;
+  }
+
+  void _checkMountsAgainstPaths() {
+    final folded = <String, String>{};
+    for (final entry in _composedPaths.entries) {
+      folded.putIfAbsent(routeFold(entry.key), () => entry.value);
+    }
+    for (final mount in _mounts.entries) {
+      for (final route in [mount.key, '${mount.key}-ws']) {
+        final restPath = folded[routeFold(route)];
+        if (restPath != null) {
+          _add(
+            'duplicate-mount',
+            pointer(mount.value, 'mount'),
+            "the route '$route' of the session at '${mount.key}' is also the REST path of $restPath, compared without regard to case (OT-CAT-070)",
+          );
+        }
+      }
+    }
+  }
+
+  void _checkGeneratedNames() {
+    final seen = <String, String>{};
+    for (final name in _declaredNames) {
+      seen.putIfAbsent(name.toLowerCase(), () => "the type '$name'");
+    }
+    for (final (name, path) in _clientNames) {
+      final key = name.toLowerCase();
+      final other = seen[key];
+      if (other != null) {
+        _add(
+          'generated-name-collision',
+          path,
+          "the generated client name '$name' is already the name (in any case) of $other (OT-CAT-091)",
+        );
+      } else {
+        seen[key] = 'the client generated at $path';
+      }
+    }
+  }
+
+  ServiceDecl _checkService(RawService service) {
+    final path = service.path;
+    final servicePattern = service.pattern;
+    if (servicePattern != null && !_pathPattern.hasMatch(servicePattern)) {
+      _add(
+        'invalid-pattern',
+        pointer(path, 'pattern'),
+        "'$servicePattern' is not a path pattern (OT-CAT-070)",
+      );
+    }
+    final mount = service.mount;
+    if (mount != null && !_mountPattern.hasMatch(mount)) {
+      _add(
+        'invalid-pattern',
+        pointer(path, 'mount'),
+        "'$mount' is not a relative path of literal segments with no leading or trailing '/' (OT-CAT-070)",
+      );
+    }
+    if (mount != null) {
+      for (final route in [mount, '$mount-ws']) {
+        String? otherKey;
+        String? otherPath;
+        for (final existing in _mounts.entries) {
+          if (existing.value == path) {
+            continue;
+          }
+          if (routeFold(existing.key) == routeFold(route) ||
+              routeFold('${existing.key}-ws') == routeFold(route)) {
+            otherKey = existing.key;
+            otherPath = existing.value;
+            break;
+          }
+        }
+        if (otherKey != null) {
+          _add(
+            'duplicate-mount',
+            pointer(path, 'mount'),
+            "the mount '$mount' collides with the mount '$otherKey' of $otherPath on the route '$route', compared without regard to case: the server cannot route two services to one endpoint (OT-CAT-070)",
+          );
+          break;
+        }
+      }
+      _mounts.putIfAbsent(mount, () => path);
+    }
+    if (_serviceIds.add(service.id)) {
+      _clientNames.add(('${pascal(service.id)}Client', pointer(path, 'id')));
+    }
+    var sessionOperations = 0;
+    final names = <String, String>{};
+    final operations = <OperationDecl>[];
+    for (final operation in service.operations) {
+      sessionOperations += _checkOperation(
+        operation,
+        servicePattern,
+        null,
+        inHub: false,
+        names: names,
+        clientName: '${pascal(service.id)}Client',
+      );
+      operations.add(_operationDecl(operation, servicePattern, null));
+    }
+    final hubIds = <String, String>{};
+    final hubs = <HubDecl>[];
+    for (final hub in service.hubs) {
+      final hubPath = hub.path;
+      if (hubIds.containsKey(hub.id)) {
+        _add(
+          'duplicate-hub-id',
+          pointer(hubPath, 'id'),
+          "the hub id '${hub.id}' is already used at ${hubIds[hub.id]}",
+        );
+      } else {
+        hubIds[hub.id] = hubPath;
+        _clientNames.add((
+          '${pascal(hub.id)}HubClient',
+          pointer(hubPath, 'id'),
+        ));
+      }
+      final hubPattern = hub.pattern;
+      if (_reservedRoutes.contains(
+        routeFold(joinPath([servicePattern, hubPattern])),
+      )) {
+        _add(
+          'reserved-pattern',
+          pointer(hubPath, 'pattern'),
+          "the hub root '${joinPath([servicePattern, hubPattern])}' is the route of the client channel of another hub, which is reserved (OT-CAT-061)",
+        );
+      }
+      if (!_pathPattern.hasMatch(hubPattern)) {
+        _add(
+          'invalid-pattern',
+          pointer(hubPath, 'pattern'),
+          "'$hubPattern' is not a path pattern (OT-CAT-070)",
+        );
+      }
+      final hubNames = <String, String>{};
+      final hubOperations = <OperationDecl>[];
+      for (final operation in hub.operations) {
+        sessionOperations += _checkOperation(
+          operation,
+          servicePattern,
+          hubPattern,
+          inHub: true,
+          names: hubNames,
+          clientName: '${pascal(hub.id)}HubClient',
+        );
+        hubOperations.add(
+          _operationDecl(operation, servicePattern, hubPattern),
+        );
+      }
+      if (hub.record != null) {
+        _checkRecord(hub);
+      }
+      hubs.add(
+        HubDecl(
+          id: hub.id,
+          pattern: hub.pattern,
+          security: hub.security,
+          record: hub.record,
+          operations: hubOperations,
+          description: hub.description,
+          obsolete: hub.obsolete,
+          path: hub.path,
+        ),
+      );
+    }
+    if (sessionOperations > 0 && mount == null) {
+      _add(
+        'mount-required',
+        path,
+        "service '${service.id}' has $sessionOperations operation(s) on the session transports and declares no mount (OT-CAT-061)",
+      );
+    }
+    return ServiceDecl(
+      id: service.id,
+      pattern: service.pattern,
+      mount: service.mount,
+      security: service.security,
+      hubs: hubs,
+      operations: operations,
+      description: service.description,
+      obsolete: service.obsolete,
+      path: service.path,
+    );
+  }
+
+  int _checkOperation(
+    RawOperation operation,
+    String? servicePattern,
+    String? hubPattern, {
+    required bool inHub,
+    required Map<String, String> names,
+    required String clientName,
+  }) {
+    final path = operation.path;
+    final name = operation.name;
+    final folded = name.toLowerCase();
+    final sameName = names[folded];
+    if (sameName != null) {
+      _add(
+        sameName == name ? 'duplicate-operation-name' : 'name-case-collision',
+        pointer(path, 'name'),
+        sameName == name
+            ? "the operation name '$name' is used twice in one scope"
+            : "the operation name '$name' differs from '$sameName' only in case: both would be one method name in generated code (OT-CAT-010)",
+      );
+    } else {
+      names[folded] = name;
+    }
+    _checkOperationName(name, pointer(path, 'name'), clientName);
+    final pattern = operation.pattern;
+    if (pattern.isNotEmpty && !_pathPattern.hasMatch(pattern)) {
+      _add(
+        'invalid-pattern',
+        pointer(path, 'pattern'),
+        "'$pattern' is not a path pattern (OT-CAT-070)",
+      );
+    }
+    final composed = joinPath([servicePattern, hubPattern, pattern]);
+    _checkComposedPath(composed, path);
+    if (!inHub && operation.shape == 'push') {
+      _add(
+        'push-outside-hub',
+        pointer(path, 'shape'),
+        "'$name' is a push operation of a service: a push travels on the client channel of a hub, so it is declared in a hub (OT-CAT-061)",
+      );
+    }
+    _checkParameters(operation, composed);
+    _checkFrames(operation);
+    return _checkTransports(operation, inHub) ? 1 : 0;
+  }
+
+  void _checkComposedPath(String composed, String path) {
+    final template = routeNormalize(composed);
+    final folded = routeFold(composed);
+    if (_reservedRoutes.any((r) => folded == r || folded.startsWith('$r/'))) {
+      _add(
+        'reserved-pattern',
+        pointer(path, 'pattern'),
+        "the composed path '$composed' is the route of a hub's client channel or below it: the channel is protocol and a server-to-client call is a push operation, compared without regard to case (OT-CAT-061)",
+      );
+    }
+    if (_composedPaths.containsKey(template)) {
+      _add(
+        'duplicate-path',
+        pointer(path, 'pattern'),
+        "the composed path '$composed' is the route '$template' of ${_composedPaths[template]}: parameter names do not tell routes apart (OT-CAT-070)",
+      );
+    } else {
+      _composedPaths[template] = path;
+      if (_foldedPaths.containsKey(folded)) {
+        _add(
+          'path-case-collision',
+          pointer(path, 'pattern'),
+          "the composed path '$composed' differs from the route '${_foldedPaths[folded]}' only in case: matching is ordinal, but a server that folds case would take them for one route (OT-CAT-070)",
+        );
+      } else {
+        _foldedPaths[folded] = template;
+      }
+    }
+  }
+
+  void _checkOperationName(String name, String path, String clientName) {
+    final lowered = lowerFirst(name);
+    if (dartReservedWords.contains(lowered)) {
+      _add(
+        'reserved-word',
+        path,
+        "the operation name '$name' is, with its first letter lowered, a reserved word of Dart: the generated method would not compile (OT-CAT-093)",
+      );
+    } else if (dartCoreTypeIdentifiers.contains(lowered)) {
+      _add(
+        'reserved-word',
+        path,
+        "the operation name '$name' is, with its first letter lowered, the name of a core type of Dart, which a method of that name hides inside the generated client (OT-CAT-093)",
+      );
+    } else if (catalogReservedMemberNames.contains(lowered)) {
+      _add(
+        'reserved-member-name',
+        path,
+        "the operation name '$name' is a member that C# or Dart defines on every object: the generated client method would clash with it (OT-CAT-092)",
+      );
+    } else if (name == clientName) {
+      _add(
+        'member-named-as-its-type',
+        path,
+        "the operation name '$name' is the name of its generated client: a C# method cannot have the name of its class (CS0542) (OT-CAT-092)",
+      );
+    }
+  }
+
+  void _checkParameters(RawOperation operation, String composed) {
+    final path = operation.path;
+    final braces = routeNames(composed);
+    final names = [for (final p in operation.parameters) p.name];
+    if (braces.toSet().length != braces.length) {
+      _add(
+        'duplicate-path-parameter',
+        pointer(path, 'parameters'),
+        "the path '$composed' names a parameter twice: a generated method would have two parameters of one name (OT-CAT-062)",
+      );
+    } else if (!_sameOrder(braces, names)) {
+      _add(
+        'path-parameter-mismatch',
+        pointer(path, 'parameters'),
+        "the path '$composed' has the braces [${braces.join(', ')}] and the parameters are [${names.join(', ')}]: they must match in order (OT-CAT-062)",
+      );
+    }
+    for (var k = 0; k < operation.parameters.length; k++) {
+      final param = operation.parameters[k];
+      if (dartReservedWords.contains(param.name)) {
+        _add(
+          'reserved-word',
+          '${pointer(pointer(path, 'parameters'), k)}/name',
+          "the path parameter '${param.name}' is a reserved word of Dart (OT-CAT-093)",
+        );
+      } else if (dartCoreTypeIdentifiers.contains(param.name)) {
+        _add(
+          'reserved-word',
+          '${pointer(pointer(path, 'parameters'), k)}/name',
+          "the path parameter '${param.name}' has the name of a core type of Dart, which a parameter of that name hides inside the generated method (OT-CAT-093)",
+        );
+      }
+      final typePath = '${pointer(pointer(path, 'parameters'), k)}/type';
+      final expression = _resolve(param.typeText, typePath);
+      if (expression == null) {
+        continue;
+      }
+      final allowed = switch (expression) {
+        KindRef(:final kind) => pathKinds.contains(kind),
+        DeclRef(:final args) when args.isEmpty =>
+          _typeOf(expression.name) is EnumDecl,
+        _ => false,
+      };
+      if (!allowed) {
+        _add(
+          'invalid-parameter-type',
+          typePath,
+          "'$expression' has no canonical text in a URL path: use an integer kind, boolean, string, uuid, date, time, datetime or an enum (OT-CAT-062)",
+        );
+      }
+    }
+  }
+
+  void _checkFrames(RawOperation operation) {
+    final path = operation.path;
+    final shape = operation.shape;
+    final method = operation.method;
+    final request = operation.requestText;
+    final unary = shape == 'unary';
+    final rest = operation.transports.contains('rest');
+    if (rest &&
+        (shape == 'server-stream' || shape == 'client-stream') &&
+        (method == 'GET' || method == 'DELETE')) {
+      _add(
+        'invalid-method',
+        pointer(path, 'method'),
+        'a $shape operation listed on rest carries a request, and $method has no body: it uses POST or PATCH (OT-CAT-060)',
+      );
+    }
+    if (unary && (method == 'GET' || method == 'DELETE') && request != null) {
+      _add(
+        'request-not-allowed',
+        pointer(path, 'request'),
+        'a unary $method has no body, so it has no request (OT-CAT-060)',
+      );
+    }
+    if (request == null && (!unary || method == 'POST' || method == 'PATCH')) {
+      _add(
+        'request-required',
+        path,
+        unary
+            ? 'a unary $method needs a request body type (OT-CAT-060)'
+            : 'a $shape operation needs the frame type the client sends (OT-CAT-060)',
+      );
+    }
+    if (request != null) {
+      _resolve(request, pointer(path, 'request'));
+    }
+    _resolve(operation.responseText, pointer(path, 'response'));
+  }
+
+  bool _checkTransports(RawOperation operation, bool inHub) {
+    final path = operation.path;
+    final shape = operation.shape;
+    final transports = operation.transports;
+    final text = '[${transports.join(', ')}]';
+    final session = transports.contains('websocket');
+    if (!transportSets.any(_sameOrderFn(transports))) {
+      _add(
+        'invalid-transports',
+        pointer(path, 'transports'),
+        "'${operation.name}' lists $text: the list is [rest], [rest, websocket, webtransport] or [websocket, webtransport], in this order (OT-CAT-061)",
+      );
+      return session;
+    }
+    final rest = transports.contains('rest');
+    if (shape == 'duplex' || shape == 'push') {
+      if (rest || !session) {
+        _add(
+          'invalid-transports',
+          pointer(path, 'transports'),
+          "'${operation.name}' is a $shape operation: it is served on the session pair only and is not projected to REST, it lists $text (OT-CAT-061)",
+        );
+      }
+    } else if (!rest) {
+      _add(
+        'invalid-transports',
+        pointer(path, 'transports'),
+        "'${operation.name}' is a $shape operation: every client-initiated non-duplex operation is also exposed as REST (design lock D1), it lists $text (OT-CAT-061)",
+      );
+    }
+    if (inHub && !session) {
+      _add(
+        'invalid-transports',
+        pointer(path, 'transports'),
+        "'${operation.name}' is in a hub: a hub lives for its session connection, so its operations are on the session pair, it lists $text (OT-CAT-061)",
+      );
+    }
+    return session;
+  }
+
+  void _checkRecord(RawHub hub) {
+    final record = hub.record!;
+    final hubPath = hub.path;
+    final typeName = record.type;
+    final patchName = record.patch;
+    final recordType = _typeOf(typeName);
+    if (recordType is! ObjectDecl) {
+      _add(
+        'unknown-type',
+        '${pointer(hubPath, 'record')}/type',
+        "the record type '$typeName' is not a declared object type",
+      );
+    } else if (recordType.isAbstract || recordType.parameters.isNotEmpty) {
+      _add(
+        'invalid-record-type',
+        '${pointer(hubPath, 'record')}/type',
+        "the record type '$typeName' must be a concrete, non-generic object type (OT-CAT-080)",
+      );
+    } else if (_lacksUuidId(recordType)) {
+      _add(
+        'invalid-record-type',
+        '${pointer(hubPath, 'record')}/type',
+        "the root ancestor of the record type '$typeName' declares no member 'id' of type uuid (OT-CAT-080)",
+      );
+    }
+    final patchType = _typeOf(patchName);
+    if (patchType is! ObjectDecl) {
+      _add(
+        'unknown-type',
+        '${pointer(hubPath, 'record')}/patch',
+        "the patch type '$patchName' is not a declared object type",
+      );
+    } else if (patchType.isAbstract || patchType.parameters.isNotEmpty) {
+      _add(
+        'invalid-record-type',
+        '${pointer(hubPath, 'record')}/patch',
+        "the patch type '$patchName' must be a concrete, non-generic object type (OT-CAT-080)",
+      );
+    }
+    if (patchName == typeName) {
+      _add(
+        'invalid-record-type',
+        '${pointer(hubPath, 'record')}/patch',
+        "the patch type '$patchName' is the record type: a partial update is its own type, never a partly filled record (design lock D19, OT-CAT-080)",
+      );
+    }
+    final openIndex = hub.operations.indexWhere(
+      (o) => o.name == 'Open' && o.shape == 'duplex',
+    );
+    if (openIndex >= 0) {
+      _checkOpen(hub.operations[openIndex], typeName, patchName);
+    } else {
+      _add(
+        'record-operation-missing',
+        pointer(hubPath, 'operations'),
+        "the record hub '${hub.id}' has no operation named Open of shape duplex (OT-CAT-080)",
+      );
+    }
+  }
+
+  bool _lacksUuidId(ObjectDecl recordType) {
+    var current = recordType;
+    while (true) {
+      final parent = current.parent;
+      if (parent == null) {
+        return !current.members.any(
+          (m) => m.name == 'id' && m.type.toString() == 'uuid',
+        );
+      }
+      final next = _typeOf(parent.name);
+      if (next is! ObjectDecl) {
+        return false;
+      }
+      current = next;
+    }
+  }
+
+  void _checkOpen(RawOperation open, String typeName, String patchName) {
+    final path = open.path;
+    final parameters = open.parameters;
+    if (parameters.length != 1 ||
+        parameters[0].name != 'id' ||
+        parameters[0].typeText != 'uuid') {
+      _add(
+        'invalid-record-operation',
+        pointer(path, 'parameters'),
+        'Open takes exactly one path parameter, id of type uuid (OT-CAT-080)',
+      );
+    }
+    if (!_carries(open.requestText, patchName)) {
+      _add(
+        'invalid-record-operation',
+        pointer(path, 'request'),
+        "the request of Open is the patch type '$patchName' or a union with a case of that type (design lock D19, OT-CAT-080)",
+      );
+    }
+    if (!_carries(open.responseText, typeName)) {
+      _add(
+        'invalid-record-operation',
+        pointer(path, 'response'),
+        "the response of Open is the record type '$typeName' or a union with a case of that type (OT-CAT-080)",
+      );
+    }
+  }
+
+  bool _carries(String? expression, String typeName) {
+    if (expression == typeName) {
+      return true;
+    }
+    if (expression == null) {
+      return false;
+    }
+    final decl = _typeOf(expression);
+    if (decl is UnionDecl) {
+      return decl.cases.any((c) => c.type == typeName);
+    }
+    return false;
+  }
+
+  OperationDecl _operationDecl(
+    RawOperation operation,
+    String? servicePattern,
+    String? hubPattern,
+  ) {
+    final request = operation.requestText == null
+        ? null
+        : _resolve(operation.requestText!, pointer(operation.path, 'request'));
+    final response =
+        _resolve(operation.responseText, pointer(operation.path, 'response')) ??
+        const KindRef('json');
+    return OperationDecl(
+      name: operation.name,
+      pattern: operation.pattern,
+      shape: operation.shape,
+      method: operation.method,
+      transports: operation.transports,
+      parameters: [
+        for (var i = 0; i < operation.parameters.length; i++)
+          PathParameterDecl(
+            name: operation.parameters[i].name,
+            type:
+                _resolve(
+                  operation.parameters[i].typeText,
+                  '${pointer(pointer(operation.path, 'parameters'), i)}/type',
+                ) ??
+                const KindRef('string'),
+            description: operation.parameters[i].description,
+          ),
+      ],
+      request: request,
+      response: response,
+      problems: operation.problems,
+      summary: operation.summary,
+      description: operation.description,
+      obsolete: operation.obsolete,
+      path: operation.path,
+      composedPath: joinPath([servicePattern, hubPattern, operation.pattern]),
+    );
+  }
+}
+
+bool _sameOrder(List<String> a, List<String> b) {
+  if (a.length != b.length) {
+    return false;
+  }
+  for (var i = 0; i < a.length; i++) {
+    if (a[i] != b[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool Function(List<String>) _sameOrderFn(List<String> transports) =>
+    (set) => _sameOrder(set, transports);
+
+/// A shape-valid service as the reader parsed it.
+final class RawService {
+  /// Creates a service.
+  RawService({
+    required this.id,
+    required this.pattern,
+    required this.mount,
+    required this.security,
+    required this.hubs,
+    required this.operations,
+    required this.description,
+    required this.obsolete,
+    required this.path,
+  });
+
+  /// The service id.
+  final String id;
+
+  /// The path prefix, or null when none.
+  final String? pattern;
+
+  /// The session mount, or null when the service is REST-only.
+  final String? mount;
+
+  /// The roles, or null when absent.
+  final SecurityDecl? security;
+
+  /// The hubs in document order.
+  final List<RawHub> hubs;
+
+  /// The service's own operations in document order.
+  final List<RawOperation> operations;
+
+  /// Free text, or null.
+  final String? description;
+
+  /// The obsolescence message, or null.
+  final String? obsolete;
+
+  /// The JSON pointer of the service.
+  final String path;
+}
+
+/// A shape-valid hub as the reader parsed it.
+final class RawHub {
+  /// Creates a hub.
+  RawHub({
+    required this.id,
+    required this.pattern,
+    required this.security,
+    required this.record,
+    required this.operations,
+    required this.description,
+    required this.obsolete,
+    required this.path,
+  });
+
+  /// The hub id.
+  final String id;
+
+  /// The hub's path segment.
+  final String pattern;
+
+  /// The roles, or null when the hub inherits.
+  final SecurityDecl? security;
+
+  /// The record marker, or null.
+  final RecordDecl? record;
+
+  /// The hub's operations in document order.
+  final List<RawOperation> operations;
+
+  /// Free text, or null.
+  final String? description;
+
+  /// The obsolescence message, or null.
+  final String? obsolete;
+
+  /// The JSON pointer of the hub.
+  final String path;
+}
+
+/// A shape-valid operation as the reader parsed it.
+final class RawOperation {
+  /// Creates an operation.
+  RawOperation({
+    required this.name,
+    required this.pattern,
+    required this.shape,
+    required this.method,
+    required this.transports,
+    required this.parameters,
+    required this.requestText,
+    required this.responseText,
+    required this.problems,
+    required this.summary,
+    required this.description,
+    required this.obsolete,
+    required this.path,
+  });
+
+  /// The operation name.
+  final String name;
+
+  /// The path segment; empty means exactly the parent path.
+  final String pattern;
+
+  /// The call shape.
+  final String shape;
+
+  /// The HTTP method of the REST projection.
+  final String method;
+
+  /// Where the operation is served, in catalog order.
+  final List<String> transports;
+
+  /// The path parameters in brace order.
+  final List<RawPathParameter> parameters;
+
+  /// The request type text, or null when the operation has no body.
+  final String? requestText;
+
+  /// The response type text.
+  final String responseText;
+
+  /// The listed problem statuses.
+  final List<int> problems;
+
+  /// A short summary, or null.
+  final String? summary;
+
+  /// Free text, or null.
+  final String? description;
+
+  /// The obsolescence message, or null.
+  final String? obsolete;
+
+  /// The JSON pointer of the operation.
+  final String path;
+}
+
+/// A shape-valid path parameter as the reader parsed it.
+final class RawPathParameter {
+  /// Creates a path parameter.
+  RawPathParameter({
+    required this.name,
+    required this.typeText,
+    required this.description,
+  });
+
+  /// The name, the same text as in the braces.
+  final String name;
+
+  /// The parameter type text.
+  final String typeText;
+
+  /// Free text, or null.
+  final String? description;
+}

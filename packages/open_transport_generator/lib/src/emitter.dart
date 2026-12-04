@@ -1,5 +1,6 @@
 import 'catalog_model.dart';
 import 'catalog_reader.dart' show reservedTypeNames;
+import 'client_emitter.dart';
 import 'dart_names.dart';
 import 'finding.dart';
 import 'text_safety.dart';
@@ -39,16 +40,7 @@ String _typeParameters(TypeDecl d) => d is ObjectDecl && d.parameters.isNotEmpty
     : '';
 
 /// A name for a type expression that is part of a Dart identifier: `Int32`, `ListUuid`, `PageOfInt32`.
-String _mangle(TypeRef t) => switch (t) {
-  KindRef(:final kind) => upperFirst(kind),
-  ListRef(:final item) => 'List${_mangle(item)}',
-  MapRef(:final value, :final uuidKey) =>
-    '${uuidKey ? 'MapUuid' : 'Map'}${_mangle(value)}',
-  NullableRef(:final item) => 'Nullable${_mangle(item)}',
-  DeclRef(:final name, :final args) =>
-    args.isEmpty ? name : '${name}Of${args.map(_mangle).join('And')}',
-  ParamRef(:final name) => name,
-};
+String _mangle(TypeRef t) => mangleType(t);
 
 /// One codec to emit: a concrete type, a union, or one closed use of a template.
 final class _Plan {
@@ -308,16 +300,7 @@ bool _mentionsParameter(TypeRef t) => switch (t) {
 };
 
 /// The Dart type of [t], without recording anything.
-String _typeText(TypeRef t) => switch (t) {
-  KindRef(:final kind) => dartKindTypes[kind]!,
-  ListRef(:final item) => 'List<${_typeText(item)}>',
-  MapRef(:final value, :final uuidKey) =>
-    'Map<${uuidKey ? 'UuidValue' : 'String'}, ${_typeText(value)}>',
-  NullableRef(:final item) => '${_typeText(item)}?',
-  DeclRef(:final name, :final args) =>
-    args.isEmpty ? name : '$name<${args.map(_typeText).join(', ')}>',
-  ParamRef(:final name) => name,
-};
+String _typeText(TypeRef t) => dartTypeOf(t);
 
 /// A member type written longer than this many characters is named by an alias, so that its text is written once: the
 /// formatter's time grows steeply with the length of one line of nested type arguments.
@@ -456,6 +439,8 @@ final class _Emitter {
         claim('${t.name}Codec', t, t.name);
       }
     }
+    claimClientNames(catalog, library, owners);
+    checkClientEmission(catalog);
     _nameMemberAliases({
       ...owners.keys,
       ...reservedTypeNames,
@@ -518,6 +503,15 @@ final class _Emitter {
     for (final file in groups.keys.toList()..sort()) {
       files['$file.dart'] = _emitFile(file, groups[file]!, fileOf);
     }
+    final clients = emitClients(
+      catalog,
+      library: library,
+      header: _header,
+      fileOf: _fileOf,
+    );
+    for (final name in clients.keys.toList()..sort()) {
+      files[name] = clients[name]!;
+    }
     if (files.containsKey('$library.dart')) {
       final clash = catalog.types.firstWhere(
         (t) => snakeCase(t.name) == library || _fileOf(t.name) == library,
@@ -530,7 +524,7 @@ final class _Emitter {
         ),
       ]);
     }
-    final barrel = files.keys.toList();
+    final barrel = files.keys.toList()..sort();
     if (catalog.types.any((t) => t is ObjectDecl || t is UnionDecl)) {
       files['serialization_refused.dart'] = _refusedHook();
     }
@@ -578,7 +572,9 @@ final class SerializationRefused extends MappingHook {
   String _barrel(List<String> files) {
     final out = StringBuffer(_header())
       ..writeln()
-      ..writeln('/// The generated types and codecs of the catalog.')
+      ..writeln(
+        '/// The generated types, codecs and session clients of the catalog.',
+      )
       ..writeln('library;')
       ..writeln();
     for (final f in files) {
@@ -783,7 +779,7 @@ final class SerializationRefused extends MappingHook {
           ),
         )
         ..writeln(
-          '  static const ${d.name} ${lowerFirst(v.name)} = ${d.name}._(${_intLiteral(v.value)});',
+          '  static const ${d.name} ${lowerFirst(v.name)} = ${d.name}._(${intLiteral(v.value)});',
         );
     }
     final names = {for (final v in d.values) lowerFirst(v.name)};
@@ -798,7 +794,7 @@ final class SerializationRefused extends MappingHook {
     if (!names.contains('all')) {
       out
         ..write(_doc('  ', 'Every declared bit.'))
-        ..writeln('  static const $type all = $type._(${_intLiteral(mask)});');
+        ..writeln('  static const $type all = $type._(${intLiteral(mask)});');
     }
     out
       ..write(
@@ -807,7 +803,7 @@ final class SerializationRefused extends MappingHook {
           'The declared bits together: the complement stays inside them, so no value has an undeclared bit.',
         ),
       )
-      ..writeln('  static const int _mask = ${_intLiteral(mask)};')
+      ..writeln('  static const int _mask = ${intLiteral(mask)};')
       ..writeln()
       ..writeln(
         '  static const List<($type, String)> _declared = [${[for (final v in d.values)
@@ -904,24 +900,6 @@ final class SerializationRefused extends MappingHook {
     return out.toString();
   }
 
-  /// A Dart `int` expression for [value]. A value of 2^53 or less is its decimal
-  /// literal. A larger one is built from two 32-bit halves (`0x80000000 << 32 | 0x1`), because dart2js refuses an
-  /// integer literal that a JavaScript number cannot hold exactly, and a generated type must compile there to
-  /// reach the runtime's clear refusal (design lock D4). A `uint64` of 2^63 or more is its 64-bit pattern, which
-  /// the shift wraps to. A [pattern] is a `const (...)` pattern, which a constant pattern of an expression needs.
-  /// The halves form is a compile-time constant, so a constructor default may name it.
-  String _intLiteral(BigInt value, {bool pattern = false}) {
-    final magnitude = value.abs();
-    if (magnitude <= BigInt.one << 53) {
-      return value.toString();
-    }
-    final high = (magnitude >> 32).toRadixString(16);
-    final low = (magnitude & BigInt.from(0xffffffff)).toRadixString(16);
-    final bits = '0x$high << 32 | 0x$low';
-    final signed = value.isNegative ? '-($bits)' : bits;
-    return pattern ? 'const ($signed)' : signed;
-  }
-
   /// A named constructor parameter: `required` unless the catalog gives the member a `clientDefault`.
   /// Inherited members always forward with `super.`; freeze (unmodifiable list/map) is only the own-member form.
   String _ctorParam(
@@ -981,14 +959,14 @@ final class SerializationRefused extends MappingHook {
     if (core is KindRef) {
       switch (core.kind) {
         case 'uint64':
-          return 'const Uint64.fromBits(${_intLiteral(value)})';
+          return 'const Uint64.fromBits(${intLiteral(value)})';
         case 'int128':
           return _fromParts('Int128', value);
         case 'uint128':
           return _fromParts('Uint128', value);
       }
     }
-    return _intLiteral(value);
+    return intLiteral(value);
   }
 
   /// `const Int128.fromParts(hi, lo)` / `const Uint128.fromParts(hi, lo)`: both constructors are const so a
@@ -996,7 +974,7 @@ final class SerializationRefused extends MappingHook {
   String _fromParts(String type, BigInt value) {
     final lo = value.toUnsigned(64);
     final hi = value >> 64;
-    return 'const $type.fromParts(${_intLiteral(hi)}, ${_intLiteral(lo)})';
+    return 'const $type.fromParts(${intLiteral(hi)}, ${intLiteral(lo)})';
   }
 
   String _enumCodec(EnumDecl d, _Context ctx) {
@@ -1010,7 +988,7 @@ final class SerializationRefused extends MappingHook {
     if (d.isFlags) {
       out
         ..writeln(
-          '  static const List<int> _declared = [${[for (final v in d.values) _intLiteral(v.value)].join(', ')}];',
+          '  static const List<int> _declared = [${[for (final v in d.values) intLiteral(v.value)].join(', ')}];',
         )
         ..writeln();
     }
@@ -1019,7 +997,7 @@ final class SerializationRefused extends MappingHook {
       final bits = d.isFlags ? 'value._bits' : null;
       final intValue = d.isFlags
           ? bits!
-          : 'switch (value) { ${[for (final v in d.values) '$name.${lowerFirst(v.name)} => ${_intLiteral(v.value)}'].join(', ')} }';
+          : 'switch (value) { ${[for (final v in d.values) '$name.${lowerFirst(v.name)} => ${intLiteral(v.value)}'].join(', ')} }';
       final argument = isU64 ? 'Uint64.fromBits($intValue)' : intValue;
       out.write(
         _doc(
@@ -1079,7 +1057,7 @@ final class SerializationRefused extends MappingHook {
           ..writeln(
             [
               for (final v in d.values)
-                '      ${_intLiteral(v.value, pattern: true)} => $name.${lowerFirst(v.name)},',
+                '      ${intLiteral(v.value, pattern: true)} => $name.${lowerFirst(v.name)},',
             ].join('\n'),
           )
           ..writeln('      _ => r.refuse(WireReason.undeclaredEnum),')

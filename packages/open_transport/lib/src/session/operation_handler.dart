@@ -80,6 +80,15 @@ final class OperationCall {
   Future<void> writeMessage(Uint8List payload) =>
       _writeFrame(FrameBytes.encode(SessionFrame(FrameType.message, payload)));
 
+  /// Writes one `PUSH` whose [value] is already encoded (OT-SES-611).
+  Future<void> writePush(String operation, Uint8List value) => _writeFrame(
+    FrameBytes.encodePayload(
+      FrameType.push,
+      codec,
+      (take) => ProtocolCodec.writePush(codec, operation, value, take),
+    ),
+  );
+
   /// Writes `END` and finishes this direction.
   Future<void> writeEnd() => _write.run(() async {
     _throwIfNotWritable();

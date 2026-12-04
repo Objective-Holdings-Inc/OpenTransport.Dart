@@ -1,5 +1,5 @@
 name: open_transport_generator
-description: Generates immutable Dart DTOs, enums, flags and unions with their strict OpenTransport MessagePack and JSON codecs from an OpenTransport catalog.
+description: Generates immutable Dart DTOs, enums, flags, unions and typed session clients with their strict OpenTransport MessagePack and JSON codecs from an OpenTransport catalog.
 version: 0.1.0
 repository: https://github.com/Objective-Holdings-Inc/OpenTransport.Dart/tree/main/packages/open_transport_generator
 publish_to: none

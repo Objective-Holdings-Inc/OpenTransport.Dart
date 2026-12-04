@@ -383,6 +383,8 @@ SlotValue _readSlot(SlotKind kind, Object? member) {
       return DateSlotValue(LocalDate.parse(member! as String));
     case SlotKind.string:
       return StringSlotValue(member! as String);
+    case _:
+      throw StateError('no OPEN vector has a ${kind.name} parameter');
   }
 }
 

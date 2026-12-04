@@ -13,9 +13,9 @@ section 4 and `spec/slots.json`; the generator only chooses which runtime call e
 (OT-WIRE-523). There is no option, naming policy, resolver, switch or annotation that can change a wire form (design lock
 D1; `OpenTransport` D10, D13, D16), no reflection and no `dart:mirrors`.
 
-Phase 1 (this slice) is types and codecs. The client, hub and REST surface (S5b) is not generated: the catalog's
-`services` are read as an array and ignored (the CLI says so), and `OpenTransport.Dart` has no transport yet. The config
-format, the file layout and the module structure leave room for it (see "Room for S5b").
+Phase 1 wrote types and codecs. This slice (S5e) emits typed session clients from the catalog's `services` over
+`package:open_transport/session.dart`. REST-only operations are omitted. The WebTransport binding is a later slice;
+generated clients depend only on the abstract session API. The config format is unchanged.
 
 ## Input and what is checked
 
@@ -34,15 +34,15 @@ The input is a catalog JSON file. The reader is the generator's own:
    092). A finding is `{code, path, message}`: a code of `catalog.md` section 12 and the JSON pointer of the faulty
    element. Findings are sorted by path, then code (the order of `conformance/catalog/refusals.json`), all are printed, and
    the exit code is non-zero.
-3. **What it does not check**: the services, hubs and operations (OT-CAT-060 to 080, 090), `uninhabitable-type`, the
-   request-only walk of a `clientDefault` (OT-CAT-111: `client-default-on-read`, `client-default-not-request`), and the
-   rules that only a merge or a drift guard needs. `CatalogCheck` (`tools/CatalogCheck` of the spec repository) is the
-   conformance validator of the catalog format; the generator is not a second one. The tests run `CatalogCheck` on every
-   fixture catalog they generate from (a documented step, below), and run the generator's reader against every refusal case
-   of `refusals.json` that falls within its checks, asserting the same codes at the same pointers. The generator does
-   check OT-CAT-110 (`client-default-ineligible`, `client-default-not-constant`, `client-default-missing`,
-   `client-default-kind`, `client-default-range`, `client-default-undeclared`, and `invalid-text` on a string
-   `clientDefault`).
+3. **What it does not check**: `uninhabitable-type` and the rules that only a merge or a drift guard needs.
+   `CatalogCheck` (`tools/CatalogCheck` of the spec repository) is the conformance validator of the catalog format; the
+   generator is not a second one. The tests run `CatalogCheck` on every fixture catalog they generate from (a documented
+   step, below), and run the generator's reader against every refusal case of `refusals.json` that falls within its
+   checks, asserting the same codes at the same pointers. The generator does check OT-CAT-060 to 080 (services, hubs,
+   operations, records, mounts), OT-CAT-110 (`client-default-ineligible`, `client-default-not-constant`,
+   `client-default-missing`, `client-default-kind`, `client-default-range`, `client-default-undeclared`, and
+   `invalid-text` on a string `clientDefault`), and OT-CAT-111 (`client-default-on-read`, `client-default-not-request`)
+   by walking services.
 
 Dart-specific refusals use the codes the catalog has. A wire member name or enum member name (first letter lowered) that is a
 reserved word of Dart, and the type name `Function`, are `reserved-word` (OT-CAT-093); the generator also refuses the lower-case
@@ -205,17 +205,15 @@ unchanged. The `--check` flag generates in memory and fails when the output on d
 API (`generateCatalog`) takes the parsed catalog and the config and returns the file contents as a map from relative path
 to text: that is what the golden tests assert and what the CLI writes.
 
-## Room for S5b
+## Typed session clients
 
-- The catalog reader counts the `services` and does not read them; the config is a flat map of layout keys, so a `clients:`
-  section can be added next to `catalog`, `output` and `library` without breaking an old file. The closed uses that
-  operations name are in the catalog's `closedUses`, so S5b adds no config key for them.
-- The generated codec classes are what a generated client calls: `PageOfInt32Codec.writeJson(w, page)`; nothing in phase 1
-  assumes a transport.
-- The generator is split into the lossless parser (`lossless_json.dart`), the catalog model and reader (`catalog_model.dart`,
-  `catalog_reader.dart`), the slot-to-call table (`wire_calls.dart`), the Dart emitter (`emitter.dart`), the formatting and
-  file functions (`generator.dart`) and the command line (`cli.dart`, `config.dart`), so a client emitter adds files and reuses the
-  model, the table and the codec names.
+- The catalog reader builds `services` through the same rules as CatalogCheck (`service_rules.dart`). Closed uses that
+  operations name are extra roots of `_closeGenerics`; no config key is added.
+- `client_emitter.dart` writes one file per service and hub client, plus `{library}_problem.dart`. Codecs are
+  `PageOfInt32Codec.writeJson(w, page)` over the session codec kind. The generated code imports
+  `package:open_transport/session.dart` and does not bind QUIC or WebTransport.
+- REST-only operations are omitted. Record `Open` uses `NullSlotValue` / `UuidSlotValue`. An enum path parameter is an
+  `Int32SlotValue` of the wire integer. Empty `OPEN` parameter lists are `const Open(path, [])`.
 
 ## Proof (what the tests do)
 

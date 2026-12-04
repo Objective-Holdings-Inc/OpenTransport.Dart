@@ -8,6 +8,7 @@ import 'dart:io';
 import 'package:open_transport_generator/open_transport_generator.dart';
 import 'package:test/test.dart';
 
+import 'support/catalog_text.dart';
 import 'support/mini_catalog.dart';
 
 typedef Run = ({int code, String out, String err});
@@ -139,6 +140,42 @@ void main() {
         Directory('${work.path}/out').existsSync(),
         isFalse,
         reason: 'nothing is written for a refused catalog',
+      );
+    });
+
+    test('a path parameter kind no path can hold, beside a valid operation, exits 1 and writes nothing', () async {
+      write(
+        'catalog.json',
+        catalogOf(
+          object('Ack', ''),
+          services:
+              '[{"id":"demo","pattern":"v1","mount":"demo","hubs":[],"operations":['
+              '{"name":"Get","pattern":"get/{id}","shape":"unary","method":"GET",'
+              '"transports":["rest","websocket","webtransport"],'
+              '"parameters":[{"name":"id","type":"uuid"}],'
+              '"response":"Ack","problems":[]},'
+              '{"name":"ByFlag","pattern":"flag/{flag}","shape":"unary","method":"GET",'
+              '"transports":["rest","websocket","webtransport"],'
+              '"parameters":[{"name":"flag","type":"bytes"}],'
+              '"response":"Ack","problems":[]}]}]',
+        ),
+      );
+      final config = write(
+        'open_transport.yaml',
+        'catalog: catalog.json\noutput: out\nbuild_runner: false',
+      );
+      final r = await run(['--config', config]);
+      expect(r.code, 1);
+      expect(
+        r.err,
+        contains(
+          'invalid-parameter-type /services/0/operations/1/parameters/0/type',
+        ),
+      );
+      expect(
+        Directory('${work.path}/out').existsSync(),
+        isFalse,
+        reason: 'no client without the operation is written',
       );
     });
 

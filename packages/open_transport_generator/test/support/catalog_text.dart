@@ -21,6 +21,18 @@ String object(String name, String members, {String extra = ''}) =>
 String member(String name, String type, int position, {String extra = ''}) =>
     '{"name":"$name","type":"$type","position":$position$extra}';
 
+/// One unary POST that names [requestType] as a request, so a `clientDefault` on that type is request-only (OT-CAT-111).
+String requestService(String requestType, {String responseType = 'Ack'}) =>
+    '[{"id":"demo","mount":"demo","hubs":[],"operations":[{"name":"Send","pattern":"send","shape":"unary","method":"POST","transports":["rest","websocket","webtransport"],"parameters":[],"request":"$requestType","response":"$responseType","problems":[]}]}]';
+
+/// One session GET whose path names a single parameter.
+String sessionGetService(String paramName, String paramType) =>
+    '[{"id":"demo","pattern":"v1","mount":"demo","hubs":[],"operations":[{"name":"Get","pattern":"get/{$paramName}","shape":"unary","method":"GET","transports":["rest","websocket","webtransport"],"parameters":[{"name":"$paramName","type":"$paramType"}],"response":"Ack","problems":[]}]}]';
+
+/// One hub with [operations] JSON array text.
+String sessionHubService(String operations) =>
+    '[{"id":"demo","pattern":"v1","mount":"demo","hubs":[{"id":"notes","pattern":"notes","operations":$operations}],"operations":[]}]';
+
 /// What the generator says about a refused catalog: `code path` per finding.
 List<String> refused(String text, {List<String> uses = const []}) {
   try {

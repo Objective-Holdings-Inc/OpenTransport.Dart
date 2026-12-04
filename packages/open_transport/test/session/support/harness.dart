@@ -134,6 +134,7 @@ final class SessionHarness {
     void Function(SessionPrincipal principal)? onCredentialRefreshed,
     CredentialValidator? validator,
     OperationHandler? handler,
+    OperationCatalog? catalog,
     Duration idleTimeout = const Duration(
       seconds: SessionLimits.idleTimeoutSeconds,
     ),
@@ -149,6 +150,7 @@ final class SessionHarness {
       onCredentialRefreshed: onCredentialRefreshed,
       validator: validator,
       handler: handler,
+      catalog: catalog,
       idleTimeout: idleTimeout,
       keepAliveInterval: keepAliveInterval,
     );
@@ -165,6 +167,7 @@ final class SessionHarness {
     void Function(SessionPrincipal principal)? onCredentialRefreshed,
     CredentialValidator? validator,
     OperationHandler? handler,
+    OperationCatalog? catalog,
     Duration idleTimeout = const Duration(
       seconds: SessionLimits.idleTimeoutSeconds,
     ),
@@ -187,7 +190,7 @@ final class SessionHarness {
       transport: duplex.server,
       options: options,
       validator: validator ?? FixtureValidator(),
-      catalog: DeskCatalog(),
+      catalog: catalog ?? DeskCatalog(),
       handler: handler ?? script,
     );
     return SessionHarness._(time, duplex, server, script);

@@ -56,6 +56,8 @@ Future<String> catalogCheck() async {
       File(archive).absolute.path,
       'HEAD',
       'tools/CatalogCheck',
+      'src/OpenTransport.Validation',
+      'src/Directory.Build.props',
       'spec',
       'conformance/catalog',
       'Directory.Build.props',
@@ -96,6 +98,8 @@ void main() {
     () async {
       final family = await check('test/fixtures/catalogs/family.catalog.json');
       expect(family.exitCode, 0, reason: '${family.stdout}${family.stderr}');
+      final desk = await check('test/fixtures/catalogs/desk.catalog.json');
+      expect(desk.exitCode, 0, reason: '${desk.stdout}${desk.stderr}');
       final work = Directory('test/e2e_work/catalog_check_spec')
         ..createSync(recursive: true);
       addTearDown(() => work.deleteSync(recursive: true));

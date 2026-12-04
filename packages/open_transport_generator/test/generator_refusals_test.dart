@@ -124,12 +124,11 @@ void main() {
       );
     });
 
-    test('services are counted and not read', () {
-      final catalog = readCatalog(
-        catalogOf('', services: '[{"anything":true},{}]'),
+    test('a dummy services array is refused as schema', () {
+      expect(
+        refused(catalogOf('', services: '[{"anything":true},{}]')),
+        contains('schema /services/0'),
       );
-      expect(catalog.serviceCount, 2);
-      expect(catalog.types, isEmpty);
     });
 
     test('an empty catalog generates only its barrel', () {
@@ -223,7 +222,7 @@ void main() {
           ],
         ),
       ],
-      serviceCount: 0,
+      services: const [],
       closedUses: const [],
     );
     expect(

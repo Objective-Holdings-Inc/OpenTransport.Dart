@@ -15,6 +15,7 @@ import 'open.dart';
 import 'operation_descriptor.dart';
 import 'problem.dart';
 import 'protocol_shapes.dart';
+import 'push.dart';
 import 'refresh.dart';
 import 'refreshed.dart';
 import 'session_codec_kind.dart';
@@ -589,6 +590,111 @@ abstract final class ProtocolCodec {
     return OpenRead.ok(Open(operation, parameters));
   }
 
+  /// Writes a `PUSH` whose `value` is already encoded in [codec] (OT-SES-611).
+  ///
+  /// The catalog `request` of a push is not carried.
+  static WireReason writePush(
+    SessionCodecKind codec,
+    String operation,
+    Uint8List value,
+    void Function(Uint8List bytes) take,
+  ) {
+    if (codec == SessionCodecKind.messagePack) {
+      final writer = MessagePackWriter();
+      var reason = writer.writeArrayHeader(ProtocolShapes.push.length);
+      if (reason != WireReason.none) {
+        return reason;
+      }
+      reason = writer.writeString(operation);
+      if (reason != WireReason.none) {
+        return reason;
+      }
+      writer
+        ..writeEncodedValue(value)
+        ..endContainer();
+      take(writer.toBytes());
+      return WireReason.none;
+    }
+    final json = JsonWriter();
+    var start = json.writeObjectStart();
+    if (start != WireReason.none) {
+      return start;
+    }
+    start = json.writeMemberName(ProtocolShapes.push[0]);
+    if (start != WireReason.none) {
+      return start;
+    }
+    start = json.writeString(operation);
+    if (start != WireReason.none) {
+      return start;
+    }
+    start = json.writeMemberName(ProtocolShapes.push[1]);
+    if (start != WireReason.none) {
+      return start;
+    }
+    json
+      ..writeEncodedValue(value)
+      ..writeObjectEnd();
+    take(json.toBytes());
+    return WireReason.none;
+  }
+
+  /// Reads a `PUSH`. The value bytes are the encoded response, consumed with the JSON-tree reader
+  /// so a value past the depth ceiling is [WireReason.depth] (OT-SES-611, OT-SES-613).
+  static ProtocolValue<Push> readPush(
+    SessionCodecKind codec,
+    Uint8List payload,
+  ) {
+    if (codec == SessionCodecKind.messagePack) {
+      final reader = MessagePackReader(payload);
+      if (!reader.beginObject(ProtocolShapes.push.length)) {
+        return ProtocolValue.refuse(reader.reason);
+      }
+      final operation = reader.readString();
+      if (operation == null) {
+        return ProtocolValue.refuse(reader.reason);
+      }
+      final start = reader.position;
+      if (reader.readJsonValue() == null) {
+        return ProtocolValue.refuse(reader.reason);
+      }
+      final raw = Uint8List.sublistView(payload, start, reader.position);
+      reader.endContainer();
+      final finish = reader.finish();
+      if (finish != WireReason.none) {
+        return ProtocolValue.refuse(finish);
+      }
+      return ProtocolValue.ok(Push(operation, raw));
+    }
+    final json = JsonReader(payload);
+    if (!json.beginObject()) {
+      return ProtocolValue.refuse(json.reason);
+    }
+    if (!json.readMemberName(ProtocolShapes.push, 0)) {
+      return ProtocolValue.refuse(json.reason);
+    }
+    final operation = json.readString();
+    if (operation == null) {
+      return ProtocolValue.refuse(json.reason);
+    }
+    if (!json.readMemberName(ProtocolShapes.push, 1)) {
+      return ProtocolValue.refuse(json.reason);
+    }
+    final start = json.position;
+    if (json.readJsonValue() == null) {
+      return ProtocolValue.refuse(json.reason);
+    }
+    final raw = Uint8List.sublistView(payload, start, json.position);
+    if (!json.endObject(ProtocolShapes.push)) {
+      return ProtocolValue.refuse(json.reason);
+    }
+    final finish = json.finish();
+    if (finish != WireReason.none) {
+      return ProtocolValue.refuse(finish);
+    }
+    return ProtocolValue.ok(Push(operation, raw));
+  }
+
   /// Writes a `PUSH` of a `Tick` value.
   static WireReason writePushTick(
     SessionCodecKind codec,
@@ -1113,6 +1219,37 @@ abstract final class ProtocolCodec {
         return WireReason.none;
       case StringSlotValue(:final value):
         return writer.writeString(value);
+      case BooleanSlotValue(:final value):
+        writer.writeBoolean(value);
+        return WireReason.none;
+      case Int8SlotValue(:final value):
+        return writer.writeInt8(value);
+      case Int16SlotValue(:final value):
+        return writer.writeInt16(value);
+      case Int64SlotValue(:final value):
+        writer.writeInt64(value);
+        return WireReason.none;
+      case Int128SlotValue(:final value):
+        writer.writeInt128(value);
+        return WireReason.none;
+      case Uint8SlotValue(:final value):
+        return writer.writeUint8(value);
+      case Uint16SlotValue(:final value):
+        return writer.writeUint16(value);
+      case Uint32SlotValue(:final value):
+        return writer.writeUint32(value);
+      case Uint64SlotValue(:final value):
+        writer.writeUint64(value);
+        return WireReason.none;
+      case Uint128SlotValue(:final value):
+        writer.writeUint128(value);
+        return WireReason.none;
+      case TimeSlotValue(:final value):
+        writer.writeTime(value);
+        return WireReason.none;
+      case DateTimeSlotValue(:final value):
+        writer.writeDateTime(value);
+        return WireReason.none;
     }
   }
 
@@ -1130,6 +1267,37 @@ abstract final class ProtocolCodec {
         return WireReason.none;
       case StringSlotValue(:final value):
         return writer.writeString(value);
+      case BooleanSlotValue(:final value):
+        writer.writeBoolean(value);
+        return WireReason.none;
+      case Int8SlotValue(:final value):
+        return writer.writeInt8(value);
+      case Int16SlotValue(:final value):
+        return writer.writeInt16(value);
+      case Int64SlotValue(:final value):
+        writer.writeInt64(value);
+        return WireReason.none;
+      case Int128SlotValue(:final value):
+        writer.writeInt128(value);
+        return WireReason.none;
+      case Uint8SlotValue(:final value):
+        return writer.writeUint8(value);
+      case Uint16SlotValue(:final value):
+        return writer.writeUint16(value);
+      case Uint32SlotValue(:final value):
+        return writer.writeUint32(value);
+      case Uint64SlotValue(:final value):
+        writer.writeUint64(value);
+        return WireReason.none;
+      case Uint128SlotValue(:final value):
+        writer.writeUint128(value);
+        return WireReason.none;
+      case TimeSlotValue(:final value):
+        writer.writeTime(value);
+        return WireReason.none;
+      case DateTimeSlotValue(:final value):
+        writer.writeDateTime(value);
+        return WireReason.none;
     }
   }
 
@@ -1171,6 +1339,78 @@ abstract final class ProtocolCodec {
           return ProtocolValue.refuse(reader.reason);
         }
         return ProtocolValue.ok(StringSlotValue(text));
+      case SlotKind.boolean:
+        final value = reader.readBoolean();
+        if (value == null) {
+          return ProtocolValue.refuse(reader.reason);
+        }
+        return ProtocolValue.ok(BooleanSlotValue(value));
+      case SlotKind.int8:
+        final value = reader.readInt8();
+        if (value == null) {
+          return ProtocolValue.refuse(reader.reason);
+        }
+        return ProtocolValue.ok(Int8SlotValue(value));
+      case SlotKind.int16:
+        final value = reader.readInt16();
+        if (value == null) {
+          return ProtocolValue.refuse(reader.reason);
+        }
+        return ProtocolValue.ok(Int16SlotValue(value));
+      case SlotKind.int64:
+        final value = reader.readInt64();
+        if (value == null) {
+          return ProtocolValue.refuse(reader.reason);
+        }
+        return ProtocolValue.ok(Int64SlotValue(value));
+      case SlotKind.int128:
+        final value = reader.readInt128();
+        if (value == null) {
+          return ProtocolValue.refuse(reader.reason);
+        }
+        return ProtocolValue.ok(Int128SlotValue(value));
+      case SlotKind.uint8:
+        final value = reader.readUint8();
+        if (value == null) {
+          return ProtocolValue.refuse(reader.reason);
+        }
+        return ProtocolValue.ok(Uint8SlotValue(value));
+      case SlotKind.uint16:
+        final value = reader.readUint16();
+        if (value == null) {
+          return ProtocolValue.refuse(reader.reason);
+        }
+        return ProtocolValue.ok(Uint16SlotValue(value));
+      case SlotKind.uint32:
+        final value = reader.readUint32();
+        if (value == null) {
+          return ProtocolValue.refuse(reader.reason);
+        }
+        return ProtocolValue.ok(Uint32SlotValue(value));
+      case SlotKind.uint64:
+        final value = reader.readUint64();
+        if (value == null) {
+          return ProtocolValue.refuse(reader.reason);
+        }
+        return ProtocolValue.ok(Uint64SlotValue(value));
+      case SlotKind.uint128:
+        final value = reader.readUint128();
+        if (value == null) {
+          return ProtocolValue.refuse(reader.reason);
+        }
+        return ProtocolValue.ok(Uint128SlotValue(value));
+      case SlotKind.time:
+        final value = reader.readTime();
+        if (value == null) {
+          return ProtocolValue.refuse(reader.reason);
+        }
+        return ProtocolValue.ok(TimeSlotValue(value));
+      case SlotKind.dateTime:
+        final value = reader.readDateTime();
+        if (value == null) {
+          return ProtocolValue.refuse(reader.reason);
+        }
+        return ProtocolValue.ok(DateTimeSlotValue(value));
     }
   }
 
@@ -1212,6 +1452,78 @@ abstract final class ProtocolCodec {
           return ProtocolValue.refuse(reader.reason);
         }
         return ProtocolValue.ok(StringSlotValue(text));
+      case SlotKind.boolean:
+        final value = reader.readBoolean();
+        if (value == null) {
+          return ProtocolValue.refuse(reader.reason);
+        }
+        return ProtocolValue.ok(BooleanSlotValue(value));
+      case SlotKind.int8:
+        final value = reader.readInt8();
+        if (value == null) {
+          return ProtocolValue.refuse(reader.reason);
+        }
+        return ProtocolValue.ok(Int8SlotValue(value));
+      case SlotKind.int16:
+        final value = reader.readInt16();
+        if (value == null) {
+          return ProtocolValue.refuse(reader.reason);
+        }
+        return ProtocolValue.ok(Int16SlotValue(value));
+      case SlotKind.int64:
+        final value = reader.readInt64();
+        if (value == null) {
+          return ProtocolValue.refuse(reader.reason);
+        }
+        return ProtocolValue.ok(Int64SlotValue(value));
+      case SlotKind.int128:
+        final value = reader.readInt128();
+        if (value == null) {
+          return ProtocolValue.refuse(reader.reason);
+        }
+        return ProtocolValue.ok(Int128SlotValue(value));
+      case SlotKind.uint8:
+        final value = reader.readUint8();
+        if (value == null) {
+          return ProtocolValue.refuse(reader.reason);
+        }
+        return ProtocolValue.ok(Uint8SlotValue(value));
+      case SlotKind.uint16:
+        final value = reader.readUint16();
+        if (value == null) {
+          return ProtocolValue.refuse(reader.reason);
+        }
+        return ProtocolValue.ok(Uint16SlotValue(value));
+      case SlotKind.uint32:
+        final value = reader.readUint32();
+        if (value == null) {
+          return ProtocolValue.refuse(reader.reason);
+        }
+        return ProtocolValue.ok(Uint32SlotValue(value));
+      case SlotKind.uint64:
+        final value = reader.readUint64();
+        if (value == null) {
+          return ProtocolValue.refuse(reader.reason);
+        }
+        return ProtocolValue.ok(Uint64SlotValue(value));
+      case SlotKind.uint128:
+        final value = reader.readUint128();
+        if (value == null) {
+          return ProtocolValue.refuse(reader.reason);
+        }
+        return ProtocolValue.ok(Uint128SlotValue(value));
+      case SlotKind.time:
+        final value = reader.readTime();
+        if (value == null) {
+          return ProtocolValue.refuse(reader.reason);
+        }
+        return ProtocolValue.ok(TimeSlotValue(value));
+      case SlotKind.dateTime:
+        final value = reader.readDateTime();
+        if (value == null) {
+          return ProtocolValue.refuse(reader.reason);
+        }
+        return ProtocolValue.ok(DateTimeSlotValue(value));
     }
   }
 }

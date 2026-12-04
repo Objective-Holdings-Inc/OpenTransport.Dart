@@ -9,16 +9,20 @@ import 'frame_codec.dart';
 import 'frame_reason.dart';
 import 'frame_type.dart';
 import 'hello.dart';
+import 'open.dart';
 import 'problem.dart';
 import 'protocol_codec.dart';
 import 'refresh.dart';
 import 'refresh_schedule.dart';
 import 'session_cancelled.dart';
+import 'session_client_channel.dart';
 import 'session_clock.dart';
 import 'session_close_code.dart';
+import 'session_codec_kind.dart';
 import 'session_frame.dart';
 import 'session_limits.dart';
 import 'session_options.dart';
+import 'session_transport_kind.dart';
 
 /// The client's token source (OT-SES-258, SignalR `AccessTokenProvider`): invoked for every
 /// `REFRESH`, never to send the same token twice. After a 409 `stale-credential` the client asks
@@ -97,6 +101,12 @@ final class SessionClient {
 
   /// The close code when the session has closed.
   SessionCloseCode? get closeCode => _transport.closeCode;
+
+  /// The session codec of the duplex.
+  SessionCodecKind get codec => _transport.codec;
+
+  /// The session transport of the duplex.
+  SessionTransportKind get transport => _transport.transport;
 
   /// Writes `HELLO` and `AUTHENTICATE`, reads the server's `HELLO` and `AUTHENTICATED`, and
   /// schedules auto-refresh when it is enabled.
@@ -182,6 +192,35 @@ final class SessionClient {
       }
     }
   });
+
+  /// Opens a call and writes its `OPEN` (OT-SES-300).
+  Future<DuplexStream> openCall(Open open) async {
+    final stream = await _transport.openStream();
+    final bytes = FrameBytes.encodePayload(
+      FrameType.open,
+      _transport.codec,
+      (take) => ProtocolCodec.writeOpen(_transport.codec, open, take),
+    );
+    await stream.write(bytes);
+    return stream;
+  }
+
+  /// Opens `<hub>/client`, writes `END`, and reads the server's pushes (OT-SES-610).
+  ///
+  /// [pushOperations] are the `push` keys of that hub. Any other `PUSH` resets `frame-error`.
+  Future<SessionClientChannel> openClientChannel(
+    String operationKey,
+    Set<String> pushOperations,
+  ) async {
+    final stream = await openCall(Open(operationKey, const []));
+    await stream.write(FrameBytes.encode(SessionFrame.end));
+    return SessionClientChannel(
+      stream: stream,
+      codec: _transport.codec,
+      transport: _transport.transport,
+      pushOperations: pushOperations,
+    );
+  }
 
   /// Stops the client loops and timers. Pending control reads complete so dispose cannot hang.
   Future<void> dispose() async {

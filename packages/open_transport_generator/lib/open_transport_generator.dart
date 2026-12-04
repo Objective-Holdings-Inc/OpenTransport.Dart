@@ -1,4 +1,4 @@
-/// Generates immutable Dart types and the strict OpenTransport codecs from a catalog.
+/// Generates immutable Dart types, the strict OpenTransport codecs, and typed session clients from a catalog.
 ///
 /// The command line is `dart run open_transport_generator:generate --config open_transport.yaml`; this library is
 /// the same pipeline as functions: `readCatalog` checks a catalog, `generateCatalog` returns the text of every file.

@@ -1,11 +1,12 @@
 # open_transport_generator
 
-Generates immutable Dart types and their strict [OpenTransport](https://github.com/Objective-Holdings-Inc/OpenTransport)
-codecs from a catalog: DTOs, enums, flags, unions, generics, lists, maps, nullables and `json`, with the MessagePack and JSON
-readers and writers of `package:open_transport` and nothing else. One command per app, one config file, deterministic output.
+Generates immutable Dart types, their strict [OpenTransport](https://github.com/Objective-Holdings-Inc/OpenTransport)
+codecs, and typed session clients from a catalog: DTOs, enums, flags, unions, generics, lists, maps, nullables and `json`,
+with the MessagePack and JSON readers and writers of `package:open_transport`, and one client class per service and hub over
+`package:open_transport/session.dart`. One command per app, one config file, deterministic output.
 
-This release is phase 1, **types and codecs**. The client, hub and REST surface (the catalog's `services`) is not generated yet:
-`OpenTransport.Dart` has no transport, and the command says how many services it left out.
+REST-only operations are omitted from the session clients. The WebTransport binding is a later slice; generated clients
+depend only on the abstract session API.
 
 ## One command per app
 
@@ -105,7 +106,11 @@ a null is `c0` or `null`, a map is written in the order of its keys' bytes, and 
 named `WireReason`. Nothing here is configurable, there is no reflection, and the codecs are plain functions over the
 readers and writers of `package:open_transport`.
 
-Not generated in this release: the clients, hubs and REST calls of the catalog's `services` (S5b).
+From the catalog's `services`, the generator writes typed session clients over `SessionClient`: one `final` class per
+service (`Pascal(id)Client`) and per hub (`Pascal(id)HubClient`), methods per session operation (unary `Future<T>`,
+server-stream `Stream<T>`, client-stream and duplex typed handles), a record handle (snapshot, `changes`, typed `edit`),
+a client-channel of typed pushes, and `{Library}Problem` wrapping the session `Problem`. REST-only operations are omitted.
+Catalog text that reaches generated source goes through the same escaped-literal rules as `clientDefault`.
 
 ## Immutability and equality
 
@@ -129,8 +134,9 @@ from a DTO; `copyWith`, `==`, `hashCode` and `toString` are not affected (open p
 
 The generator checks the structure it consumes and every rule whose violation would make the generated code wrong, and reports
 the codes of `catalog.md` section 12 at JSON pointers. `CatalogCheck` (`tools/CatalogCheck` of the specification repository)
-is the conformance validator of the format; the generator is not a second one, and it does not check services, hubs or
-operations.
+is the conformance validator of the format; the generator is not a second one. It does check the service, hub and
+operation rules whose violation would make a generated client wrong (OT-CAT-060 to 080, 111), and reports the same codes
+at the same pointers as `refusals.json`.
 
 Catalog text is data: a title, description or obsolete message is written into a comment line by line, whatever line
 terminator it holds (`\r`, `\n`, `\r\n`, U+0085, U+2028, U+2029), and every character that `catalog.md` OT-CAT-011 refuses
@@ -208,11 +214,9 @@ dart test                                             # the Dart VM (the tests t
 dart test -P slow                                     # the wall-clock bounds on large catalogs
 dart test -p chrome --compiler dart2wasm test/generated_objects_vectors_test.dart test/generated_rich_test.dart \
   test/generated_family_test.dart test/generated_frozen_test.dart test/generated_mapper_refusal_test.dart test/generated_flags_test.dart \
-  test/generated_client_defaults_test.dart
+  test/generated_client_defaults_test.dart test/generated_desk_clients_test.dart
 dart test -p chrome test/generated_dart2js_refusal_test.dart
-dart run tool/regenerate_fixtures.dart                # objects and rich, from the specification's catalogs
-dart run bin/generate.dart --config test/fixtures/family.yaml   # family and frozen: catalogs committed here
-dart run bin/generate.dart --config test/fixtures/frozen.yaml
+dart run tool/regenerate_fixtures.dart                # objects, rich, client_defaults, family, frozen, desk
 ```
 
 The tests read the specification from the folder in `OPENTRANSPORT_SPEC`, else from the sibling `OpenTransport` checkout.

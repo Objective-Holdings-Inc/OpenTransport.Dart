@@ -92,7 +92,7 @@ void main() {
     final catalogNames = <String>{};
     final memberAliases = <String>{};
     final tokens = <String, String>{};
-    for (final dir in ['objects', 'rich', 'family', 'frozen']) {
+    for (final dir in ['objects', 'rich', 'family', 'frozen', 'desk']) {
       final catalog = readCatalog(
         dir == 'objects' || dir == 'rich'
             ? await readSpecFile('$dir.catalog.json')
@@ -199,10 +199,16 @@ void main() {
     final derived = RegExp(
       '^(${catalogNames.join('|')})(Codec|Mapper|Mappable|CopyWith|ValueCopy|Of[A-Za-z0-9]*)\$',
     );
+    final clients = RegExp(
+      r'(Client|HubClient|HubChannel|HubPush|Handle|Call|Problem)$',
+    );
+    final hubPush = RegExp(r'Hub[A-Z][A-Za-z0-9]+$');
     final unknown = {
       for (final e in tokens.entries)
         if (!catalogNames.contains(e.key) &&
             !derived.hasMatch(e.key) &&
+            !clients.hasMatch(e.key) &&
+            !hubPush.hasMatch(e.key) &&
             !memberAliases.contains(e.key) &&
             !dartCore.contains(e.key) &&
             !generatedLibraryNames.contains(e.key) &&

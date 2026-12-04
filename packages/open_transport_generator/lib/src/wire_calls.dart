@@ -1,4 +1,32 @@
 import 'catalog_model.dart';
+import 'dart_names.dart';
+
+/// A name for a type expression that is part of a Dart identifier: `Int32`, `ListUuid`, `PageOfInt32`.
+String mangleType(TypeRef t) => switch (t) {
+  KindRef(:final kind) => upperFirst(kind),
+  ListRef(:final item) => 'List${mangleType(item)}',
+  MapRef(:final value, :final uuidKey) =>
+    '${uuidKey ? 'MapUuid' : 'Map'}${mangleType(value)}',
+  NullableRef(:final item) => 'Nullable${mangleType(item)}',
+  DeclRef(:final name, :final args) =>
+    args.isEmpty ? name : '${name}Of${args.map(mangleType).join('And')}',
+  ParamRef(:final name) => name,
+};
+
+/// The codec class of a type or of one closed use of a template: `NoteCodec`, `PageOfNoteCodec`.
+String codecNameOf(DeclRef use) => '${mangleType(use)}Codec';
+
+/// The Dart type of a catalog type expression.
+String dartTypeOf(TypeRef t) => switch (t) {
+  KindRef(:final kind) => dartKindTypes[kind]!,
+  ListRef(:final item) => 'List<${dartTypeOf(item)}>',
+  MapRef(:final value, :final uuidKey) =>
+    'Map<${uuidKey ? 'UuidValue' : 'String'}, ${dartTypeOf(value)}>',
+  NullableRef(:final item) => '${dartTypeOf(item)}?',
+  DeclRef(:final name, :final args) =>
+    args.isEmpty ? name : '$name<${args.map(dartTypeOf).join(', ')}>',
+  ParamRef(:final name) => name,
+};
 
 /// The Dart type of each scalar kind: the `dart` column of `spec/slots.json`.
 const Map<String, String> dartKindTypes = {
@@ -109,4 +137,22 @@ String freezeExpression(
     default:
       return expr;
   }
+}
+
+/// A Dart `int` expression for [value]. A value of 2^53 or less is its decimal
+/// literal. A larger one is built from two 32-bit halves (`0x80000000 << 32 | 0x1`), because dart2js refuses an
+/// integer literal that a JavaScript number cannot hold exactly, and a generated type must compile there to
+/// reach the runtime's clear refusal (design lock D4). A `uint64` of 2^63 or more is its 64-bit pattern, which
+/// the shift wraps to. A [pattern] is a `const (...)` pattern, which a constant pattern of an expression needs.
+/// The halves form is a compile-time constant, so a constructor default may name it.
+String intLiteral(BigInt value, {bool pattern = false}) {
+  final magnitude = value.abs();
+  if (magnitude <= BigInt.one << 53) {
+    return value.toString();
+  }
+  final high = (magnitude >> 32).toRadixString(16);
+  final low = (magnitude & BigInt.from(0xffffffff)).toRadixString(16);
+  final bits = '0x$high << 32 | 0x$low';
+  final signed = value.isNegative ? '-($bits)' : bits;
+  return pattern ? 'const ($signed)' : signed;
 }

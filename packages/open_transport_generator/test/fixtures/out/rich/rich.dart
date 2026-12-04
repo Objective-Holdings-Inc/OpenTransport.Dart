@@ -4,9 +4,10 @@
 // (API version 3.2, catalog format 1.0). Change the catalog and
 // run the generator again; every edit to this file is lost on the next run.
 
-/// The generated types and codecs of the catalog.
+/// The generated types, codecs and session clients of the catalog.
 library;
 
+export 'atlas_client.dart';
 export 'box.dart';
 export 'chain.dart';
 export 'containers.dart';
@@ -15,6 +16,7 @@ export 'empty.dart';
 export 'envelope.dart';
 export 'event.dart';
 export 'everything.dart';
+export 'field_notes_hub_client.dart';
 export 'id_list.dart';
 export 'ids.dart';
 export 'letter.dart';
@@ -27,12 +29,14 @@ export 'note.dart';
 export 'page.dart';
 export 'pair.dart';
 export 'permission.dart';
+export 'rich_problem.dart';
 export 'sample.dart';
 export 'shape.dart';
 export 'stamp.dart';
 export 'survey_input.dart';
 export 'survey_output.dart';
 export 'survey_status.dart';
+export 'surveys_hub_client.dart';
 export 'tick.dart';
 export 'tree.dart';
 export 'uses.dart';

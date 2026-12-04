@@ -83,6 +83,44 @@ const Set<String> generatedLibraryNames = {
   'OffsetDateTimeToDart',
   'SerializationRefused',
   'Then',
+  'BooleanSlotValue',
+  'DateSlotValue',
+  'DateTimeSlotValue',
+  'DuplexStream',
+  'Error',
+  'FrameBytes',
+  'FrameType',
+  'Future',
+  'Int128SlotValue',
+  'Int16SlotValue',
+  'Int32SlotValue',
+  'Int64SlotValue',
+  'Int8SlotValue',
+  'NullSlotValue',
+  'Open',
+  'OpenParameter',
+  'Problem',
+  'ProtocolCodec',
+  'SessionClient',
+  'SessionClientChannel',
+  'SessionCodecKind',
+  'SessionFrame',
+  'SessionFrameRead',
+  'SessionFrames',
+  'StackTrace',
+  'StateError',
+  'Stream',
+  'StreamController',
+  'StreamResetCode',
+  'StreamSubscription',
+  'StringSlotValue',
+  'TimeSlotValue',
+  'Uint128SlotValue',
+  'Uint16SlotValue',
+  'Uint32SlotValue',
+  'Uint64SlotValue',
+  'Uint8SlotValue',
+  'UuidSlotValue',
   'WireDuration',
   'WireEnums',
   'WireException',
@@ -128,6 +166,9 @@ String lowerFirst(String name) =>
 /// `name` with its first letter raised.
 String upperFirst(String name) =>
     name.isEmpty ? name : name[0].toUpperCase() + name.substring(1);
+
+/// Capitalises each hyphen-separated part of a service or hub id (`catalog.md` section 10).
+String pascal(String id) => id.split('-').map(upperFirst).join();
 
 /// Capitalised core types of Dart that a type parameter must not hide, because the generated code or the mapper part files
 /// name them (the lower-case ones, `int` and the rest, cannot be a parameter name at all).

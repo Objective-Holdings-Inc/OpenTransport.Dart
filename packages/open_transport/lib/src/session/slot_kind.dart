@@ -1,4 +1,4 @@
-/// The parameter kinds this slice reads on `OPEN` (OT-SES-110).
+/// The parameter kinds of `OPEN`: every kind a path parameter can have (OT-SES-110, OT-CAT-062), an enum as its underlying integer.
 enum SlotKind {
   /// A uuid.
   uuid,
@@ -14,4 +14,40 @@ enum SlotKind {
 
   /// A string.
   string,
+
+  /// A boolean.
+  boolean,
+
+  /// An int8.
+  int8,
+
+  /// An int16.
+  int16,
+
+  /// An int64.
+  int64,
+
+  /// An int128.
+  int128,
+
+  /// A uint8.
+  uint8,
+
+  /// A uint16.
+  uint16,
+
+  /// A uint32.
+  uint32,
+
+  /// A uint64.
+  uint64,
+
+  /// A uint128.
+  uint128,
+
+  /// A time.
+  time,
+
+  /// A datetime.
+  dateTime,
 }

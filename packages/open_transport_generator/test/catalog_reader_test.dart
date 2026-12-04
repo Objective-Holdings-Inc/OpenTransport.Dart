@@ -52,6 +52,7 @@ const Set<String> implemented = {
   'invalid-map-key',
   'non-regular-generic',
   'reserved-type-name',
+  'generated-name-collision',
   'reserved-member-name',
   'member-named-as-its-type',
   'name-case-collision',
@@ -73,6 +74,28 @@ const Set<String> implemented = {
   'client-default-kind',
   'client-default-range',
   'client-default-undeclared',
+  'client-default-on-read',
+  'client-default-not-request',
+  'duplicate-service-id',
+  'duplicate-hub-id',
+  'duplicate-mount',
+  'duplicate-path',
+  'duplicate-path-parameter',
+  'duplicate-operation-name',
+  'invalid-pattern',
+  'invalid-parameter-type',
+  'invalid-method',
+  'invalid-transports',
+  'invalid-record-type',
+  'invalid-record-operation',
+  'record-operation-missing',
+  'request-not-allowed',
+  'request-required',
+  'path-parameter-mismatch',
+  'path-case-collision',
+  'push-outside-hub',
+  'reserved-pattern',
+  'mount-required',
 };
 
 /// Writes a value of the lossless parser back as JSON text, integers exactly.
@@ -86,12 +109,6 @@ String encode(Object? value) => switch (value) {
     '{${v.entries.map((e) => '${jsonEncode(e.key)}:${encode(e.value)}').join(',')}}',
   final NonIntegerNumber v => v.text,
   _ => throw ArgumentError('not a JSON value: $value'),
-};
-
-/// The redundant-closed-use cases whose use is named by an operation: the services are `CatalogCheck`'s.
-const Set<String> _needsServices = {
-  'redundant-closed-use.named-by-a-response',
-  'redundant-closed-use.named-by-a-request-frame',
 };
 
 void main() {
@@ -112,13 +129,10 @@ void main() {
     var compared = 0;
     for (final raw in cases) {
       final c = raw! as Map<String, Object?>;
-      // Findings under /services belong to CatalogCheck; the generator does not read services.
       final expected = {
         for (final f
             in (c['expect']! as List<Object?>).cast<Map<String, Object?>>())
-          if (implemented.contains(f['code']) &&
-              !(f['path']! as String).startsWith('/services'))
-            '${f['code']} ${f['path']}',
+          if (implemented.contains(f['code'])) '${f['code']} ${f['path']}',
       };
       final text = c['catalogText'] as String? ?? encode(c['catalog']);
       var actual = <String>{};
@@ -133,11 +147,6 @@ void main() {
           actual.where((f) => f.startsWith('generic-instantiation-limit ')),
           isNotEmpty,
         );
-        continue;
-      }
-      if (_needsServices.contains(c['id'])) {
-        // The use is redundant because an operation names it; the services are not read here.
-        expect(actual, isEmpty, reason: '${c['id']}');
         continue;
       }
       if (expected.isEmpty && actual.isEmpty) {

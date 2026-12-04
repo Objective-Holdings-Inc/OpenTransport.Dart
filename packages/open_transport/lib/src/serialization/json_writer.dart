@@ -207,6 +207,14 @@ final class JsonWriter {
   /// Writes `null`, the null of a nullable slot.
   void writeNull() => _writeValue('null');
 
+  /// Writes [bytes] as the next value: they are already one encoded JSON value (OT-SES-611).
+  void writeEncodedValue(Uint8List bytes) {
+    _beginValue();
+    _reserve(bytes.length);
+    _buffer.setRange(_length, _length + bytes.length, bytes);
+    _length += bytes.length;
+  }
+
   /// Writes a string with the canonical escapes of OT-WIRE-022; a string with an unpaired
   /// surrogate is `unpaired-surrogate` and nothing is written (OT-WIRE-024).
   WireReason writeString(String value) {

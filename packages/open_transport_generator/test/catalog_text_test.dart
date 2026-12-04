@@ -82,7 +82,7 @@ Catalog handBuilt({
       ],
     ),
   ],
-  serviceCount: 0,
+  services: const [],
   closedUses: const [],
 );
 

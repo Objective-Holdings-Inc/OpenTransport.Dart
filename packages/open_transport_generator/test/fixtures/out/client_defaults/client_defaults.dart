@@ -4,14 +4,16 @@
 // (API version 1.0, catalog format 1.0). Change the catalog and
 // run the generator again; every edit to this file is lost on the next run.
 
-/// The generated types and codecs of the catalog.
+/// The generated types, codecs and session clients of the catalog.
 library;
 
 export 'ack.dart';
 export 'choice.dart';
+export 'client_defaults_problem.dart';
 export 'color.dart';
 export 'draft.dart';
 export 'filter.dart';
 export 'query.dart';
 export 'survey.dart';
 export 'survey_patch.dart';
+export 'surveys_hub_client.dart';

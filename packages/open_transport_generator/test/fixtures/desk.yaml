@@ -1,0 +1,3 @@
+catalog: catalogs/desk.catalog.json
+output: out/desk
+library: desk

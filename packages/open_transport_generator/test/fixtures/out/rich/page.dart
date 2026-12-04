@@ -8,8 +8,10 @@ import 'package:dart_mappable/dart_mappable.dart';
 import 'package:open_transport/open_transport.dart';
 
 import 'id_list.dart';
+import 'note.dart';
 import 'sample.dart';
 import 'serialization_refused.dart';
+import 'survey_output.dart';
 import 'tree.dart';
 
 part 'page.mapper.dart';
@@ -168,12 +170,12 @@ abstract final class PageOfIdListCodec {
   }
 }
 
-/// The strict JSON and MessagePack codecs of [Page] closed by `Sample`.
-abstract final class PageOfSampleCodec {
+/// The strict JSON and MessagePack codecs of [Page] closed by `Note`.
+abstract final class PageOfNoteCodec {
   static const List<String> _names = ['items', 'next', 'total'];
 
   /// Writes [value] as a JSON object of its 3 members in position order. Returns the reason of the first refusal.
-  static WireReason writeJson(JsonWriter w, Page<Sample> value) {
+  static WireReason writeJson(JsonWriter w, Page<Note> value) {
     var reason = w.writeObjectStart();
     if (reason != WireReason.none) {
       return reason;
@@ -212,7 +214,7 @@ abstract final class PageOfSampleCodec {
   }
 
   /// Reads a `Page` from JSON; null after a refusal, with the reason on the reader.
-  static Page<Sample>? readJson(JsonReader r) {
+  static Page<Note>? readJson(JsonReader r) {
     if (!r.beginObject()) {
       return null;
     }
@@ -243,11 +245,11 @@ abstract final class PageOfSampleCodec {
     if (!r.endObject(_names)) {
       return null;
     }
-    return Page<Sample>(items: m0, next: m1, total: m2);
+    return Page<Note>(items: m0, next: m1, total: m2);
   }
 
   /// Writes [value] as a MessagePack array of its 3 members in position order. Returns the reason of the first refusal.
-  static WireReason writeMessagePack(MessagePackWriter w, Page<Sample> value) {
+  static WireReason writeMessagePack(MessagePackWriter w, Page<Note> value) {
     var reason = w.writeArrayHeader(3);
     if (reason != WireReason.none) {
       return reason;
@@ -274,7 +276,7 @@ abstract final class PageOfSampleCodec {
   }
 
   /// Reads a `Page` from MessagePack; null after a refusal, with the reason on the reader.
-  static Page<Sample>? readMessagePack(MessagePackReader r) {
+  static Page<Note>? readMessagePack(MessagePackReader r) {
     if (!r.beginObject(3)) {
       return null;
     }
@@ -294,16 +296,16 @@ abstract final class PageOfSampleCodec {
       return null;
     }
     r.endContainer();
-    return Page<Sample>(items: m0, next: m1, total: m2);
+    return Page<Note>(items: m0, next: m1, total: m2);
   }
 }
 
-/// The strict JSON and MessagePack codecs of [Page] closed by `Tree`.
-abstract final class PageOfTreeCodec {
+/// The strict JSON and MessagePack codecs of [Page] closed by `Sample`.
+abstract final class PageOfSampleCodec {
   static const List<String> _names = ['items', 'next', 'total'];
 
   /// Writes [value] as a JSON object of its 3 members in position order. Returns the reason of the first refusal.
-  static WireReason writeJson(JsonWriter w, Page<Tree> value) {
+  static WireReason writeJson(JsonWriter w, Page<Sample> value) {
     var reason = w.writeObjectStart();
     if (reason != WireReason.none) {
       return reason;
@@ -342,7 +344,7 @@ abstract final class PageOfTreeCodec {
   }
 
   /// Reads a `Page` from JSON; null after a refusal, with the reason on the reader.
-  static Page<Tree>? readJson(JsonReader r) {
+  static Page<Sample>? readJson(JsonReader r) {
     if (!r.beginObject()) {
       return null;
     }
@@ -373,11 +375,11 @@ abstract final class PageOfTreeCodec {
     if (!r.endObject(_names)) {
       return null;
     }
-    return Page<Tree>(items: m0, next: m1, total: m2);
+    return Page<Sample>(items: m0, next: m1, total: m2);
   }
 
   /// Writes [value] as a MessagePack array of its 3 members in position order. Returns the reason of the first refusal.
-  static WireReason writeMessagePack(MessagePackWriter w, Page<Tree> value) {
+  static WireReason writeMessagePack(MessagePackWriter w, Page<Sample> value) {
     var reason = w.writeArrayHeader(3);
     if (reason != WireReason.none) {
       return reason;
@@ -404,7 +406,7 @@ abstract final class PageOfTreeCodec {
   }
 
   /// Reads a `Page` from MessagePack; null after a refusal, with the reason on the reader.
-  static Page<Tree>? readMessagePack(MessagePackReader r) {
+  static Page<Sample>? readMessagePack(MessagePackReader r) {
     if (!r.beginObject(3)) {
       return null;
     }
@@ -424,16 +426,16 @@ abstract final class PageOfTreeCodec {
       return null;
     }
     r.endContainer();
-    return Page<Tree>(items: m0, next: m1, total: m2);
+    return Page<Sample>(items: m0, next: m1, total: m2);
   }
 }
 
-/// The strict JSON and MessagePack codecs of [Page] closed by `decimal128`.
-abstract final class PageOfDecimal128Codec {
+/// The strict JSON and MessagePack codecs of [Page] closed by `Survey`.
+abstract final class PageOfSurveyCodec {
   static const List<String> _names = ['items', 'next', 'total'];
 
   /// Writes [value] as a JSON object of its 3 members in position order. Returns the reason of the first refusal.
-  static WireReason writeJson(JsonWriter w, Page<Decimal128> value) {
+  static WireReason writeJson(JsonWriter w, Page<Survey> value) {
     var reason = w.writeObjectStart();
     if (reason != WireReason.none) {
       return reason;
@@ -472,7 +474,7 @@ abstract final class PageOfDecimal128Codec {
   }
 
   /// Reads a `Page` from JSON; null after a refusal, with the reason on the reader.
-  static Page<Decimal128>? readJson(JsonReader r) {
+  static Page<Survey>? readJson(JsonReader r) {
     if (!r.beginObject()) {
       return null;
     }
@@ -503,14 +505,11 @@ abstract final class PageOfDecimal128Codec {
     if (!r.endObject(_names)) {
       return null;
     }
-    return Page<Decimal128>(items: m0, next: m1, total: m2);
+    return Page<Survey>(items: m0, next: m1, total: m2);
   }
 
   /// Writes [value] as a MessagePack array of its 3 members in position order. Returns the reason of the first refusal.
-  static WireReason writeMessagePack(
-    MessagePackWriter w,
-    Page<Decimal128> value,
-  ) {
+  static WireReason writeMessagePack(MessagePackWriter w, Page<Survey> value) {
     var reason = w.writeArrayHeader(3);
     if (reason != WireReason.none) {
       return reason;
@@ -537,7 +536,7 @@ abstract final class PageOfDecimal128Codec {
   }
 
   /// Reads a `Page` from MessagePack; null after a refusal, with the reason on the reader.
-  static Page<Decimal128>? readMessagePack(MessagePackReader r) {
+  static Page<Survey>? readMessagePack(MessagePackReader r) {
     if (!r.beginObject(3)) {
       return null;
     }
@@ -557,16 +556,16 @@ abstract final class PageOfDecimal128Codec {
       return null;
     }
     r.endContainer();
-    return Page<Decimal128>(items: m0, next: m1, total: m2);
+    return Page<Survey>(items: m0, next: m1, total: m2);
   }
 }
 
-/// The strict JSON and MessagePack codecs of [Page] closed by `int32`.
-abstract final class PageOfInt32Codec {
+/// The strict JSON and MessagePack codecs of [Page] closed by `Tree`.
+abstract final class PageOfTreeCodec {
   static const List<String> _names = ['items', 'next', 'total'];
 
   /// Writes [value] as a JSON object of its 3 members in position order. Returns the reason of the first refusal.
-  static WireReason writeJson(JsonWriter w, Page<int> value) {
+  static WireReason writeJson(JsonWriter w, Page<Tree> value) {
     var reason = w.writeObjectStart();
     if (reason != WireReason.none) {
       return reason;
@@ -605,7 +604,7 @@ abstract final class PageOfInt32Codec {
   }
 
   /// Reads a `Page` from JSON; null after a refusal, with the reason on the reader.
-  static Page<int>? readJson(JsonReader r) {
+  static Page<Tree>? readJson(JsonReader r) {
     if (!r.beginObject()) {
       return null;
     }
@@ -613,6 +612,269 @@ abstract final class PageOfInt32Codec {
       return null;
     }
     final m0 = _readJson4(r);
+    if (m0 == null) {
+      return null;
+    }
+    if (!r.readMemberName(_names, 1)) {
+      return null;
+    }
+    String? m1;
+    if (!r.consumeNull()) {
+      m1 = r.readString();
+      if (m1 == null) {
+        return null;
+      }
+    }
+    if (!r.readMemberName(_names, 2)) {
+      return null;
+    }
+    final m2 = r.readInt32();
+    if (m2 == null) {
+      return null;
+    }
+    if (!r.endObject(_names)) {
+      return null;
+    }
+    return Page<Tree>(items: m0, next: m1, total: m2);
+  }
+
+  /// Writes [value] as a MessagePack array of its 3 members in position order. Returns the reason of the first refusal.
+  static WireReason writeMessagePack(MessagePackWriter w, Page<Tree> value) {
+    var reason = w.writeArrayHeader(3);
+    if (reason != WireReason.none) {
+      return reason;
+    }
+    reason = _writeMessagePack4(w, value.items);
+    if (reason != WireReason.none) {
+      return reason;
+    }
+    final n1 = value.next;
+    if (n1 == null) {
+      w.writeNull();
+    } else {
+      reason = w.writeString(n1);
+      if (reason != WireReason.none) {
+        return reason;
+      }
+    }
+    reason = w.writeInt32(value.total);
+    if (reason != WireReason.none) {
+      return reason;
+    }
+    w.endContainer();
+    return WireReason.none;
+  }
+
+  /// Reads a `Page` from MessagePack; null after a refusal, with the reason on the reader.
+  static Page<Tree>? readMessagePack(MessagePackReader r) {
+    if (!r.beginObject(3)) {
+      return null;
+    }
+    final m0 = _readMessagePack4(r);
+    if (m0 == null) {
+      return null;
+    }
+    String? m1;
+    if (!r.consumeNull()) {
+      m1 = r.readString();
+      if (m1 == null) {
+        return null;
+      }
+    }
+    final m2 = r.readInt32();
+    if (m2 == null) {
+      return null;
+    }
+    r.endContainer();
+    return Page<Tree>(items: m0, next: m1, total: m2);
+  }
+}
+
+/// The strict JSON and MessagePack codecs of [Page] closed by `decimal128`.
+abstract final class PageOfDecimal128Codec {
+  static const List<String> _names = ['items', 'next', 'total'];
+
+  /// Writes [value] as a JSON object of its 3 members in position order. Returns the reason of the first refusal.
+  static WireReason writeJson(JsonWriter w, Page<Decimal128> value) {
+    var reason = w.writeObjectStart();
+    if (reason != WireReason.none) {
+      return reason;
+    }
+    reason = w.writeMemberName('items');
+    if (reason != WireReason.none) {
+      return reason;
+    }
+    reason = _writeJson5(w, value.items);
+    if (reason != WireReason.none) {
+      return reason;
+    }
+    reason = w.writeMemberName('next');
+    if (reason != WireReason.none) {
+      return reason;
+    }
+    final n1 = value.next;
+    if (n1 == null) {
+      w.writeNull();
+    } else {
+      reason = w.writeString(n1);
+      if (reason != WireReason.none) {
+        return reason;
+      }
+    }
+    reason = w.writeMemberName('total');
+    if (reason != WireReason.none) {
+      return reason;
+    }
+    reason = w.writeInt32(value.total);
+    if (reason != WireReason.none) {
+      return reason;
+    }
+    w.writeObjectEnd();
+    return WireReason.none;
+  }
+
+  /// Reads a `Page` from JSON; null after a refusal, with the reason on the reader.
+  static Page<Decimal128>? readJson(JsonReader r) {
+    if (!r.beginObject()) {
+      return null;
+    }
+    if (!r.readMemberName(_names, 0)) {
+      return null;
+    }
+    final m0 = _readJson5(r);
+    if (m0 == null) {
+      return null;
+    }
+    if (!r.readMemberName(_names, 1)) {
+      return null;
+    }
+    String? m1;
+    if (!r.consumeNull()) {
+      m1 = r.readString();
+      if (m1 == null) {
+        return null;
+      }
+    }
+    if (!r.readMemberName(_names, 2)) {
+      return null;
+    }
+    final m2 = r.readInt32();
+    if (m2 == null) {
+      return null;
+    }
+    if (!r.endObject(_names)) {
+      return null;
+    }
+    return Page<Decimal128>(items: m0, next: m1, total: m2);
+  }
+
+  /// Writes [value] as a MessagePack array of its 3 members in position order. Returns the reason of the first refusal.
+  static WireReason writeMessagePack(
+    MessagePackWriter w,
+    Page<Decimal128> value,
+  ) {
+    var reason = w.writeArrayHeader(3);
+    if (reason != WireReason.none) {
+      return reason;
+    }
+    reason = _writeMessagePack5(w, value.items);
+    if (reason != WireReason.none) {
+      return reason;
+    }
+    final n1 = value.next;
+    if (n1 == null) {
+      w.writeNull();
+    } else {
+      reason = w.writeString(n1);
+      if (reason != WireReason.none) {
+        return reason;
+      }
+    }
+    reason = w.writeInt32(value.total);
+    if (reason != WireReason.none) {
+      return reason;
+    }
+    w.endContainer();
+    return WireReason.none;
+  }
+
+  /// Reads a `Page` from MessagePack; null after a refusal, with the reason on the reader.
+  static Page<Decimal128>? readMessagePack(MessagePackReader r) {
+    if (!r.beginObject(3)) {
+      return null;
+    }
+    final m0 = _readMessagePack5(r);
+    if (m0 == null) {
+      return null;
+    }
+    String? m1;
+    if (!r.consumeNull()) {
+      m1 = r.readString();
+      if (m1 == null) {
+        return null;
+      }
+    }
+    final m2 = r.readInt32();
+    if (m2 == null) {
+      return null;
+    }
+    r.endContainer();
+    return Page<Decimal128>(items: m0, next: m1, total: m2);
+  }
+}
+
+/// The strict JSON and MessagePack codecs of [Page] closed by `int32`.
+abstract final class PageOfInt32Codec {
+  static const List<String> _names = ['items', 'next', 'total'];
+
+  /// Writes [value] as a JSON object of its 3 members in position order. Returns the reason of the first refusal.
+  static WireReason writeJson(JsonWriter w, Page<int> value) {
+    var reason = w.writeObjectStart();
+    if (reason != WireReason.none) {
+      return reason;
+    }
+    reason = w.writeMemberName('items');
+    if (reason != WireReason.none) {
+      return reason;
+    }
+    reason = _writeJson6(w, value.items);
+    if (reason != WireReason.none) {
+      return reason;
+    }
+    reason = w.writeMemberName('next');
+    if (reason != WireReason.none) {
+      return reason;
+    }
+    final n1 = value.next;
+    if (n1 == null) {
+      w.writeNull();
+    } else {
+      reason = w.writeString(n1);
+      if (reason != WireReason.none) {
+        return reason;
+      }
+    }
+    reason = w.writeMemberName('total');
+    if (reason != WireReason.none) {
+      return reason;
+    }
+    reason = w.writeInt32(value.total);
+    if (reason != WireReason.none) {
+      return reason;
+    }
+    w.writeObjectEnd();
+    return WireReason.none;
+  }
+
+  /// Reads a `Page` from JSON; null after a refusal, with the reason on the reader.
+  static Page<int>? readJson(JsonReader r) {
+    if (!r.beginObject()) {
+      return null;
+    }
+    if (!r.readMemberName(_names, 0)) {
+      return null;
+    }
+    final m0 = _readJson6(r);
     if (m0 == null) {
       return null;
     }
@@ -645,7 +907,7 @@ abstract final class PageOfInt32Codec {
     if (reason != WireReason.none) {
       return reason;
     }
-    reason = _writeMessagePack4(w, value.items);
+    reason = _writeMessagePack6(w, value.items);
     if (reason != WireReason.none) {
       return reason;
     }
@@ -671,7 +933,7 @@ abstract final class PageOfInt32Codec {
     if (!r.beginObject(3)) {
       return null;
     }
-    final m0 = _readMessagePack4(r);
+    final m0 = _readMessagePack6(r);
     if (m0 == null) {
       return null;
     }
@@ -692,10 +954,12 @@ abstract final class PageOfInt32Codec {
 }
 
 typedef _C0 = List<IdList>;
-typedef _C1 = List<Sample>;
-typedef _C2 = List<Tree>;
-typedef _C3 = List<Decimal128>;
-typedef _C4 = List<int>;
+typedef _C1 = List<Note>;
+typedef _C2 = List<Sample>;
+typedef _C3 = List<Survey>;
+typedef _C4 = List<Tree>;
+typedef _C5 = List<Decimal128>;
+typedef _C6 = List<int>;
 
 /// Writes a `list<IdList>`.
 WireReason _writeJson0(JsonWriter w, _C0 v) {
@@ -768,8 +1032,79 @@ _C0? _readMessagePack0(MessagePackReader r) {
   return items;
 }
 
-/// Writes a `list<Sample>`.
+/// Writes a `list<Note>`.
 WireReason _writeJson1(JsonWriter w, _C1 v) {
+  var reason = w.writeArrayStart();
+  if (reason != WireReason.none) {
+    return reason;
+  }
+  for (final item in v) {
+    reason = NoteCodec.writeJson(w, item);
+    if (reason != WireReason.none) {
+      return reason;
+    }
+  }
+  w.writeArrayEnd();
+  return WireReason.none;
+}
+
+/// Reads a `list<Note>`.
+_C1? _readJson1(JsonReader r) {
+  var more = r.readArrayStart();
+  if (more == null) {
+    return null;
+  }
+  final items = <Note>[];
+  while (more!) {
+    final item = NoteCodec.readJson(r);
+    if (item == null) {
+      return null;
+    }
+    items.add(item);
+    more = r.readArrayNext();
+    if (more == null) {
+      return null;
+    }
+  }
+  return items;
+}
+
+/// Writes a `list<Note>`.
+WireReason _writeMessagePack1(MessagePackWriter w, _C1 v) {
+  var reason = w.writeArrayHeader(v.length);
+  if (reason != WireReason.none) {
+    return reason;
+  }
+  for (final item in v) {
+    reason = NoteCodec.writeMessagePack(w, item);
+    if (reason != WireReason.none) {
+      return reason;
+    }
+  }
+  w.endContainer();
+  return WireReason.none;
+}
+
+/// Reads a `list<Note>`.
+_C1? _readMessagePack1(MessagePackReader r) {
+  final count = r.readArrayHeader();
+  if (count == null) {
+    return null;
+  }
+  final items = <Note>[];
+  for (var i = 0; i < count; i++) {
+    final item = NoteCodec.readMessagePack(r);
+    if (item == null) {
+      return null;
+    }
+    items.add(item);
+  }
+  r.endContainer();
+  return items;
+}
+
+/// Writes a `list<Sample>`.
+WireReason _writeJson2(JsonWriter w, _C2 v) {
   var reason = w.writeArrayStart();
   if (reason != WireReason.none) {
     return reason;
@@ -785,7 +1120,7 @@ WireReason _writeJson1(JsonWriter w, _C1 v) {
 }
 
 /// Reads a `list<Sample>`.
-_C1? _readJson1(JsonReader r) {
+_C2? _readJson2(JsonReader r) {
   var more = r.readArrayStart();
   if (more == null) {
     return null;
@@ -806,7 +1141,7 @@ _C1? _readJson1(JsonReader r) {
 }
 
 /// Writes a `list<Sample>`.
-WireReason _writeMessagePack1(MessagePackWriter w, _C1 v) {
+WireReason _writeMessagePack2(MessagePackWriter w, _C2 v) {
   var reason = w.writeArrayHeader(v.length);
   if (reason != WireReason.none) {
     return reason;
@@ -822,7 +1157,7 @@ WireReason _writeMessagePack1(MessagePackWriter w, _C1 v) {
 }
 
 /// Reads a `list<Sample>`.
-_C1? _readMessagePack1(MessagePackReader r) {
+_C2? _readMessagePack2(MessagePackReader r) {
   final count = r.readArrayHeader();
   if (count == null) {
     return null;
@@ -839,8 +1174,79 @@ _C1? _readMessagePack1(MessagePackReader r) {
   return items;
 }
 
+/// Writes a `list<Survey>`.
+WireReason _writeJson3(JsonWriter w, _C3 v) {
+  var reason = w.writeArrayStart();
+  if (reason != WireReason.none) {
+    return reason;
+  }
+  for (final item in v) {
+    reason = SurveyCodec.writeJson(w, item);
+    if (reason != WireReason.none) {
+      return reason;
+    }
+  }
+  w.writeArrayEnd();
+  return WireReason.none;
+}
+
+/// Reads a `list<Survey>`.
+_C3? _readJson3(JsonReader r) {
+  var more = r.readArrayStart();
+  if (more == null) {
+    return null;
+  }
+  final items = <Survey>[];
+  while (more!) {
+    final item = SurveyCodec.readJson(r);
+    if (item == null) {
+      return null;
+    }
+    items.add(item);
+    more = r.readArrayNext();
+    if (more == null) {
+      return null;
+    }
+  }
+  return items;
+}
+
+/// Writes a `list<Survey>`.
+WireReason _writeMessagePack3(MessagePackWriter w, _C3 v) {
+  var reason = w.writeArrayHeader(v.length);
+  if (reason != WireReason.none) {
+    return reason;
+  }
+  for (final item in v) {
+    reason = SurveyCodec.writeMessagePack(w, item);
+    if (reason != WireReason.none) {
+      return reason;
+    }
+  }
+  w.endContainer();
+  return WireReason.none;
+}
+
+/// Reads a `list<Survey>`.
+_C3? _readMessagePack3(MessagePackReader r) {
+  final count = r.readArrayHeader();
+  if (count == null) {
+    return null;
+  }
+  final items = <Survey>[];
+  for (var i = 0; i < count; i++) {
+    final item = SurveyCodec.readMessagePack(r);
+    if (item == null) {
+      return null;
+    }
+    items.add(item);
+  }
+  r.endContainer();
+  return items;
+}
+
 /// Writes a `list<Tree>`.
-WireReason _writeJson2(JsonWriter w, _C2 v) {
+WireReason _writeJson4(JsonWriter w, _C4 v) {
   var reason = w.writeArrayStart();
   if (reason != WireReason.none) {
     return reason;
@@ -856,7 +1262,7 @@ WireReason _writeJson2(JsonWriter w, _C2 v) {
 }
 
 /// Reads a `list<Tree>`.
-_C2? _readJson2(JsonReader r) {
+_C4? _readJson4(JsonReader r) {
   var more = r.readArrayStart();
   if (more == null) {
     return null;
@@ -877,7 +1283,7 @@ _C2? _readJson2(JsonReader r) {
 }
 
 /// Writes a `list<Tree>`.
-WireReason _writeMessagePack2(MessagePackWriter w, _C2 v) {
+WireReason _writeMessagePack4(MessagePackWriter w, _C4 v) {
   var reason = w.writeArrayHeader(v.length);
   if (reason != WireReason.none) {
     return reason;
@@ -893,7 +1299,7 @@ WireReason _writeMessagePack2(MessagePackWriter w, _C2 v) {
 }
 
 /// Reads a `list<Tree>`.
-_C2? _readMessagePack2(MessagePackReader r) {
+_C4? _readMessagePack4(MessagePackReader r) {
   final count = r.readArrayHeader();
   if (count == null) {
     return null;
@@ -911,7 +1317,7 @@ _C2? _readMessagePack2(MessagePackReader r) {
 }
 
 /// Writes a `list<decimal128>`.
-WireReason _writeJson3(JsonWriter w, _C3 v) {
+WireReason _writeJson5(JsonWriter w, _C5 v) {
   var reason = w.writeArrayStart();
   if (reason != WireReason.none) {
     return reason;
@@ -927,7 +1333,7 @@ WireReason _writeJson3(JsonWriter w, _C3 v) {
 }
 
 /// Reads a `list<decimal128>`.
-_C3? _readJson3(JsonReader r) {
+_C5? _readJson5(JsonReader r) {
   var more = r.readArrayStart();
   if (more == null) {
     return null;
@@ -948,7 +1354,7 @@ _C3? _readJson3(JsonReader r) {
 }
 
 /// Writes a `list<decimal128>`.
-WireReason _writeMessagePack3(MessagePackWriter w, _C3 v) {
+WireReason _writeMessagePack5(MessagePackWriter w, _C5 v) {
   var reason = w.writeArrayHeader(v.length);
   if (reason != WireReason.none) {
     return reason;
@@ -964,7 +1370,7 @@ WireReason _writeMessagePack3(MessagePackWriter w, _C3 v) {
 }
 
 /// Reads a `list<decimal128>`.
-_C3? _readMessagePack3(MessagePackReader r) {
+_C5? _readMessagePack5(MessagePackReader r) {
   final count = r.readArrayHeader();
   if (count == null) {
     return null;
@@ -982,7 +1388,7 @@ _C3? _readMessagePack3(MessagePackReader r) {
 }
 
 /// Writes a `list<int32>`.
-WireReason _writeJson4(JsonWriter w, _C4 v) {
+WireReason _writeJson6(JsonWriter w, _C6 v) {
   var reason = w.writeArrayStart();
   if (reason != WireReason.none) {
     return reason;
@@ -998,7 +1404,7 @@ WireReason _writeJson4(JsonWriter w, _C4 v) {
 }
 
 /// Reads a `list<int32>`.
-_C4? _readJson4(JsonReader r) {
+_C6? _readJson6(JsonReader r) {
   var more = r.readArrayStart();
   if (more == null) {
     return null;
@@ -1019,7 +1425,7 @@ _C4? _readJson4(JsonReader r) {
 }
 
 /// Writes a `list<int32>`.
-WireReason _writeMessagePack4(MessagePackWriter w, _C4 v) {
+WireReason _writeMessagePack6(MessagePackWriter w, _C6 v) {
   var reason = w.writeArrayHeader(v.length);
   if (reason != WireReason.none) {
     return reason;
@@ -1035,7 +1441,7 @@ WireReason _writeMessagePack4(MessagePackWriter w, _C4 v) {
 }
 
 /// Reads a `list<int32>`.
-_C4? _readMessagePack4(MessagePackReader r) {
+_C6? _readMessagePack6(MessagePackReader r) {
   final count = r.readArrayHeader();
   if (count == null) {
     return null;
