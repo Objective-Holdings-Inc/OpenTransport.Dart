@@ -1,0 +1,20 @@
+name: open_transport_native
+description: Native WebTransport transport for OpenTransport. A Rust QUIC core and the Dart FFI that binds it to DuplexSession.
+version: 0.1.0
+repository: https://github.com/Objective-Holdings-Inc/OpenTransport.Dart/tree/main/packages/open_transport_native
+publish_to: none
+resolution: workspace
+
+environment:
+  sdk: ^3.14.0
+
+dependencies:
+  ffi: ^2.2.0
+  hooks: ^2.2.0
+  native_toolchain_rust: ^1.0.7
+  open_transport: ^0.1.0
+
+dev_dependencies:
+  lints: ^6.1.0
+  test: ^1.26.3
+  uuid: ^4.5.0

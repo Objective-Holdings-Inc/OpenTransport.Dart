@@ -1,0 +1,33 @@
+[package]
+name = "open_transport_native"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "WebTransport over HTTP/3 client core for the open_transport Dart package"
+publish = false
+
+[lib]
+crate-type = ["staticlib", "cdylib"]
+
+[features]
+# The old stream-release path finished a stream instead of resetting it, because one HTTP/3
+# server faulted the connection on RESET_STREAM. The peer of this crate is an OpenTransport
+# server. The feature is off unless a caller opts in. The default release is RESET_STREAM and
+# STOP_SENDING with application code cancel (0).
+kestrel_fin = []
+
+[dependencies]
+quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+webpki-roots = "1.0.11"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "sync", "time", "macros", "io-util"] }
+ring = "0.17.14"
+
+[dev-dependencies]
+bytes = "1"
+rcgen = "0.14"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

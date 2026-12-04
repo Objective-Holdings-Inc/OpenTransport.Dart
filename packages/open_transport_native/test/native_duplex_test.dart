@@ -1,0 +1,439 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:open_transport/session.dart';
+import 'package:open_transport_native/src/native/native_status.dart';
+import 'package:open_transport_native/src/native/native_transport.dart';
+import 'package:open_transport_native/src/session/native_duplex.dart';
+import 'package:open_transport_native/src/session/peer_close.dart';
+import 'package:test/test.dart';
+
+void main() {
+  late FakeNative fake;
+
+  setUp(() => fake = FakeNative());
+
+  tearDown(() {
+    fake.completeClose(
+      NativeReply(NativeStatus.peerClose, 0, Uint8List.fromList(const [0])),
+    );
+  });
+
+  test('a peer close is visible before the control read completes', () async {
+    final session = await _open(fake);
+    final read = session.control.read();
+    SessionCloseCode? codeAtRead;
+    unawaited(read.then((_) => codeAtRead = session.closeCode));
+    fake.completeRead(const NativeReply(NativeStatus.sessionLost, 0, null));
+    await _flush();
+    expect(codeAtRead, isNull);
+    expect(session.closeCode, isNull);
+    fake.completeClose(NativeReply(NativeStatus.peerClose, 0, _doneCapsule()));
+    await _flush();
+    expect(await read, isNull);
+    expect(codeAtRead, SessionCloseCode.done);
+    expect(session.closeCode, SessionCloseCode.done);
+  });
+
+  test('a peer reset reports the application code and no close code', () async {
+    final session = await _open(fake);
+    final read = session.control.read();
+    fake.completeRead(const NativeReply(NativeStatus.reset, 2, null));
+    expect(await read, isNull);
+    expect(session.control.peerReset, StreamResetCode.frameError);
+    expect(session.closeCode, isNull);
+  });
+
+  test('an unmapped reset code is internal-error', () async {
+    final session = await _open(fake);
+    final read = session.control.read();
+    fake.completeRead(const NativeReply(NativeStatus.reset, -1, null));
+    expect(await read, isNull);
+    expect(session.control.peerReset, StreamResetCode.internalError);
+  });
+
+  test(
+    'cancelRead completes without a close code and a later read works',
+    () async {
+      final session = await _open(fake);
+      final blocked = session.control.read();
+      session.control.cancelRead();
+      expect(await blocked, isNull);
+      expect(session.closeCode, isNull);
+      expect(fake.cancelReads, 1);
+      fake.completeRead(const NativeReply(NativeStatus.cancelled, 0, null));
+      await _flush();
+      final next = session.control.read();
+      fake.completeRead(NativeReply(NativeStatus.ok, 0, _endFrame()));
+      expect(await next, _endFrame());
+      expect(session.closeCode, isNull);
+    },
+  );
+
+  test('idle and keep-alive bounds are refused before connect', () async {
+    await expectLater(
+      _open(fake, idleTimeout: const Duration(seconds: 29)),
+      throwsArgumentError,
+    );
+    await expectLater(
+      _open(fake, keepAliveInterval: const Duration(milliseconds: 999)),
+      throwsArgumentError,
+    );
+    await expectLater(
+      _open(fake, idleTimeout: const Duration(seconds: 30, microseconds: 1)),
+      throwsArgumentError,
+    );
+    expect(fake.connectCalls, 0);
+  });
+
+  test('a query, userinfo or fragment never reaches connect', () async {
+    await expectLater(
+      _open(fake, url: Uri.parse('https://example.com/path?x=1')),
+      throwsArgumentError,
+    );
+    await expectLater(
+      _open(fake, url: Uri.parse('https://user:secret@example.com/')),
+      throwsArgumentError,
+    );
+    await expectLater(
+      _open(fake, url: Uri.parse('https://example.com/path#frag')),
+      throwsArgumentError,
+    );
+    expect(fake.connectCalls, 0);
+  });
+
+  test('the protocol token is offered and a caller token is refused', () async {
+    final session = await _open(fake);
+    expect(fake.allowAny, isFalse);
+    expect(fake.idleMs, 30000);
+    expect(fake.keepAliveMs, 10000);
+    expect(_headerMap(fake.headers!), {
+      'wt-available-protocols': '"opentransport.1.msgpack"',
+    });
+    await session.close(SessionCloseCode.done);
+    await expectLater(
+      _open(fake, headers: const {'wt-available-protocols': '"other"'}),
+      throwsArgumentError,
+    );
+  });
+
+  test('abandon while waiting does not start a second write', () async {
+    final session = await _open(fake);
+    final first = session.control.write(_endFrame());
+    final abandon = Completer<void>();
+    final second = session.control.write(_endFrame(), abandon: abandon.future);
+    await _flush();
+    expect(fake.writes, 1);
+    abandon.complete();
+    await expectLater(second, throwsA(isA<SessionCancelled>()));
+    expect(fake.writes, 1);
+    expect(fake.cancelWrites, 0);
+    fake.completeWrite(const NativeReply(NativeStatus.ok, 0, null));
+    await first;
+  });
+
+  test('abandon of the in-flight write cancels it', () async {
+    final session = await _open(fake);
+    final abandon = Completer<void>();
+    final write = session.control.write(_endFrame(), abandon: abandon.future);
+    expect(fake.writes, 1);
+    abandon.complete();
+    await _flush();
+    expect(fake.cancelWrites, 1);
+    fake.completeWrite(const NativeReply(NativeStatus.cancelled, 0, null));
+    await expectLater(write, throwsA(isA<SessionCancelled>()));
+  });
+
+  test('one write is in flight', () async {
+    final session = await _open(fake);
+    final first = session.control.write(_endFrame());
+    final second = session.control.write(_endFrame());
+    await _flush();
+    expect(fake.writes, 1);
+    fake.completeWrite(const NativeReply(NativeStatus.ok, 0, null));
+    await first;
+    await _flush();
+    expect(fake.writes, 2);
+    fake.completeWrite(const NativeReply(NativeStatus.ok, 0, null));
+    await second;
+  });
+
+  test('a datagram closes the session as a protocol violation', () async {
+    final session = await _open(fake);
+    await session.sendDatagram(Uint8List.fromList(const [1, 2]));
+    expect(session.closeCode, SessionCloseCode.protocolViolation);
+    expect(fake.closes.single.$2, SessionCloseCode.protocolViolation.wire);
+    expect(
+      utf8.decode(fake.closes.single.$3),
+      SessionCloseCode.protocolViolation.reason,
+    );
+    expect(await session.datagrams.isEmpty, isTrue);
+    expect(await session.acceptStreams().isEmpty, isTrue);
+  });
+
+  test('close sends the code and its name', () async {
+    final session = await _open(fake);
+    await session.close(SessionCloseCode.done);
+    expect(fake.closes.single.$2, SessionCloseCode.done.wire);
+    expect(utf8.decode(fake.closes.single.$3), 'done');
+    expect(session.closeCode, SessionCloseCode.done);
+  });
+
+  test('a frame split across chunks is one read', () async {
+    final session = await _open(fake);
+    final read = session.control.read();
+    fake.completeRead(
+      NativeReply(NativeStatus.ok, 0, Uint8List.fromList(const [0x01])),
+    );
+    await _flush();
+    fake.completeRead(
+      NativeReply(NativeStatus.ok, 0, Uint8List.fromList(const [0x01, 0xAA])),
+    );
+    expect(await read, Uint8List.fromList(const [0x01, 0x01, 0xAA]));
+  });
+
+  test('a frame over the ceiling returns only its header', () async {
+    final session = await _open(fake);
+    final read = session.control.read();
+    final header = Uint8List.fromList(const [0x01, 0x80, 0x00, 0x4E, 0x20]);
+    final chunk = Uint8List(header.length + 10)
+      ..setRange(0, header.length, header)
+      ..fillRange(header.length, header.length + 10, 0x11);
+    fake.completeRead(NativeReply(NativeStatus.ok, 0, chunk));
+    expect(await read, header);
+  });
+
+  test('a clean end does not invent a close code', () async {
+    final session = await _open(fake);
+    final read = session.control.read();
+    fake.completeRead(const NativeReply(NativeStatus.end, 0, null));
+    expect(await read, isNull);
+    expect(session.closeCode, isNull);
+  });
+
+  test('a truncated control frame closes as a protocol violation', () async {
+    final session = await _open(fake);
+    final read = session.control.read();
+    SessionCloseCode? codeAtRead;
+    unawaited(read.then((_) => codeAtRead = session.closeCode));
+    fake.completeRead(
+      NativeReply(NativeStatus.ok, 0, Uint8List.fromList(const [0x01])),
+    );
+    await _flush();
+    fake.completeRead(const NativeReply(NativeStatus.end, 0, null));
+    expect(await read, isNull);
+    expect(codeAtRead, SessionCloseCode.protocolViolation);
+    expect(session.closeCode, SessionCloseCode.protocolViolation);
+  });
+
+  test('reset sends the application code and drops the stream', () async {
+    final session = await _open(fake);
+    final opening = session.openStream();
+    await _flush();
+    fake.completeOpen(const NativeReply(NativeStatus.ok, 21, null));
+    final stream = await opening;
+    final resetting = stream.reset(StreamResetCode.refused);
+    await _flush();
+    expect(fake.resetArgs.single, (21, StreamResetCode.refused.wire));
+    fake.completeReset(const NativeReply(NativeStatus.ok, 1, null));
+    await resetting;
+    expect(fake.freed, [21]);
+  });
+
+  test('a connect that finishes after the timeout is closed', () async {
+    fake.holdConnect = true;
+    final attempt = _open(
+      fake,
+      connectTimeout: const Duration(milliseconds: 30),
+    );
+    await expectLater(attempt, throwsA(isA<NativeConnectException>()));
+    fake.connectHeld!.complete(NativeReply(NativeStatus.ok, 4, _i64(5)));
+    await _flush();
+    expect(fake.closes.single.$1, 4);
+    expect(fake.closes.single.$2, 0);
+    expect(fake.closes.single.$3, isEmpty);
+  });
+
+  test('peer close bytes map the way the reference binding does', () {
+    expect(
+      mapPeerClose(Uint8List.fromList(const [0])),
+      SessionCloseCode.goingAway,
+    );
+    expect(
+      mapPeerClose(Uint8List.fromList(const [1, 0, 0, 0, 0])),
+      SessionCloseCode.goingAway,
+    );
+    expect(mapPeerClose(_doneCapsule()), SessionCloseCode.done);
+    expect(
+      mapPeerClose(Uint8List.fromList(const [1, 0, 0, 0, 0, 0x78])),
+      SessionCloseCode.protocolViolation,
+    );
+    expect(
+      mapPeerClose(Uint8List.fromList(const [1, 0, 0, 0, 5, 0xFF])),
+      SessionCloseCode.protocolViolation,
+    );
+  });
+}
+
+Future<DuplexSession> _open(
+  FakeNative fake, {
+  Uri? url,
+  Duration? idleTimeout,
+  Duration? keepAliveInterval,
+  Duration? connectTimeout,
+  Map<String, String>? headers,
+}) => openNativeSession(
+  url: url ?? Uri.parse('https://example.com/session'),
+  codec: SessionCodecKind.messagePack,
+  transport: fake,
+  idleTimeout:
+      idleTimeout ?? const Duration(seconds: SessionLimits.idleTimeoutSeconds),
+  keepAliveInterval:
+      keepAliveInterval ??
+      const Duration(seconds: SessionLimits.keepAliveIntervalSeconds),
+  connectTimeout: connectTimeout ?? const Duration(seconds: 15),
+  headers: headers ?? const {},
+);
+
+Future<void> _flush() async {
+  await Future<void>.delayed(Duration.zero);
+  await Future<void>.delayed(Duration.zero);
+}
+
+Uint8List _endFrame() => Uint8List.fromList(const [0x12, 0x00]);
+
+Uint8List _doneCapsule() =>
+    Uint8List.fromList(const [1, 0, 0, 0, 0, 0x64, 0x6F, 0x6E, 0x65]);
+
+Uint8List _i64(int value) {
+  final data = ByteData(8)..setInt64(0, value, Endian.host);
+  return data.buffer.asUint8List();
+}
+
+Map<String, String> _headerMap(Uint8List bytes) {
+  final parts = utf8.decode(bytes).split('\u0000');
+  final headers = <String, String>{};
+  for (var i = 0; i + 1 < parts.length; i += 2) {
+    headers[parts[i]] = parts[i + 1];
+  }
+  return headers;
+}
+
+final class FakeNative implements NativeTransport {
+  var connectCalls = 0;
+  var writes = 0;
+  var cancelReads = 0;
+  var cancelWrites = 0;
+  var holdConnect = false;
+  bool? allowAny;
+  int? idleMs;
+  int? keepAliveMs;
+  Uint8List? headers;
+  Completer<NativeReply>? connectHeld;
+  Completer<NativeReply>? _closed;
+  final List<Completer<NativeReply>> _reads = [];
+  final List<Completer<NativeReply>> _writes = [];
+  final List<Completer<NativeReply>> _opens = [];
+  final List<Completer<NativeReply>> _resets = [];
+  final List<(int, int, Uint8List)> closes = [];
+  final List<(int, int)> resetArgs = [];
+  final List<int> freed = [];
+
+  void completeRead(NativeReply reply) => _reads.removeAt(0).complete(reply);
+
+  void completeWrite(NativeReply reply) => _writes.removeAt(0).complete(reply);
+
+  void completeOpen(NativeReply reply) => _opens.removeAt(0).complete(reply);
+
+  void completeReset(NativeReply reply) => _resets.removeAt(0).complete(reply);
+
+  void completeClose(NativeReply reply) {
+    final closed = _closed;
+    if (closed != null && !closed.isCompleted) {
+      closed.complete(reply);
+    }
+  }
+
+  @override
+  Future<NativeReply> connect({
+    required String url,
+    required String? connectHost,
+    required Uint8List hashes,
+    required bool allowAnyCertificate,
+    required Uint8List headers,
+    required int idleMs,
+    required int keepAliveMs,
+  }) {
+    connectCalls++;
+    allowAny = allowAnyCertificate;
+    this.idleMs = idleMs;
+    this.keepAliveMs = keepAliveMs;
+    this.headers = Uint8List.fromList(headers);
+    if (holdConnect) {
+      connectHeld = Completer<NativeReply>();
+      return connectHeld!.future;
+    }
+    return Future<NativeReply>.value(NativeReply(NativeStatus.ok, 7, _i64(9)));
+  }
+
+  @override
+  Future<NativeReply> waitClosed(int session) {
+    _closed = Completer<NativeReply>();
+    return _closed!.future;
+  }
+
+  @override
+  Future<NativeReply> openBi(int session) {
+    final completer = Completer<NativeReply>();
+    _opens.add(completer);
+    return completer.future;
+  }
+
+  @override
+  Future<NativeReply> write(int stream, Uint8List bytes) {
+    writes++;
+    final completer = Completer<NativeReply>();
+    _writes.add(completer);
+    return completer.future;
+  }
+
+  @override
+  Future<NativeReply> read(int stream) {
+    final completer = Completer<NativeReply>();
+    _reads.add(completer);
+    return completer.future;
+  }
+
+  @override
+  void finish(int stream) {}
+
+  @override
+  void cancelRead(int stream) => cancelReads++;
+
+  @override
+  void cancelWrite(int stream) => cancelWrites++;
+
+  @override
+  Future<NativeReply> reset(int stream, int code) {
+    resetArgs.add((stream, code));
+    final completer = Completer<NativeReply>();
+    _resets.add(completer);
+    return completer.future;
+  }
+
+  @override
+  void streamFree(int stream) => freed.add(stream);
+
+  @override
+  int close(int session, int code, Uint8List reason) {
+    closes.add((session, code, Uint8List.fromList(reason)));
+    return NativeStatus.ok;
+  }
+
+  @override
+  int handleCount() => 0;
+
+  @override
+  int get pending => _reads.length + _writes.length;
+}
