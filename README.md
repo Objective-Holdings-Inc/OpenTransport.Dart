@@ -12,6 +12,8 @@ Status: **pre-alpha, private**. Nothing is published.
 | Path | What |
 | --- | --- |
 | `packages/open_transport` | the runtime package: the IEEE number types, the strict MessagePack and JSON readers and writers, the object, union and `json` tree primitives on both wires, the exact decimal arithmetic (`package:open_transport/open_transport.dart`), and the session layer (`package:open_transport/session.dart`: `HELLO` / `AUTHENTICATE` / `REFRESH`, frame codec, connect checks) over an abstract duplex |
+| `packages/open_transport_native` | native WebTransport binding of `DuplexSession` (Rust QUIC core over FFI) |
+| `packages/open_transport_web` | browser WebTransport binding of `DuplexSession` |
 | `packages/open_transport/test` | unit tests and the shared vector runner (VM and dart2wasm) |
 | `DESIGN-LOCK.md` | decisions that change only with the owner's say-so |
 

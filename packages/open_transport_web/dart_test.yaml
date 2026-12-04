@@ -1,0 +1,5 @@
+# live/chrome tests handshake a real browser WebTransport. They skip unless
+# OT_BASE_ADDRESS is injected (dart-define on Chrome, process env on the VM driver).
+tags:
+  live:
+  chrome:
