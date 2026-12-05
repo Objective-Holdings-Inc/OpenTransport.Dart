@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    The loopback host of test/loopback_test.dart: the OpenTransport.NET WebSocket host on port 0.
+    OPENTRANSPORT_NET names a checkout of OpenTransport.NET. Build it with
+    dotnet build test/host -o <a git-ignored folder>; the test does that itself.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <ProjectReference Include="$(OPENTRANSPORT_NET)/src/OpenTransport.Session.WebSocket/OpenTransport.Session.WebSocket.csproj" />
+    <ProjectReference Include="$(OPENTRANSPORT_NET)/src/OpenTransport.Session/OpenTransport.Session.csproj" />
+  </ItemGroup>
+  <Target Name="RequireOpenTransportNet" BeforeTargets="Restore;Build">
+    <Error Condition="'$(OPENTRANSPORT_NET)' == ''" Text="Set OPENTRANSPORT_NET to a checkout of OpenTransport.NET." />
+  </Target>
+</Project>

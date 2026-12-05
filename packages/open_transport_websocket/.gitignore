@@ -1,0 +1,3 @@
+# The build of the loopback host (test/host); never committed
+test/host/bin/
+test/host/obj/

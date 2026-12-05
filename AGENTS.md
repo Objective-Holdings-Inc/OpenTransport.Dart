@@ -78,6 +78,10 @@ dart run tool/embed_vectors.dart                      # copies the spec files fo
 dart test -p chrome --compiler dart2wasm test/vector_runner_test.dart
 dart doc --validate-links
 dart pub publish --dry-run
+cd ../open_transport_websocket
+dart test -x live                                     # the offline tests
+OPENTRANSPORT_NET=<checkout of OpenTransport.NET> dart test test/loopback_test.dart
+dart doc --validate-links
 cd ../..
 OT_BANNED_TERMS='<pattern>' dotnet Scripts/BannedTerms.cs
 markdownlint '**/*.md'
@@ -86,6 +90,13 @@ markdownlint '**/*.md'
 The vector runner reads the spec from the folder in `OPENTRANSPORT_SPEC`, else from the sibling
 `OpenTransport` checkout (searched upward from the package, so a worktree finds it), and fails
 naming every path it tried; it never skips.
+
+`packages/open_transport_websocket` has two halves. The offline tests run anywhere. The loopback
+tests (`test/loopback_test.dart`, tag `live`) build `test/host` against the OpenTransport.NET checkout
+named by `OPENTRANSPORT_NET` and run it on port 0. They are the only proof of the live handshake, the
+404 and 503 refusals, the pongs and the keep-alive. Without the variable they report skipped, and a run
+that skipped them is not a pass for this package. CI runs the offline tests only: it has no credential
+to read the private OpenTransport.NET repository.
 
 Heavy jobs (a `dart2wasm` or `dart compile` build, a browser test) run one at a time per agent and
 go through the machine's slot runner where there is one. Build outputs never go to `/tmp`.

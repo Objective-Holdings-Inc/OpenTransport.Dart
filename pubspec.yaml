@@ -10,3 +10,4 @@ workspace:
   - packages/open_transport_generator
   - packages/open_transport_native
   - packages/open_transport_web
+  - packages/open_transport_websocket

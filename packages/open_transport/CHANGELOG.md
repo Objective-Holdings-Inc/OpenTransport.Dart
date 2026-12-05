@@ -2,6 +2,10 @@
 
 ## 0.1.0
 
+- `SessionLimits.sessionBufferedBytes` (16 MiB, OT-SES-930 and OT-SES-950) and
+  `SessionLimits.webSocketSilenceSeconds` (30 s, OT-SES-940), for the WebSocket binding
+  (`package:open_transport_websocket`, issue 38).
+
 - The base address is injected and never defaulted (issue 31, the contract of OpenTransport.NET issue 74).
   `BaseAddress.resolve` in `package:open_transport/session.dart` takes an explicit `Uri`, else the environment value
   `OT_BASE_ADDRESS`, else the configuration value `OpenTransport:BaseAddress`. An empty or whitespace-only string is

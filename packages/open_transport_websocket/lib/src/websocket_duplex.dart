@@ -1,0 +1,456 @@
+import 'dart:async';
+import 'dart:collection';
+import 'dart:typed_data';
+
+import 'package:open_transport/session.dart';
+
+import 'websocket_close.dart';
+import 'websocket_port.dart';
+
+/// Binds the client side of a session to an upgraded WebSocket (spec/session.md section 11).
+///
+/// Every message is a shortest QUIC varint stream id and one frame (OT-SES-900); the control stream
+/// is id 0 and each operation stream takes the next id at its first write, so the `OPEN` frames go out
+/// in id order (OT-SES-901). A text message, a message the codec refuses, a `RESET` on the control
+/// stream, and a frame for an id this client did not open or that is over close the session
+/// `protocol-violation` (OT-SES-900, OT-SES-910). A direction ends with its terminal frame, `END` or
+/// `PROBLEM` (OT-SES-910); `finish` sends nothing. `reset` sends `RESET` and discards the frames of
+/// that id until the peer's answer or its terminal frame; a peer `RESET` on a stream whose own
+/// direction has not ended is answered with `RESET` `cancel` (OT-SES-920). A stream buffers at most
+/// the message limit and is reset `overloaded` past it; the session buffers at most
+/// [SessionLimits.sessionBufferedBytes] and closes `overloaded` past it (OT-SES-930).
+///
+/// When [port] observes pings and pongs, a session that received nothing for
+/// [SessionLimits.webSocketSilenceSeconds] closes the connection with a close frame that carries no
+/// status code and reports `going-away` (OT-SES-940); a ping or a pong counts as something received.
+/// [clock] times that silence.
+DuplexSession bindWebSocketSession({
+  required WebSocketPort port,
+  required SessionCodecKind codec,
+  SessionClock clock = const SystemSessionClock(),
+}) => _WebSocketDuplex(port, codec, clock);
+
+final class _WebSocketDuplex implements DuplexSession {
+  _WebSocketDuplex(this._port, this.codec, this._clock) {
+    _control = _MuxStream(this, 0);
+    _streams[0] = _control;
+    _live.add(_control);
+    // The port's events end after the peer's close or the end of the connection.
+    _port.events.listen(_onEvent, onDone: _onDone);
+    if (_port.observesControlFrames) {
+      _lastHeard = _clock.utcNow;
+      _armSilence(_silence);
+    }
+  }
+
+  static const Duration _silence = Duration(
+    seconds: SessionLimits.webSocketSilenceSeconds,
+  );
+
+  final WebSocketPort _port;
+  final SessionClock _clock;
+  final Map<int, _MuxStream> _streams = {};
+
+  /// Every stream that is not over, with an id or still without one.
+  final Set<_MuxStream> _live = {};
+  final Completer<void> _closed = Completer<void>();
+  late final _MuxStream _control;
+  SessionTimer? _silenceTimer;
+  DateTime? _lastHeard;
+  SessionCloseCode? _closeCode;
+  int _nextId = 1;
+  int _held = 0;
+
+  /// Whether a send failed: the connection is gone, and its close is on the way from the port.
+  bool _lost = false;
+
+  @override
+  final SessionCodecKind codec;
+
+  @override
+  SessionTransportKind get transport => SessionTransportKind.webSocket;
+
+  @override
+  DuplexStream get control => _control;
+
+  @override
+  SessionCloseCode? get closeCode => _closeCode;
+
+  @override
+  Future<void> get whenClosed => _closed.future;
+
+  @override
+  Stream<Uint8List> get datagrams => const Stream<Uint8List>.empty();
+
+  @override
+  Stream<DuplexStream> acceptStreams() => const Stream<DuplexStream>.empty();
+
+  @override
+  Future<DuplexStream> openStream() async {
+    if (_closeCode != null || _lost) {
+      throw StateError('The session is closed.');
+    }
+    final stream = _MuxStream(this, null);
+    _live.add(stream);
+    return stream;
+  }
+
+  @override
+  Future<void> sendDatagram(Uint8List payload) =>
+      close(SessionCloseCode.protocolViolation);
+
+  @override
+  Future<void> close(SessionCloseCode code) async {
+    if (_closeCode != null) {
+      return;
+    }
+    _closeCode = code;
+    _end();
+    await _port.close(webSocketCloseCode(code), code.reason);
+  }
+
+  @override
+  void cancelPending() {
+    for (final stream in _live.toList()) {
+      stream.cancelRead();
+    }
+  }
+
+  int _assign(_MuxStream stream) {
+    final id = _nextId++;
+    _streams[id] = stream;
+    return id;
+  }
+
+  void _forget(int id) {
+    final stream = _streams.remove(id);
+    _live.remove(stream);
+  }
+
+  bool _hold(int bytes) {
+    if (_held + bytes > SessionLimits.sessionBufferedBytes) {
+      return false;
+    }
+    _held += bytes;
+    return true;
+  }
+
+  void _release(int bytes) => _held -= bytes;
+
+  Future<void> _send(int id, Uint8List frame) {
+    final message = BytesBuilder(copy: false);
+    SessionVarint.write(message, id);
+    message.add(frame);
+    return _port.send(message.takeBytes());
+  }
+
+  /// A frame the session writes itself (a `RESET`). A failed send means the connection is gone: the
+  /// port ends its events with the close, which sets [closeCode], and nothing more is written.
+  Future<void> _sendOwn(int id, Uint8List frame) async {
+    try {
+      await _send(id, frame);
+    } on WebSocketSendFailed {
+      _lost = true;
+    }
+  }
+
+  void _onEvent(WebSocketEvent event) {
+    switch (event) {
+      case WebSocketBinary(:final bytes):
+        _heard();
+        _onMessage(bytes);
+      case WebSocketPing() || WebSocketPong():
+        _heard();
+      case WebSocketText() || WebSocketMalformed():
+        unawaited(close(SessionCloseCode.protocolViolation));
+      case WebSocketTooLarge():
+        unawaited(close(SessionCloseCode.overloaded));
+      case WebSocketClosed(:final code, :final reason):
+        _observe(mapWebSocketClose(code, reason));
+    }
+  }
+
+  void _onDone() => _observe(SessionCloseCode.goingAway);
+
+  void _heard() {
+    if (_lastHeard != null) {
+      _lastHeard = _clock.utcNow;
+    }
+  }
+
+  void _armSilence(Duration after) {
+    _silenceTimer = _clock.schedule(after, _checkSilence);
+  }
+
+  void _checkSilence() {
+    if (_closeCode != null) {
+      return;
+    }
+    final quiet = _clock.utcNow.difference(_lastHeard!);
+    if (quiet < _silence) {
+      _armSilence(_silence - quiet);
+      return;
+    }
+    // Not a session close: there is no code to send (OT-SES-940, OT-SES-242).
+    _closeCode = SessionCloseCode.goingAway;
+    _end();
+    unawaited(_port.close(null, ''));
+  }
+
+  void _onMessage(Uint8List bytes) {
+    if (_closeCode != null) {
+      return;
+    }
+    final read = WebsocketMessage.tryRead(bytes, SessionLimits.messagePayload);
+    final frame = read.frame;
+    if (read.reason != FrameReason.none || frame == null) {
+      unawaited(close(SessionCloseCode.protocolViolation));
+      return;
+    }
+    final stream = _streams[read.streamId];
+    if (stream == null ||
+        (read.streamId == 0 && frame.type == FrameType.reset)) {
+      unawaited(close(SessionCloseCode.protocolViolation));
+      return;
+    }
+    final encoded = Uint8List.sublistView(
+      bytes,
+      SessionVarint.size(read.streamId),
+    );
+    stream._receive(frame, encoded);
+  }
+
+  void _observe(SessionCloseCode code) {
+    _closeCode ??= code;
+    _end();
+  }
+
+  void _end() {
+    _silenceTimer?.cancel();
+    for (final stream in _live.toList()) {
+      stream._abandon();
+    }
+    _live.clear();
+    _streams.clear();
+    if (!_closed.isCompleted) {
+      _closed.complete();
+    }
+  }
+}
+
+final class _MuxStream implements DuplexStream {
+  _MuxStream(this._duplex, this._id);
+
+  final _WebSocketDuplex _duplex;
+  final Queue<Uint8List> _inbound = Queue<Uint8List>();
+  int? _id;
+  int _queued = 0;
+  Completer<Uint8List?>? _waiter;
+  StreamResetCode? _peerReset;
+  bool _localEnded = false;
+  bool _peerEnded = false;
+  bool _resetSent = false;
+  bool _abandoned = false;
+
+  bool get _isControl => _id == 0;
+
+  @override
+  StreamResetCode? get peerReset => _peerReset;
+
+  @override
+  Future<void> write(
+    Uint8List frame, {
+    bool terminal = false,
+    Future<void>? abandon,
+  }) async {
+    if (_abandoned || _duplex._closeCode != null || _duplex._lost) {
+      throw StateError('The session is closed.');
+    }
+    if (_resetSent || _peerReset != null) {
+      // The stream was reset; nothing more is sent on it (OT-SES-920).
+      return;
+    }
+    if (_localEnded) {
+      throw StateError('This direction of the stream has ended.');
+    }
+    if (frame.isEmpty) {
+      throw ArgumentError.value(frame, 'frame', 'a frame is at least one byte');
+    }
+    final id = _id ??= _duplex._assign(this);
+    if (!_isControl && _isTerminal(frame[0])) {
+      _localEnded = true;
+      if (_peerEnded) {
+        _duplex._forget(id);
+      }
+    }
+    // [terminal] reserves nothing: a WebSocket has no per-stream flow control (OT-SES-930).
+    final sent = _duplex._send(id, frame);
+    try {
+      if (abandon == null) {
+        await sent;
+        return;
+      }
+      // The frame is already with the transport; an abandon only stops this wait.
+      await Future.any<void>([sent, abandon]);
+    } on WebSocketSendFailed {
+      _duplex._lost = true;
+      throw StateError('The session is closed.');
+    }
+  }
+
+  @override
+  Future<Uint8List?> read() {
+    if (_waiter != null) {
+      throw StateError('A read is already in progress.');
+    }
+    if (_inbound.isNotEmpty) {
+      return Future<Uint8List?>.value(_take());
+    }
+    if (_ended) {
+      return Future<Uint8List?>.value();
+    }
+    final waiter = Completer<Uint8List?>();
+    _waiter = waiter;
+    return waiter.future;
+  }
+
+  bool get _ended =>
+      _abandoned ||
+      _resetSent ||
+      _peerReset != null ||
+      _peerEnded ||
+      _duplex._closeCode != null;
+
+  @override
+  void cancelRead() => _wake(null);
+
+  @override
+  Future<void> finish() async {
+    _localEnded = true;
+    final id = _id;
+    if (id != null && _peerEnded) {
+      _duplex._forget(id);
+    }
+  }
+
+  @override
+  Future<void> reset(StreamResetCode code) async {
+    if (_resetSent || _abandoned || _peerReset != null) {
+      return;
+    }
+    _drop();
+    final id = _id;
+    final over = _localEnded && _peerEnded;
+    _resetSent = true;
+    _localEnded = true;
+    _wake(null);
+    if (id == null) {
+      // Nothing of this stream is on the wire: there is no stream to reset.
+      _duplex._live.remove(this);
+      return;
+    }
+    if (over || _duplex._closeCode != null || _duplex._lost) {
+      return;
+    }
+    if (_peerEnded) {
+      // The peer's direction has ended, so no answer is owed (OT-SES-920).
+      _duplex._forget(id);
+    }
+    await _duplex._sendOwn(id, FrameBytes.encode(SessionFrame.reset(code)));
+  }
+
+  void _receive(SessionFrame frame, Uint8List encoded) {
+    final id = _id!;
+    final isReset = frame.type == FrameType.reset;
+    if (_resetSent) {
+      // Discard until the answer or the peer's terminal frame, then forget the id (OT-SES-920).
+      if (isReset || _isTerminal(frame.type.wire)) {
+        _duplex._forget(id);
+      }
+      return;
+    }
+    if (isReset) {
+      _peerReset = StreamResetCode.fromByte(frame.resetCode!);
+      _peerEnded = true;
+      _duplex._forget(id);
+      if (!_localEnded) {
+        _localEnded = true;
+        unawaited(
+          _duplex._sendOwn(
+            id,
+            FrameBytes.encode(SessionFrame.reset(StreamResetCode.cancel)),
+          ),
+        );
+      }
+      if (_inbound.isEmpty) {
+        _wake(null);
+      }
+      return;
+    }
+    if (_peerEnded) {
+      // A frame after the peer's terminal frame on this direction.
+      unawaited(reset(StreamResetCode.frameError));
+      return;
+    }
+    final cap = _isControl
+        ? SessionLimits.controlPayload
+        : SessionLimits.messagePayload;
+    // One frame at the cap is always taken, header included (OT-SES-930).
+    if (_queued > 0 && _queued + encoded.length > cap) {
+      if (_isControl) {
+        unawaited(_duplex.close(SessionCloseCode.overloaded));
+      } else {
+        unawaited(reset(StreamResetCode.overloaded));
+      }
+      return;
+    }
+    if (!_duplex._hold(encoded.length)) {
+      unawaited(_duplex.close(SessionCloseCode.overloaded));
+      return;
+    }
+    _queued += encoded.length;
+    _inbound.add(Uint8List.fromList(encoded));
+    if (!_isControl && _isTerminal(frame.type.wire)) {
+      _peerEnded = true;
+      if (_localEnded) {
+        _duplex._forget(id);
+      }
+    }
+    final waiter = _waiter;
+    if (waiter != null) {
+      _waiter = null;
+      waiter.complete(_take());
+    }
+  }
+
+  Uint8List _take() {
+    final frame = _inbound.removeFirst();
+    _queued -= frame.length;
+    _duplex._release(frame.length);
+    return frame;
+  }
+
+  void _drop() {
+    _duplex._release(_queued);
+    _queued = 0;
+    _inbound.clear();
+  }
+
+  void _abandon() {
+    _abandoned = true;
+    _drop();
+    _wake(null);
+  }
+
+  void _wake(Uint8List? frame) {
+    final waiter = _waiter;
+    if (waiter == null) {
+      return;
+    }
+    _waiter = null;
+    waiter.complete(frame);
+  }
+
+  static bool _isTerminal(int type) =>
+      type == FrameType.end.wire || type == FrameType.problem.wire;
+}

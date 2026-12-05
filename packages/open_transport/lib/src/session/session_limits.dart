@@ -17,6 +17,13 @@ abstract final class SessionLimits {
   /// A bearer token is 1 to 8,192 UTF-8 bytes (OT-SES-111).
   static const int tokenUtf8Bytes = 8192;
 
+  /// Bytes buffered per session, received and queued to send: 16 MiB (OT-SES-930, OT-SES-950).
+  static const int sessionBufferedBytes = 16 * 1024 * 1024;
+
+  /// A WebSocket side that has received nothing for this many seconds closes the connection with a
+  /// close frame that carries no status code (OT-SES-940). A ping or a pong counts as received.
+  static const int webSocketSilenceSeconds = 30;
+
   /// Operation streams open at once per session (OT-SES-951).
   static const int operationStreams = 98;
 

@@ -1,0 +1,521 @@
+import 'dart:async';
+import 'dart:typed_data';
+
+import 'package:open_transport/session.dart';
+import 'package:open_transport_websocket/open_transport_websocket.dart';
+import 'package:test/test.dart';
+import 'package:uuid/uuid_value.dart';
+
+import 'support/memory_port.dart';
+
+const _codec = SessionCodecKind.messagePack;
+final _itemId = UuidValue.fromString('0b9e3f2a-4c1d-4e8f-9a7b-1c2d3e4f5a6b');
+
+/// "desk" as a MessagePack fixstr.
+final Uint8List _desk = Uint8List.fromList([0xA4, 0x64, 0x65, 0x73, 0x6B]);
+
+Future<void> _pump() => Future<void>.delayed(Duration.zero);
+
+SessionFrame _frame(FrameType type, Uint8List payload) => FrameCodec.tryRead(
+  FrameBytes.encode(SessionFrame(type, payload)),
+  SessionTransportKind.webSocket,
+  SessionLimits.messagePayload,
+).frame!;
+
+SessionFrame _payloadFrame(
+  FrameType type,
+  WireReason Function(void Function(Uint8List bytes) take) write,
+) {
+  Uint8List? payload;
+  expect(write((bytes) => payload = bytes), WireReason.none);
+  return _frame(type, payload!);
+}
+
+Uint8List _openBytes() => FrameBytes.encodePayload(
+  FrameType.open,
+  _codec,
+  (take) => ProtocolCodec.writeOpen(
+    _codec,
+    Open('v1/items/get/{id}', [OpenParameter('id', UuidSlotValue(_itemId))]),
+    take,
+  ),
+);
+
+/// Runs the server half of the handshake on [port] and returns the client once it is ready.
+Future<SessionClient> _handshake(MemoryPort port, DuplexSession duplex) async {
+  final client = SessionClient(
+    transport: duplex,
+    options: SessionClientOptions(
+      catalogVersion: '2.1',
+      enableAutoRefresh: false,
+    ),
+    tokens: (_) async => 'member',
+  );
+  final ready = client.handshake();
+  final hello = await port.next();
+  expect(hello.streamId, 0);
+  expect(hello.frame!.type, FrameType.hello);
+  final authenticate = await port.next();
+  expect(authenticate.streamId, 0);
+  expect(authenticate.frame!.type, FrameType.authenticate);
+  port
+    ..deliverFrame(
+      0,
+      _payloadFrame(
+        FrameType.hello,
+        (take) => ProtocolCodec.writeHello(_codec, const Hello('2.1'), take),
+      ),
+    )
+    ..deliverFrame(
+      0,
+      _payloadFrame(
+        FrameType.authenticated,
+        (take) => ProtocolCodec.writeAuthenticated(
+          _codec,
+          const Authenticated(300 * 1000 * 1000),
+          take,
+        ),
+      ),
+    );
+  await ready;
+  expect(duplex.closeCode, isNull);
+  return client;
+}
+
+Future<SessionFrame> _read(DuplexStream stream) async {
+  final read = await SessionFrames.read(stream, SessionTransportKind.webSocket);
+  expect(read.frame, isNotNull, reason: 'the stream ended');
+  return read.frame!;
+}
+
+void main() {
+  late MemoryPort port;
+  late DuplexSession duplex;
+
+  setUp(() {
+    port = MemoryPort();
+    duplex = bindWebSocketSession(port: port, codec: _codec);
+  });
+
+  tearDown(() => duplex.close(SessionCloseCode.done));
+
+  group('OT-SES-900, OT-SES-901: stream id and one frame per message', () {
+    test(
+      'the handshake and a unary call round trip as WebsocketMessage',
+      () async {
+        await _handshake(port, duplex);
+        final stream = await duplex.openStream();
+        await stream.write(_openBytes());
+        final open = await port.next();
+        expect(open.streamId, 1);
+        expect(open.frame!.type, FrameType.open);
+        port
+          ..deliverFrame(1, _frame(FrameType.message, _desk))
+          ..deliverFrame(1, SessionFrame.end);
+        final message = await _read(stream);
+        expect(message.type, FrameType.message);
+        expect(message.payload, _desk);
+        expect((await _read(stream)).type, FrameType.end);
+        expect(await stream.read(), isNull);
+        await stream.write(FrameBytes.encode(SessionFrame.end));
+        final end = await port.next();
+        expect(end.streamId, 1);
+        expect(end.frame!.type, FrameType.end);
+        expect(duplex.closeCode, isNull);
+      },
+    );
+
+    test(
+      'every message is the varint stream id then one frame, with no magic',
+      () async {
+        await _handshake(port, duplex);
+        final first = await duplex.openStream();
+        await first.write(_openBytes());
+        final raw = await port.nextRaw();
+        expect(raw[0], 0x01, reason: 'stream id 1 in its shortest form');
+        expect(raw[1], FrameType.open.wire);
+        expect(raw.length, greaterThan(2));
+        expect(raw.sublist(0, 2), isNot([0x57, 0x4D]));
+      },
+    );
+
+    test('an operation stream takes the next id at its first write', () async {
+      await _handshake(port, duplex);
+      final opened = await duplex.openStream();
+      final later = await duplex.openStream();
+      await later.write(_openBytes());
+      await opened.write(_openBytes());
+      expect((await port.next()).streamId, 1);
+      expect((await port.next()).streamId, 2);
+    });
+  });
+
+  group('OT-SES-900: a message that is not a session message closes protocol-violation', () {
+    Future<void> refused(WebSocketEvent event) async {
+      await _handshake(port, duplex);
+      port.deliver(event);
+      await duplex.whenClosed;
+      expect(duplex.closeCode, SessionCloseCode.protocolViolation);
+      expect(port.closes, [(4001, 'protocol-violation')]);
+    }
+
+    test(
+      'an MW-v3 message (magic 0x574D) is refused, not read as a frame',
+      () async {
+        // No MW-v3 capture is recorded in any repository this change can read. The bytes are the
+        // documented magic 0x57 0x4D and a version byte 3. Read as OT-SES-900 the magic is a two-byte
+        // varint, stream 0x174D, and the rest a well-formed one-byte frame: the stream was never opened.
+        await refused(
+          WebSocketBinary(Uint8List.fromList([0x57, 0x4D, 0x03, 0x01, 0x00])),
+        );
+      },
+    );
+
+    test('a text message', () => refused(const WebSocketText()));
+
+    test('a stream id that is not in its shortest form', () async {
+      final frame = FrameBytes.encode(SessionFrame.drain);
+      await refused(
+        WebSocketBinary(Uint8List.fromList([0x40, 0x00, ...frame])),
+      );
+    });
+
+    test('a message that ends inside the frame', () async {
+      final whole = WebsocketMessage.write(0, _frame(FrameType.message, _desk));
+      await refused(
+        WebSocketBinary(Uint8List.sublistView(whole, 0, whole.length - 1)),
+      );
+    });
+
+    test('bytes after the frame', () async {
+      final whole = WebsocketMessage.write(0, SessionFrame.drain);
+      await refused(WebSocketBinary(Uint8List.fromList([...whole, 0x00])));
+    });
+
+    test('a RESET on the control stream', () async {
+      await refused(
+        WebSocketBinary(
+          WebsocketMessage.write(0, SessionFrame.reset(StreamResetCode.cancel)),
+        ),
+      );
+    });
+
+    test('a frame for an id the client never opened', () async {
+      await refused(
+        WebSocketBinary(
+          WebsocketMessage.write(1, _frame(FrameType.message, _desk)),
+        ),
+      );
+    });
+
+    test('a frame for a stream that is over (OT-SES-910)', () async {
+      await _handshake(port, duplex);
+      final stream = await duplex.openStream();
+      await stream.write(_openBytes());
+      await stream.write(FrameBytes.encode(SessionFrame.end));
+      port
+        ..deliverFrame(1, SessionFrame.end)
+        ..deliverFrame(1, _frame(FrameType.message, _desk));
+      await duplex.whenClosed;
+      expect(duplex.closeCode, SessionCloseCode.protocolViolation);
+    });
+
+    test(
+      'a malformed WebSocket frame',
+      () => refused(const WebSocketMalformed()),
+    );
+
+    test(
+      'a message above the largest session message closes overloaded',
+      () async {
+        await _handshake(port, duplex);
+        port.deliver(const WebSocketTooLarge());
+        await duplex.whenClosed;
+        expect(duplex.closeCode, SessionCloseCode.overloaded);
+        expect(port.closes, [(4007, 'overloaded')]);
+      },
+    );
+  });
+
+  group('OT-SES-920: RESET', () {
+    test(
+      'a peer RESET is answered with RESET cancel and ends both directions',
+      () async {
+        await _handshake(port, duplex);
+        final stream = await duplex.openStream();
+        await stream.write(_openBytes());
+        await port.next();
+        final pending = stream.read();
+        port.deliverFrame(1, SessionFrame.reset(StreamResetCode.overloaded));
+        expect(await pending, isNull);
+        expect(stream.peerReset, StreamResetCode.overloaded);
+        await _pump();
+        final answer = port.takeNow();
+        expect(
+          answer,
+          isNotNull,
+          reason: 'the client did not answer the RESET',
+        );
+        expect(answer!.streamId, 1);
+        expect(answer.frame!.type, FrameType.reset);
+        expect(answer.frame!.resetCode, StreamResetCode.cancel.wire);
+        await stream.write(FrameBytes.encode(SessionFrame.end));
+        expect(duplex.closeCode, isNull);
+      },
+    );
+
+    test(
+      'a RESET code the table does not hold is internal-error (OT-SES-921)',
+      () async {
+        await _handshake(port, duplex);
+        final stream = await duplex.openStream();
+        await stream.write(_openBytes());
+        await port.next();
+        port.deliver(
+          WebSocketBinary(
+            Uint8List.fromList([0x01, FrameType.reset.wire, 0x01, 0x7F]),
+          ),
+        );
+        expect(await stream.read(), isNull);
+        expect(stream.peerReset, StreamResetCode.internalError);
+      },
+    );
+
+    test('after a local RESET the id is discarded until the answer, then it is over', () async {
+      await _handshake(port, duplex);
+      final stream = await duplex.openStream();
+      await stream.write(_openBytes());
+      await port.next();
+      await stream.reset(StreamResetCode.cancel);
+      final sent = await port.next();
+      expect(sent.streamId, 1);
+      expect(sent.frame!.type, FrameType.reset);
+      port
+        ..deliverFrame(1, _frame(FrameType.message, _desk))
+        ..deliverFrame(1, SessionFrame.reset(StreamResetCode.cancel));
+      await _pump();
+      expect(duplex.closeCode, isNull);
+      port.deliverFrame(1, _frame(FrameType.message, _desk));
+      await duplex.whenClosed;
+      expect(duplex.closeCode, SessionCloseCode.protocolViolation);
+    });
+
+    test('a stream reset before its first write sends nothing', () async {
+      await _handshake(port, duplex);
+      final stream = await duplex.openStream();
+      await stream.reset(StreamResetCode.cancel);
+      final next = await duplex.openStream();
+      await next.write(_openBytes());
+      final open = await port.next();
+      expect(open.streamId, 1);
+      expect(open.frame!.type, FrameType.open);
+    });
+  });
+
+  group('OT-SES-910, OT-SES-920: ends and resets of one id', () {
+    /// Opens stream 1 and takes its OPEN off the wire.
+    Future<DuplexStream> opened() async {
+      final stream = await duplex.openStream();
+      await stream.write(_openBytes());
+      expect((await port.next()).streamId, 1);
+      return stream;
+    }
+
+    test('a frame after the peer END on a half-open stream resets it frame-error; the session stays', () async {
+      await opened();
+      port
+        ..deliverFrame(1, SessionFrame.end)
+        ..deliverFrame(1, _frame(FrameType.message, _desk));
+      await _pump();
+      final reset = port.takeNow();
+      expect(reset, isNotNull, reason: 'the client sent no RESET');
+      expect(reset!.streamId, 1);
+      expect(reset.frame!.type, FrameType.reset);
+      expect(reset.frame!.resetCode, StreamResetCode.frameError.wire);
+      expect(duplex.closeCode, isNull);
+    });
+
+    test('after a local RESET the peer terminal frame forgets the id; a later frame is unknown-stream', () async {
+      final stream = await opened();
+      await stream.reset(StreamResetCode.cancel);
+      expect(port.takeNow()?.frame?.type, FrameType.reset);
+      port.deliverFrame(1, SessionFrame.end);
+      await _pump();
+      expect(duplex.closeCode, isNull);
+      port.deliverFrame(1, _frame(FrameType.message, _desk));
+      await _pump();
+      expect(duplex.closeCode, SessionCloseCode.protocolViolation);
+    });
+
+    test(
+      'a reset after the peer END forgets the id at once: no answer is owed',
+      () async {
+        final stream = await opened();
+        port.deliverFrame(1, SessionFrame.end);
+        await _pump();
+        expect((await _read(stream)).type, FrameType.end);
+        await stream.reset(StreamResetCode.cancel);
+        expect(port.takeNow()?.frame?.type, FrameType.reset);
+        port.deliverFrame(1, _frame(FrameType.message, _desk));
+        await _pump();
+        expect(duplex.closeCode, SessionCloseCode.protocolViolation);
+      },
+    );
+  });
+
+  group('OT-SES-930: buffers', () {
+    test('a stream past the message limit is reset overloaded', () async {
+      await _handshake(port, duplex);
+      final stream = await duplex.openStream();
+      await stream.write(_openBytes());
+      await port.next();
+      final half = Uint8List(SessionLimits.messagePayload ~/ 2);
+      for (var i = 0; i < 3; i++) {
+        port.deliverFrame(1, _frame(FrameType.message, half));
+      }
+      final reset = await port.next();
+      expect(reset.streamId, 1);
+      expect(reset.frame!.resetCode, StreamResetCode.overloaded.wire);
+      expect(await stream.read(), isNull);
+      expect(duplex.closeCode, isNull);
+    });
+
+    test(
+      'one message at the limit is taken by an empty stream, header included',
+      () async {
+        await _handshake(port, duplex);
+        final stream = await duplex.openStream();
+        await stream.write(_openBytes());
+        await port.next();
+        final payload = Uint8List(SessionLimits.messagePayload);
+        port.deliverFrame(1, _frame(FrameType.message, payload));
+        final message = await _read(stream);
+        expect(message.payload.length, SessionLimits.messagePayload);
+        expect(port.takeNow(), isNull, reason: 'the client reset the stream');
+        expect(duplex.closeCode, isNull);
+      },
+    );
+
+    test('control frames past 16 KiB buffered close overloaded', () async {
+      final chunk = Uint8List(10 * 1024);
+      port
+        ..deliverFrame(0, _frame(FrameType.hello, chunk))
+        ..deliverFrame(0, _frame(FrameType.hello, chunk));
+      await _pump();
+      expect(duplex.closeCode, SessionCloseCode.overloaded);
+      expect(port.closes, [(4007, 'overloaded')]);
+    });
+
+    test('a session past 16 MiB buffered closes overloaded', () async {
+      await _handshake(port, duplex);
+      final big = Uint8List(SessionLimits.messagePayload - 64);
+      for (var id = 1; id <= 5; id++) {
+        final stream = await duplex.openStream();
+        await stream.write(_openBytes());
+        await port.next();
+        port.deliverFrame(id, _frame(FrameType.message, big));
+      }
+      await duplex.whenClosed;
+      expect(duplex.closeCode, SessionCloseCode.overloaded);
+    });
+  });
+
+  group('section 4.7 and OT-SES-941: close', () {
+    test(
+      'a session close sends 1000 done, or 4000 plus the code with its name',
+      () async {
+        await _handshake(port, duplex);
+        await duplex.close(SessionCloseCode.done);
+        expect(port.closes, [(1000, 'done')]);
+        final other = MemoryPort();
+        final second = bindWebSocketSession(port: other, codec: _codec);
+        await second.close(SessionCloseCode.authExpired);
+        expect(other.closes, [(4004, 'auth-expired')]);
+      },
+    );
+
+    for (final (code, reason, expected) in [
+      (null, '', SessionCloseCode.goingAway),
+      (1000, 'done', SessionCloseCode.done),
+      (4003, 'unauthenticated', SessionCloseCode.unauthenticated),
+      (4009, 'subject-changed', SessionCloseCode.subjectChanged),
+      (1000, '', SessionCloseCode.protocolViolation),
+      (1001, 'going-away', SessionCloseCode.protocolViolation),
+      (4005, 'done', SessionCloseCode.protocolViolation),
+      (4010, '', SessionCloseCode.protocolViolation),
+      (1005, '', SessionCloseCode.protocolViolation),
+    ]) {
+      test('a peer close $code "$reason" is ${expected.reason}', () async {
+        await _handshake(port, duplex);
+        final stream = await duplex.openStream();
+        final pending = stream.read();
+        await port.end(code, reason);
+        await duplex.whenClosed;
+        expect(duplex.closeCode, expected);
+        expect(await pending, isNull);
+        expect(port.closes, isEmpty);
+        await expectLater(duplex.openStream(), throwsStateError);
+      });
+    }
+  });
+
+  group('OT-SES-940: silence', () {
+    test(
+      'pings keep a quiet session; 30 s with nothing closes it with no status',
+      () async {
+        final clock = ManualClock(DateTime.utc(2026));
+        final quiet = MemoryPort();
+        final session = bindWebSocketSession(
+          port: quiet,
+          codec: _codec,
+          clock: clock,
+        );
+        for (var i = 0; i < 6; i++) {
+          clock.advance(const Duration(seconds: 15));
+          quiet.deliver(WebSocketPing(Uint8List(0)));
+          await _pump();
+        }
+        clock.advance(const Duration(seconds: 15));
+        quiet.deliver(const WebSocketPong());
+        await _pump();
+        clock.advance(const Duration(seconds: 29));
+        expect(session.closeCode, isNull);
+        expect(quiet.closes, isEmpty);
+        clock.advance(const Duration(seconds: 1));
+        await session.whenClosed;
+        expect(session.closeCode, SessionCloseCode.goingAway);
+        expect(quiet.closes, [(null, '')]);
+      },
+    );
+
+    test('a message counts as something received', () async {
+      final clock = ManualClock(DateTime.utc(2026));
+      final quiet = MemoryPort();
+      final session = bindWebSocketSession(
+        port: quiet,
+        codec: _codec,
+        clock: clock,
+      );
+      clock.advance(const Duration(seconds: 20));
+      quiet.deliverFrame(0, SessionFrame.drain);
+      await _pump();
+      clock.advance(const Duration(seconds: 20));
+      expect(session.closeCode, isNull);
+      clock.advance(const Duration(seconds: 10));
+      expect(session.closeCode, SessionCloseCode.goingAway);
+    });
+
+    test('a port that cannot see pings arms no silence close', () async {
+      final clock = ManualClock(DateTime.utc(2026));
+      final blind = MemoryPort(observesControlFrames: false);
+      final session = bindWebSocketSession(
+        port: blind,
+        codec: _codec,
+        clock: clock,
+      );
+      clock.advance(const Duration(minutes: 5));
+      expect(session.closeCode, isNull);
+      await session.close(SessionCloseCode.done);
+    });
+  });
+}

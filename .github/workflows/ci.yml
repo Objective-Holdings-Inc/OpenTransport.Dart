@@ -65,3 +65,11 @@ jobs:
       - name: Documentation
         working-directory: packages/open_transport
         run: dart doc --validate-links
+      # The loopback tests (tag live) need a checkout of the private OpenTransport.NET repository and
+      # this workflow has no credential for it; they run locally (AGENTS.md, Commands).
+      - name: Test the WebSocket package on the Dart VM
+        working-directory: packages/open_transport_websocket
+        run: dart test -x live
+      - name: Documentation of the WebSocket package
+        working-directory: packages/open_transport_websocket
+        run: dart doc --validate-links

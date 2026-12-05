@@ -1,0 +1,4 @@
+# live tests start the OpenTransport.NET WebSocket host (test/host). They skip unless
+# OPENTRANSPORT_NET names a checkout of OpenTransport.NET.
+tags:
+  live:
