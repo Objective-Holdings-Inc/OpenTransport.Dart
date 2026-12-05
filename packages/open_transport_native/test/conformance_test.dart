@@ -6,6 +6,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:open_transport/open_transport.dart'
+    show MessagePackReader, MessagePackWriter;
 import 'package:open_transport/session.dart';
 import 'package:open_transport_native/open_transport_native.dart';
 import 'package:test/test.dart';
@@ -131,9 +133,12 @@ Future<void> _unary(DuplexSession transport) async {
       OpenParameter('id', UuidSlotValue(UuidValue.fromString(_noteId))),
     ]),
   );
+  // A unary without `request` is OPEN, END (OT-SES-320); the host reads to END first (OT-SES-321).
+  await stream.write(FrameBytes.encode(SessionFrame.end));
+  await stream.finish();
   final message = await _frame(stream);
   expect(message.type, FrameType.message);
-  expect(_text(message.payload), _noteId);
+  expect(_note(message.payload), (id: _noteId, text: _noteId));
   final end = await _frame(stream);
   expect(end.type, FrameType.end);
 }
@@ -147,23 +152,27 @@ Future<void> _record(DuplexSession transport) async {
   );
   final snapshot = await _frame(stream);
   expect(snapshot.type, FrameType.message);
-  expect(_text(snapshot.payload), 'draft');
-  await stream.write(_message('revised'));
+  final created = _note(snapshot.payload);
+  expect(created.text, 'draft');
+  await stream.write(_patch('revised'));
   final edited = await _frame(stream);
   expect(edited.type, FrameType.message);
-  expect(_text(edited.payload), 'revised');
+  expect(_note(edited.payload), (id: created.id, text: 'revised'));
 }
 
 Future<void> _channel(DuplexSession transport) async {
   final stream = await transport.openStream();
   await stream.write(_open('v1/notes/client', const []));
   await stream.write(FrameBytes.encode(SessionFrame.end));
+  await stream.finish();
   final push = await _frame(stream);
   expect(push.type, FrameType.push);
-  final cursor = _Cursor(push.payload)..array2();
-  expect(cursor.string(), 'v1/notes/changed');
-  expect(cursor.string(), 'ping');
-  cursor.end();
+  final reader = MessagePackReader(push.payload);
+  expect(reader.readArrayHeader(), 2);
+  expect(reader.readString(), 'v1/notes/changed');
+  expect(reader.readString(), 'ping');
+  reader.endContainer();
+  expect(reader.finish(), WireReason.none);
 }
 
 Uint8List _open(String operation, List<OpenParameter> parameters) =>
@@ -177,18 +186,34 @@ Uint8List _open(String operation, List<OpenParameter> parameters) =>
       ),
     );
 
-Uint8List _message(String text) =>
-    FrameBytes.encode(SessionFrame(FrameType.message, _fixstr(text)));
-
-Uint8List _fixstr(String text) {
-  final encoded = utf8.encode(text);
-  if (encoded.length > 31) {
-    throw StateError('the note text is not a fixstr');
+/// A `MESSAGE` of `NotePatch`, `[text]` on MessagePack (OT-WIRE-520).
+Uint8List _patch(String text) {
+  final writer = MessagePackWriter();
+  if (writer.writeArrayHeader(1) != WireReason.none ||
+      writer.writeString(text) != WireReason.none) {
+    throw StateError('the patch did not encode');
   }
-  final out = Uint8List(encoded.length + 1);
-  out[0] = 0xA0 | encoded.length;
-  out.setRange(1, out.length, encoded);
-  return out;
+  writer.endContainer();
+  return FrameBytes.encode(SessionFrame(FrameType.message, writer.toBytes()));
+}
+
+/// A `Note`, `[id, text]` on MessagePack (OT-WIRE-520).
+({String id, String text}) _note(Uint8List payload) {
+  final reader = MessagePackReader(payload);
+  if (!reader.beginObject(2)) {
+    throw StateError('the Note was ${reader.reason.name}');
+  }
+  final id = reader.readUuid();
+  final text = reader.readString();
+  final reason = reader.reason;
+  if (reason != WireReason.none || id == null || text == null) {
+    throw StateError('the Note was ${reason.name}');
+  }
+  reader.endContainer();
+  if (reader.finish() != WireReason.none) {
+    throw StateError('the Note was ${reader.reason.name}');
+  }
+  return (id: id.uuid, text: text);
 }
 
 Future<SessionFrame> _frame(DuplexStream stream) async {
@@ -207,13 +232,6 @@ Future<SessionFrame> _frame(DuplexStream stream) async {
     throw StateError('the frame was ${read.reason.name}');
   }
   return read.frame!;
-}
-
-String _text(Uint8List payload) {
-  final cursor = _Cursor(payload);
-  final text = cursor.string();
-  cursor.end();
-  return text;
 }
 
 Future<String> _next(_Lines lines, StringBuffer errors) async {
@@ -283,51 +301,4 @@ final class _Lines {
   }
 
   Future<void> close() => _subscription.cancel();
-}
-
-/// A strict MessagePack cursor for the two shapes this test reads.
-final class _Cursor {
-  _Cursor(this._bytes);
-
-  final Uint8List _bytes;
-  var _index = 0;
-
-  void array2() {
-    if (_take() != 0x92) {
-      throw StateError('the push is not a two-member array');
-    }
-  }
-
-  String string() {
-    final tag = _take();
-    final int length;
-    if (tag >= 0xA0 && tag <= 0xBF) {
-      length = tag & 0x1F;
-    } else if (tag == 0xD9) {
-      length = _take();
-    } else {
-      throw StateError('the value is not a short string');
-    }
-    if (_index + length > _bytes.length) {
-      throw StateError('the string is cut');
-    }
-    final text = utf8.decode(_bytes.sublist(_index, _index + length));
-    _index += length;
-    return text;
-  }
-
-  void end() {
-    if (_index != _bytes.length) {
-      throw StateError('the payload has trailing bytes');
-    }
-  }
-
-  int _take() {
-    if (_index >= _bytes.length) {
-      throw StateError('the payload ended early');
-    }
-    final byte = _bytes[_index];
-    _index += 1;
-    return byte;
-  }
 }
