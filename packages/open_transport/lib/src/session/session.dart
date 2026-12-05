@@ -3,6 +3,7 @@ library;
 
 export 'authenticate.dart';
 export 'authenticated.dart';
+export 'base_address.dart';
 export 'call_shape.dart';
 export 'credential_expiry.dart';
 export 'credential_validation.dart';

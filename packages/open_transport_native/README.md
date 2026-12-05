@@ -12,6 +12,34 @@ window.
 bytes is refused. Structured-field parameters on the protocol header are
 refused.
 
+## Connect
+
+```dart
+final session = await connectNativeSession(
+  url: nativeBaseAddress(configured: config['OpenTransport:BaseAddress']),
+  codec: SessionCodecKind.messagePack,
+);
+```
+
+The connect `Uri` is the only address this package uses. `nativeBaseAddress`
+takes it from the first source that is set:
+
+1. `explicit`, a `Uri`.
+2. `OT_BASE_ADDRESS`, an environment variable holding a URI string (read from
+   `Platform.environment`, or from the `environment` map you pass). It overrides
+   the value in 3.
+3. `configured`, the value of `OpenTransport:BaseAddress` that the host passes
+   in as a plain string.
+
+When none is set it throws `BaseAddressException` naming all three: this package
+chooses no default host and no default port. An empty or whitespace-only string
+is not set. A value that is set is judged by one rule (scheme `https` or `wss`,
+`ws` only for a loopback host, a host, no userinfo, query, fragment or port 0,
+no control character, a trailing newline included); a refusal names its source,
+never shows the value, and the next source is not tried. `connectNativeSession`
+takes `https` only today and refuses the rest itself. Nothing is cached, so two clients in one process can use two addresses.
+A server a test starts reports the port it was bound to; pass that URI in.
+
 ## Build
 
 `hook/build.dart` compiles `native/` for the host. Linux x86_64 is the platform

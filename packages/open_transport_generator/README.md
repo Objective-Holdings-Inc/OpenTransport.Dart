@@ -6,7 +6,9 @@ with the MessagePack and JSON readers and writers of `package:open_transport`, a
 `package:open_transport/session.dart`. One command per app, one config file, deterministic output.
 
 REST-only operations are omitted from the session clients. The WebTransport binding is a later slice; generated clients
-depend only on the abstract session API.
+depend only on the abstract session API. A generated client wraps a connected `SessionClient`: it takes, builds and reads
+no address, and the generated files carry no host, port or URL (the address is injected where the session is opened:
+`BaseAddress` in `package:open_transport/session.dart`).
 
 ## One command per app
 

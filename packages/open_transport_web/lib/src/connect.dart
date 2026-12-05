@@ -7,12 +7,18 @@ import 'lifetime.dart';
 import 'session.dart';
 import 'web_stub.dart' if (dart.library.js_interop) 'web_js.dart' as impl;
 
+export 'base_address.dart';
 export 'browser_transport.dart';
 export 'close_map.dart';
 export 'lifetime.dart';
 export 'session.dart' show BrowserConnectException, openBrowserSession;
 
 /// Opens a WebTransport session on the browser `WebTransport` API.
+///
+/// [url] is the only address used. It is injected: there is no default host and no default port,
+/// and the page's own origin is not assumed. Take it from `browserBaseAddress` (an explicit `Uri`,
+/// else the `OT_BASE_ADDRESS` define, else the configuration value `OpenTransport:BaseAddress`).
+/// It reaches the browser exactly as given.
 ///
 /// The control stream is the first bidirectional stream opened after `ready`.
 /// Certificate hash pinning stays available through [serverCertificateHashes].

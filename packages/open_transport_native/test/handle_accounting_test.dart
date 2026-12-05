@@ -38,8 +38,10 @@ void main() {
     expect(transport.handleCount(), baseline);
     expect(transport.pending, 0);
 
+    // A name under `.invalid` never resolves (RFC 6761), so this connect fails with no host and no
+    // port chosen by the test.
     final refused = await transport.connect(
-      url: 'https://127.0.0.1:9/',
+      url: 'https://unresolvable.invalid/',
       connectHost: null,
       hashes: Uint8List(0),
       allowAnyCertificate: false,

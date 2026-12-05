@@ -2,6 +2,17 @@
 
 ## 0.1.0
 
+- The base address is injected and never defaulted (issue 31, the contract of OpenTransport.NET issue 74).
+  `BaseAddress.resolve` in `package:open_transport/session.dart` takes an explicit `Uri`, else the environment value
+  `OT_BASE_ADDRESS`, else the configuration value `OpenTransport:BaseAddress`. An empty or whitespace-only string is
+  not set. The first source that is set is judged by one rule, the one of OpenTransport.NET: scheme `https` or `wss`,
+  `ws` only for a loopback host (an injected address cannot make a session cleartext to a remote host), a host, no
+  userinfo, no query, no fragment, no port 0, and no control character in a string (a trailing newline included). A
+  refusal names the source, does not fall through to the next, and never shows the value or its host. With none set
+  it names all three. The connectors still take `https` only and refuse the rest themselves; the rule is for a
+  later WebSocket path. Nothing is cached. A source scan test fails on a default host name, a loopback or wildcard address or a fixed
+  port in any package, fixture, golden or doc.
+
 - A fault in a credential validation closes the session `internal-error` with the code name only and no `PROBLEM`
   (OT-SES-227, OT-SES-261). `SessionServer` bounds the validation of `AUTHENTICATE` by the handshake budget counted from
   the session being established (the one handshake timer; an `AUTHENTICATE` that has not arrived is still

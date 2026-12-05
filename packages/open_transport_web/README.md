@@ -10,17 +10,36 @@ cannot set CONNECT headers, and cannot choose SNI apart from the URL host.
 
 ## Connect
 
-```text
+```dart
 connectBrowserSession(
-  url: Uri.parse(Platform.environment['OT_BASE_ADDRESS']!),
+  url: browserBaseAddress(configured: pageConfig.openTransportBaseAddress),
   codec: SessionCodecKind.messagePack,
   serverCertificateHashes: [hash],
 )
 ```
 
-The connect URI is the only address. Inject it as `OT_BASE_ADDRESS` (a URI
-string). A missing value fails closed: this package does not invent a host or
-port.
+The connect `Uri` is the only address this package uses. `browserBaseAddress`
+takes it from the first source that is set:
+
+1. `explicit`, a `Uri`.
+2. `OT_BASE_ADDRESS`, the `--dart-define=OT_BASE_ADDRESS=<uri>` the page was
+   built with (a page has no process environment). It overrides the value in 3.
+3. `configured`, the value of `OpenTransport:BaseAddress` that the host page
+   passes in as a plain string.
+
+A `--dart-define` is fixed when the page is built. A page that learns its
+address at run time (a session, a deployment) passes it as `explicit` or
+`configured`. The `injected` parameter of `browserBaseAddress` is the define
+and exists only so a test can give another value; a page never passes it.
+
+When none is set it throws `BaseAddressException` naming all three: this package
+chooses no default host and no default port, and it never derives the address
+from the page's own origin (`Uri.base`, `window.location`); the host page
+injects it. An empty or whitespace-only string is not set. A value that is set is
+judged by one rule (scheme `https` or `wss`, `ws` only for a loopback host, a
+host, no userinfo, query, fragment or port 0, no control character) and a
+refusal names its source and never shows the value. This package has no
+`dart:io`.
 
 ## Browser API gaps
 

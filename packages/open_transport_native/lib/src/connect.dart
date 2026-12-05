@@ -6,6 +6,7 @@ import 'native/ffi_transport.dart';
 import 'native/native_transport.dart';
 import 'session/native_duplex.dart';
 
+export 'base_address.dart';
 export 'native/native_status.dart';
 export 'native/native_transport.dart';
 export 'session/native_duplex.dart'
@@ -13,6 +14,10 @@ export 'session/native_duplex.dart'
 export 'session/peer_close.dart';
 
 /// Opens a WebTransport session on the Rust core.
+///
+/// [url] is the only address used. It is injected: there is no default host and no default port.
+/// Take it from `nativeBaseAddress` (an explicit `Uri`, else `OT_BASE_ADDRESS`, else the
+/// configuration value `OpenTransport:BaseAddress`). It reaches the core exactly as given.
 ///
 /// [dangerousAllowAnyCertificate] skips certificate name and chain checks.
 /// It is off by default and is for tests. Certificate hash pinning stays

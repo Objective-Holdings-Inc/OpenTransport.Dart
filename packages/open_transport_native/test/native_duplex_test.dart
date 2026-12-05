@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:open_transport/session.dart';
+import 'package:open_transport_native/open_transport_native.dart'
+    show nativeBaseAddress;
 import 'package:open_transport_native/src/native/native_status.dart';
 import 'package:open_transport_native/src/native/native_transport.dart';
 import 'package:open_transport_native/src/session/native_duplex.dart';
@@ -102,6 +104,43 @@ void main() {
     );
     expect(fake.connectCalls, 0);
   });
+
+  test('the connector receives exactly the injected Uri', () async {
+    final injected = nativeBaseAddress(
+      environment: const {
+        'OT_BASE_ADDRESS': 'https://bound.example.test/notes',
+      },
+    );
+    await _open(fake, url: injected);
+    expect(fake.connectedUrls, ['https://bound.example.test/notes']);
+  });
+
+  test(
+    'two sessions on two hosts at once each reach their own address',
+    () async {
+      final other = FakeNative();
+      addTearDown(
+        () => other.completeClose(
+          NativeReply(NativeStatus.peerClose, 0, Uint8List.fromList(const [0])),
+        ),
+      );
+      final first = await _open(
+        fake,
+        url: nativeBaseAddress(
+          environment: const {'OT_BASE_ADDRESS': 'https://a.example.test/x'},
+        ),
+      );
+      final second = await _open(
+        other,
+        url: nativeBaseAddress(
+          environment: const {'OT_BASE_ADDRESS': 'https://b.example.test/x'},
+        ),
+      );
+      expect(fake.connectedUrls, ['https://a.example.test/x']);
+      expect(other.connectedUrls, ['https://b.example.test/x']);
+      expect(first, isNot(same(second)));
+    },
+  );
 
   test('the protocol token is offered and a caller token is refused', () async {
     final session = await _open(fake);
@@ -322,6 +361,7 @@ Map<String, String> _headerMap(Uint8List bytes) {
 
 final class FakeNative implements NativeTransport {
   var connectCalls = 0;
+  final List<String> connectedUrls = [];
   var writes = 0;
   var cancelReads = 0;
   var cancelWrites = 0;
@@ -366,6 +406,7 @@ final class FakeNative implements NativeTransport {
     required int keepAliveMs,
   }) {
     connectCalls++;
+    connectedUrls.add(url);
     allowAny = allowAnyCertificate;
     this.idleMs = idleMs;
     this.keepAliveMs = keepAliveMs;

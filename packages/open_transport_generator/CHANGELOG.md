@@ -2,6 +2,10 @@
 
 ## 0.1.0
 
+- A test pins that no generated file takes, builds or reads an address (`Uri`, a URL, `dart:io`,
+  `OT_BASE_ADDRESS`): the address is injected where the session is opened (issue 31). The generated output is
+  unchanged.
+
 - The generator accepts the spec fixture `conformance/catalog/duplex-hub.catalog.json` (OpenTransport issue 40): a duplex
   hub with one typed stream union, no push. Two findings of the first run on it are fixed. An operation named like a
   local of its emitted method (`Stream`, `Request`, `Frame`, `Channel`) was refused as `generated-name-collision`; the

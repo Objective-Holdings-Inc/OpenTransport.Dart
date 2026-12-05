@@ -21,6 +21,31 @@ The spec, the slot table and the vectors live in the sibling repository `OpenTra
 (`/repos/OpenTransport` beside this clone). The vector runner finds it through the `OPENTRANSPORT_SPEC`
 environment variable or the sibling folder.
 
+## Base address
+
+OpenTransport chooses no default host and no default port. A client takes the address of the service from the
+host that runs it, and fails closed when none was injected. The contract is the same as in OpenTransport.NET:
+
+| Source | Name | Shape | Rank |
+| --- | --- | --- | --- |
+| Connect | a `Uri` passed to `connectNativeSession` / `connectBrowserSession` (or to the helper below) | `Uri` | first, and it is the only address the library uses |
+| Environment | `OT_BASE_ADDRESS` | URI string; on the VM the process environment, in a page the `--dart-define` of the same name | second, overrides the configuration value |
+| Configuration | `OpenTransport:BaseAddress` | URI string the host passes in as a plain value | third |
+
+`BaseAddress.resolve` (`package:open_transport/session.dart`), `nativeBaseAddress` (`package:open_transport_native`)
+and `browserBaseAddress` (`package:open_transport_web`) apply that order. With no source they throw a
+`BaseAddressException` that names all three. An empty or whitespace-only string is not set. A source that is set is
+judged by one rule: the scheme is `https` or `wss` (`ws` only for a loopback host, so an injected address cannot
+turn a session into cleartext to a remote host), there is a host, no userinfo, no query, no fragment and no port 0, and
+a string has no control character (a trailing newline included). A refusal names that source, the next one is not
+tried, and the value and its host are never printed. The connectors take `https` only today and refuse the rest
+themselves. A listener binds port 0 and reports the
+URI it was bound to; that reported URI is what the host injects. Discovery by session name is not done here.
+
+Generated session clients wrap a connected `SessionClient` and never hold an address. Tests that need a server pass
+the URI the test server reports; `packages/open_transport/test/no_default_address_test.dart` fails on a default host
+name, a loopback or wildcard address or a fixed port in any package, fixture, golden or doc.
+
 ## Build and test
 
 ```text

@@ -49,6 +49,20 @@ void main() {
     }
   });
 
+  test(
+    'a generated file never takes, builds or reads an address (issue 31)',
+    () {
+      // A generated client wraps a connected `SessionClient`; the address was injected when that
+      // session was opened (`BaseAddress`, `connectNativeSession`, `connectBrowserSession`).
+      final address = RegExp(
+        r'\bUri\b|[a-z][a-z0-9+.-]*://|dart:io|dart:html|fromEnvironment|\bPlatform\b|OT_BASE_ADDRESS',
+      );
+      for (final e in files.entries) {
+        expect(address.hasMatch(e.value), isFalse, reason: e.key);
+      }
+    },
+  );
+
   test('a second run is byte for byte the same', () {
     final second = deskFiles();
     expect(second.keys.toList(), files.keys.toList());

@@ -30,6 +30,13 @@ The numeric core:
   writer writes the canonical lowercase text from the 128 bits whatever the case the value was built with. Decimals
   compare and hash by value (`1.50 == 1.5`); `sameDatum` is the identity of the bits.
 
+The address of a service is injected, never defaulted: `BaseAddress.resolve` in `package:open_transport/session.dart`
+takes an explicit `Uri`, else the environment value `OT_BASE_ADDRESS`, else the configuration value
+`OpenTransport:BaseAddress`, and throws a `BaseAddressException` that names all three when none is set. One rule judges the source that is set:
+scheme `https` or `wss` (`ws` only for a loopback host), a host, no userinfo, query, fragment or port 0, no control
+character. The VM and
+browser packages read their own environment (`nativeBaseAddress`, `browserBaseAddress`).
+
 Every type has exactly one wire form. A reader returns null and sets a named `WireReason` for every
 other form; nothing is configurable.
 
