@@ -2,6 +2,14 @@
 
 ## 0.1.0
 
+- The generator accepts the spec fixture `conformance/catalog/duplex-hub.catalog.json` (OpenTransport issue 40): a duplex
+  hub with one typed stream union, no push. Two findings of the first run on it are fixed. An operation named like a
+  local of its emitted method (`Stream`, `Request`, `Frame`, `Channel`) was refused as `generated-name-collision`; the
+  method `stream()` shadows nothing its body uses, so only `Session` (the field of the client) and `OpenClientChannel`
+  (a hub with a push) are refused as operation names; a path parameter named like a local is still refused. A client
+  file for a hub with only duplex or server-stream operations carried the unused helper `_requireFrame`
+  (`unused_element`); it is written only where `_readMessage` or `_readUnary` is. The other generated fixtures are
+  byte-identical.
 - Generated session clients read only while the consumer is not paused (OT-SES-351: a receiver applies backpressure
   by not reading). A paused server-stream, duplex-reply or `pushes` subscription stops its reader at the next frame,
   and the reader resumes when the subscription does; at most the frame in flight is held beyond the transport's own

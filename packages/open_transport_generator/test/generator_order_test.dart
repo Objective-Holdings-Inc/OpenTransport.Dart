@@ -84,6 +84,8 @@ void main() {
         File('test/fixtures/catalogs/frozen.catalog.json').readAsStringSync(),
     'objects of the specification': () => readSpecFile('objects.catalog.json'),
     'rich of the specification': () => readSpecFile('rich.catalog.json'),
+    'the duplex hub of the specification': () =>
+        readSpecFile('duplex-hub.catalog.json'),
   };
 
   for (final entry in cases.entries) {

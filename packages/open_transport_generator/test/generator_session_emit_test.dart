@@ -194,6 +194,67 @@ void main() {
     );
   });
 
+  test('an operation named like a local of the emitted method is a method name, not a collision', () {
+    // A local of a method shadows nothing it uses: `Future<StreamCall> stream()` opens `final stream`.
+    for (final name in ['Stream', 'Request', 'Frame', 'Channel']) {
+      final files = generateCatalog(
+        readCatalog(
+          catalogOf(
+            object('Ack', ''),
+            services: sessionHubService('''
+              [{"name":"$name","pattern":"call","shape":"duplex","method":"GET",
+                "transports":["websocket","webtransport"],"parameters":[],
+                "request":"Ack","response":"Ack","problems":[]}]'''),
+          ),
+        ),
+        library: 'api',
+      );
+      expect(
+        files['notes_hub_client.dart'],
+        contains('Future<${name}Call> ${name.toLowerCase()}() async'),
+        reason: name,
+      );
+    }
+  });
+
+  test('a client file declares no helper that nothing calls', () {
+    // dart analyze reports an unused private helper as a warning, so a hub with only duplex or server-stream
+    // operations must not carry the helpers of the unary shape.
+    String hub(String operations) =>
+        catalogOf(object('Ack', ''), services: sessionHubService(operations));
+    String op(String shape, String pattern) =>
+        '''{"name":"Op${pattern.toUpperCase()}","pattern":"$pattern","shape":"$shape","method":"${shape == 'duplex' ? 'GET' : 'POST'}",
+            "transports":${shape == 'duplex' ? '["websocket","webtransport"]' : '["rest","websocket","webtransport"]'},"parameters":[],
+            "request":"Ack","response":"Ack","problems":[]}''';
+    final catalogs = {
+      'duplex only': hub('[${op('duplex', 'd')}]'),
+      'server-stream only': hub('[${op('server-stream', 's')}]'),
+      'duplex and server-stream': hub(
+        '[${op('duplex', 'd')},${op('server-stream', 's')}]',
+      ),
+      'unary': hub('[${op('unary', 'u')}]'),
+      'client-stream': hub('[${op('client-stream', 'c')}]'),
+    };
+    for (final MapEntry(key: name, value: text) in catalogs.entries) {
+      final client = generateCatalog(
+        readCatalog(text),
+        library: 'api',
+      )['notes_hub_client.dart']!;
+      final helpers = RegExp(
+        r'^[A-Za-z<>?, ]+ (_[A-Za-z0-9]+)(?:<T>)?\(',
+        multiLine: true,
+      ).allMatches(client).map((m) => m[1]!);
+      expect(helpers, isNotEmpty, reason: name);
+      for (final helper in helpers) {
+        expect(
+          RegExp('\\b$helper\\b').allMatches(client).length,
+          greaterThan(1),
+          reason: '$name: $helper is declared and never called',
+        );
+      }
+    }
+  });
+
   test('a type-level name the emitter uses is still refused before write', () {
     expect(refused(catalogOf(object('SessionClient', ''))), [
       'reserved-type-name /types/0/name',

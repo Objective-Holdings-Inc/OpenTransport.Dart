@@ -144,13 +144,16 @@ void checkClientEmission(Catalog catalog) {
     if (!op.isSession || op.shape == 'push') {
       return;
     }
+    // The method of an operation is a member of the client class: it may not be the field `session` or the method
+    // `openClientChannel`. A local of the method body (`stream`) only shadows the method's own name, which the body
+    // never calls.
     final lowered = lowerFirst(op.name);
-    if (_emitterLocals.contains(lowered) ||
+    if (lowered == 'session' ||
         (hubHasPush && lowered == 'openClientChannel')) {
       add(
         'generated-name-collision',
         pointer(op.path, 'name'),
-        "the operation name '${op.name}' is the generated ${lowered == 'openClientChannel' ? 'method' : 'local'} '$lowered'",
+        "the operation name '${op.name}' is the generated ${lowered == 'session' ? 'field' : 'method'} '$lowered'",
       );
     }
     for (var i = 0; i < op.parameters.length; i++) {
@@ -1042,7 +1045,7 @@ Future<Never> _throwProblem(
 }
 ''');
   }
-  if (needsMessage || needsUnary || needsStream) {
+  if (needsMessage) {
     out.writeln('''
 Future<SessionFrame> _requireFrame(
   SessionClient session,

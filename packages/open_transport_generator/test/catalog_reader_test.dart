@@ -113,7 +113,13 @@ String encode(Object? value) => switch (value) {
 
 void main() {
   test('the spec fixtures the generator reads are accepted', () async {
-    for (final name in ['minimal', 'objects', 'rich', 'client-defaults']) {
+    for (final name in [
+      'minimal',
+      'objects',
+      'rich',
+      'client-defaults',
+      'duplex-hub',
+    ]) {
       final catalog = readCatalog(await readSpecFile('$name.catalog.json'));
       expect(catalog.format, '1.0', reason: name);
     }

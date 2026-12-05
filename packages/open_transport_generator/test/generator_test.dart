@@ -125,6 +125,7 @@ void main() {
     late Map<String, String> rich;
     late Map<String, String> family;
     late Map<String, String> clientDefaults;
+    late Map<String, String> duplexHub;
     late Catalog familyCatalog;
     late Catalog richCatalog;
     late Catalog objectsCatalog;
@@ -145,6 +146,10 @@ void main() {
       clientDefaults = generateCatalog(
         clientDefaultsCatalog,
         library: 'client_defaults',
+      );
+      duplexHub = generateCatalog(
+        readCatalog(await readSpecFile('duplex-hub.catalog.json')),
+        library: 'duplex_hub',
       );
     });
 
@@ -358,6 +363,7 @@ void main() {
         ('rich', rich),
         ('family', family),
         ('client_defaults', clientDefaults),
+        ('duplex_hub', duplexHub),
       ]) {
         for (final e in files.entries) {
           expect(

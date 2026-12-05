@@ -10,6 +10,7 @@ import 'package:test/test.dart';
 
 import 'support/catalog_text.dart';
 import 'support/mini_catalog.dart';
+import 'support/spec_files_io.dart';
 
 const String program = r'''
 import 'dart:typed_data';
@@ -170,5 +171,39 @@ void main() {
       0,
       reason: '${analysis.stdout}${analysis.stderr}',
     );
+  }, timeout: const Timeout(Duration(minutes: 8)));
+
+  test('the duplex hub of the specification: one command, build_runner, analysed clean, a second run that changes nothing', () async {
+    File('${work.path}/open_transport.yaml').writeAsStringSync(
+      'catalog: ${specRoot().absolute.path}/conformance/catalog/duplex-hub.catalog.json\n'
+      'output: out\n'
+      'library: duplex_hub\n',
+    );
+    final config = '${work.path}/open_transport.yaml';
+    final first = await dart(['run', 'bin/generate.dart', '--config', config]);
+    expect(first.exitCode, 0, reason: '${first.stdout}${first.stderr}');
+    expect(
+      first.stdout,
+      allOf(contains('wrote 8 of 8 files'), contains('build_runner finished')),
+    );
+    final out = Directory('${work.path}/out');
+    expect(File('${out.path}/connectors_hub_client.dart').existsSync(), isTrue);
+    expect(
+      File('${out.path}/account_stream_message.mapper.dart').existsSync(),
+      isTrue,
+      reason: 'build_runner wrote the part files',
+    );
+    final analysis = await dart(['analyze', '--fatal-infos', out.path]);
+    expect(
+      analysis.exitCode,
+      0,
+      reason: '${analysis.stdout}${analysis.stderr}',
+    );
+
+    final before = snapshot(out);
+    final second = await dart(['run', 'bin/generate.dart', '--config', config]);
+    expect(second.exitCode, 0, reason: '${second.stdout}${second.stderr}');
+    expect(second.stdout, contains('wrote 0 of 8 files'));
+    expect(snapshot(out), before);
   }, timeout: const Timeout(Duration(minutes: 8)));
 }

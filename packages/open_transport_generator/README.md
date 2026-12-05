@@ -217,9 +217,9 @@ dart test                                             # the Dart VM (the tests t
 dart test -P slow                                     # the wall-clock bounds on large catalogs
 dart test -p chrome --compiler dart2wasm test/generated_objects_vectors_test.dart test/generated_rich_test.dart \
   test/generated_family_test.dart test/generated_frozen_test.dart test/generated_mapper_refusal_test.dart test/generated_flags_test.dart \
-  test/generated_client_defaults_test.dart test/generated_desk_clients_test.dart
+  test/generated_client_defaults_test.dart test/generated_desk_clients_test.dart test/generated_duplex_hub_test.dart
 dart test -p chrome test/generated_dart2js_refusal_test.dart
-dart run tool/regenerate_fixtures.dart                # objects, rich, client_defaults, family, frozen, desk
+dart run tool/regenerate_fixtures.dart                # objects, rich, client_defaults, duplex_hub, family, frozen, desk
 ```
 
 The tests read the specification from the folder in `OPENTRANSPORT_SPEC`, else from the sibling `OpenTransport` checkout.
