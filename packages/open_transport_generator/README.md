@@ -111,6 +111,9 @@ service (`Pascal(id)Client`) and per hub (`Pascal(id)HubClient`), methods per se
 server-stream `Stream<T>`, client-stream and duplex typed handles), a record handle (snapshot, `changes`, typed `edit`),
 a client-channel of typed pushes, and `{Library}Problem` wrapping the session `Problem`. REST-only operations are omitted.
 Catalog text that reaches generated source goes through the same escaped-literal rules as `clientDefault`.
+The generated readers apply backpressure by not reading (OT-SES-351): a paused subscription stops its reader. The
+record handle reads only while `changes` has an active listener, cancelling `changes` does not reset the stream
+(only `dispose` does), and a handle dropped without `dispose` holds one stream for the life of the session.
 
 ## Immutability and equality
 

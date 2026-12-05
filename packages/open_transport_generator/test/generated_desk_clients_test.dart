@@ -106,6 +106,216 @@ void main() {
     );
   });
 
+  group(
+    'a consumer that does not read bounds what the session layer reads',
+    () {
+      // OT-SES-351: a receiver applies backpressure by not reading. The in-memory transport queues
+      // MemoryDuplexPair.streamFrameCapacity frames per direction, so the frames the server has written
+      // are the frames the client has read plus that queue. Above the queue, the reader may hold one frame
+      // delivered before the pause, one waiting in the controller and one in flight.
+      const flood = 200;
+      const queued = MemoryDuplexPair.streamFrameCapacity;
+      const delivered = 1;
+      const waitingInController = 1;
+      const inFlight = 1;
+      const upper = queued + delivered + waitingInController + inFlight;
+      // A lower bound too: the queue filled, so the upper bound is not met vacuously before the server wrote.
+      final bound = allOf(greaterThan(queued), lessThanOrEqualTo(upper));
+
+      test(
+        'a paused Watch stops reading and loses nothing on resume',
+        () async {
+          final handler = _DeskOpsHandler(flood: flood);
+          final items = ItemsHubClient(await _sessionWith(handler));
+          final received = <int>[];
+          final first = Completer<void>();
+          final done = Completer<void>();
+          late final StreamSubscription<Tick> sub;
+          sub = items.watch(itemId, const Empty()).listen((tick) {
+            received.add(tick.count);
+            if (!first.isCompleted) {
+              first.complete();
+            }
+          }, onDone: done.complete);
+          addTearDown(sub.cancel);
+          await first.future;
+          sub.pause();
+          await _settle(() => handler.written);
+          expect(handler.written, bound);
+          sub.resume();
+          await done.future;
+          expect(received, [for (var i = 0; i < flood; i++) i]);
+        },
+      );
+
+      test(
+        'a paused push channel stops reading and loses nothing on resume',
+        () async {
+          final handler = _DeskOpsHandler(flood: flood);
+          final items = ItemsHubClient(await _sessionWith(handler));
+          final channel = await items.openClientChannel();
+          final received = <int>[];
+          final first = Completer<void>();
+          final done = Completer<void>();
+          late final StreamSubscription<ItemsHubPush> sub;
+          sub = channel.pushes.listen((push) {
+            received.add((push as ItemsHubNotify).value.count);
+            if (!first.isCompleted) {
+              first.complete();
+            }
+          }, onDone: done.complete);
+          addTearDown(sub.cancel);
+          await first.future;
+          sub.pause();
+          await _settle(() => handler.written);
+          expect(handler.written, bound);
+          sub.resume();
+          await done.future;
+          expect(received, [for (var i = 0; i < flood; i++) i]);
+        },
+      );
+
+      test(
+        'a record handle nobody listens to does not keep every snapshot',
+        () async {
+          final handler = _DeskOpsHandler(flood: flood);
+          final boards = BoardsHubClient(await _sessionWith(handler));
+          final handle = await boards.open(id: itemId);
+          addTearDown(handle.dispose);
+          await _settle(() => handler.written);
+          expect(handler.written, bound);
+          final texts = await handle.changes.map((item) => item.text).toList();
+          expect(texts, [for (var i = 0; i < flood; i++) 'change $i']);
+        },
+      );
+
+      test('a record handle whose consumer paused stops reading', () async {
+        final handler = _DeskOpsHandler(flood: flood);
+        final boards = BoardsHubClient(await _sessionWith(handler));
+        final handle = await boards.open(id: itemId);
+        addTearDown(handle.dispose);
+        final first = Completer<void>();
+        final sub = handle.changes.listen((_) {
+          if (!first.isCompleted) {
+            first.complete();
+          }
+        });
+        addTearDown(sub.cancel);
+        await first.future;
+        sub.pause();
+        await _settle(() => handler.written);
+        expect(handler.written, bound);
+      });
+
+      group('dispose of a record handle completes', () {
+        Future<(_DeskOpsHandler, ItemHandle)> open() async {
+          final handler = _DeskOpsHandler();
+          final boards = BoardsHubClient(await _sessionWith(handler));
+          return (handler, await boards.open(id: itemId));
+        }
+
+        test('when nobody listened', () async {
+          final (handler, handle) = await open();
+          await handle.dispose();
+          expect(await handler.resetSeen.future, StreamResetCode.cancel);
+        });
+
+        test('when a listener is active', () async {
+          final (handler, handle) = await open();
+          final done = Completer<void>();
+          handle.changes.listen((_) {}, onDone: done.complete);
+          await handle.dispose();
+          await done.future;
+          expect(await handler.resetSeen.future, StreamResetCode.cancel);
+        });
+
+        test('when the listener is paused', () async {
+          final (handler, handle) = await open();
+          handle.changes.listen((_) {}).pause();
+          await handle.dispose();
+          expect(await handler.resetSeen.future, StreamResetCode.cancel);
+        });
+
+        test('when the listener cancelled', () async {
+          final (handler, handle) = await open();
+          await handle.changes.listen((_) {}).cancel();
+          await handle.dispose();
+          expect(await handler.resetSeen.future, StreamResetCode.cancel);
+        });
+      });
+
+      // OT-SES-705: a client stops following a record by resetting the stream. The spec does not say that
+      // cancelling a subscription does (OpenTransport issue 59), so only dispose resets.
+      group('cancelling changes does not reset the record stream', () {
+        Future<void> expectEditStillWorks(
+          Future<void> Function(ItemHandle handle) cancelChanges,
+        ) async {
+          final handler = _DeskOpsHandler();
+          final boards = BoardsHubClient(await _sessionWith(handler));
+          final handle = await boards.open(id: itemId);
+          await cancelChanges(handle);
+          await handle.edit(const ItemPatch(text: 'two'));
+          expect(await handler.patchSeen[1].future, 'two');
+          expect(handler.resetSeen.isCompleted, isFalse);
+          await handle.dispose();
+          expect(await handler.resetSeen.future, StreamResetCode.cancel);
+        }
+
+        test('changes.first', () async {
+          await expectEditStillWorks((handle) async {
+            final next = handle.changes.first;
+            await handle.edit(const ItemPatch(text: 'one'));
+            expect((await next).text, 'one');
+          });
+        });
+
+        test('await for with break', () async {
+          await expectEditStillWorks((handle) async {
+            final loop = () async {
+              await for (final change in handle.changes) {
+                expect(change.text, 'one');
+                break;
+              }
+            }();
+            await handle.edit(const ItemPatch(text: 'one'));
+            await loop;
+          });
+        });
+      });
+
+      test('a Watch paused and then cancelled resets cancel', () async {
+        final handler = _DeskOpsHandler(fault: 'cancel');
+        final items = ItemsHubClient(await _sessionWith(handler));
+        final received = Completer<void>();
+        final sub = items.watch(itemId, const Empty()).listen((_) {
+          if (!received.isCompleted) {
+            received.complete();
+          }
+        });
+        await received.future;
+        sub.pause();
+        await sub.cancel();
+        expect(await handler.resetSeen.future, StreamResetCode.cancel);
+      });
+
+      test('a push channel paused and then cancelled resets cancel', () async {
+        final handler = _DeskOpsHandler(fault: 'cancel');
+        final items = ItemsHubClient(await _sessionWith(handler));
+        final channel = await items.openClientChannel();
+        final received = Completer<void>();
+        final sub = channel.pushes.listen((_) {
+          if (!received.isCompleted) {
+            received.complete();
+          }
+        });
+        await received.future;
+        sub.pause();
+        await sub.cancel();
+        expect(await handler.resetSeen.future, StreamResetCode.cancel);
+      });
+    },
+  );
+
   test('cancelling Watch resets cancel', () async {
     final handler = _DeskOpsHandler(fault: 'cancel');
     final session = await _sessionWith(handler);
@@ -121,6 +331,16 @@ void main() {
     await sub.cancel();
     expect(await handler.resetSeen.future, StreamResetCode.cancel);
   });
+}
+
+/// Lets the in-memory session run until [progress] stops changing across one turn of the event
+/// loop. The transport is deterministic and timer-free, so this is quiescence, not a wait for time.
+Future<void> _settle(int Function() progress) async {
+  var last = -1;
+  while (progress() != last) {
+    last = progress();
+    await pump();
+  }
 }
 
 Future<ItemsHubClient> _start({String? fault}) async {
@@ -209,11 +429,23 @@ final class _DeskOpsCatalog implements OperationCatalog {
 }
 
 final class _DeskOpsHandler implements OperationHandler {
-  _DeskOpsHandler({this.emitChange = false, this.fault});
+  _DeskOpsHandler({this.emitChange = false, this.fault, this.flood = 0});
 
   final bool emitChange;
   final String? fault;
+
+  /// How many numbered messages (watch ticks, pushes, record changes) the call writes without waiting.
+  final int flood;
+
+  /// The numbered messages written so far; a write returns only when the transport has queued it.
+  int written = 0;
   final Completer<StreamResetCode?> resetSeen = Completer<StreamResetCode?>();
+
+  /// Completes with the text of the n-th record patch the server read.
+  final List<Completer<String>> patchSeen = [
+    for (var i = 0; i < 4; i++) Completer<String>(),
+  ];
+  int _patches = 0;
 
   @override
   Future<void> handle(OperationCall operation) async {
@@ -259,6 +491,19 @@ final class _DeskOpsHandler implements OperationHandler {
           return;
         }
         await operation.writeEnd();
+      case 'v1/items/watch/{id}' when flood > 0:
+        for (var i = 0; i < flood; i++) {
+          await operation.writeMessage(
+            _encode(
+              operation.codec,
+              Tick(count: i),
+              TickCodec.writeJson,
+              TickCodec.writeMessagePack,
+            ),
+          );
+          written++;
+        }
+        await operation.writeEnd();
       case 'v1/items/watch/{id}':
         await operation.writeMessage(
           _encode(
@@ -282,6 +527,39 @@ final class _DeskOpsHandler implements OperationHandler {
               return;
             }
           }
+        }
+        await operation.writeEnd();
+      case 'v1/items/client' when fault == 'cancel':
+        await operation.writePush(
+          'v1/items/notify',
+          _encode(
+            operation.codec,
+            const Tick(count: 3),
+            TickCodec.writeJson,
+            TickCodec.writeMessagePack,
+          ),
+        );
+        while (true) {
+          final bytes = await operation.stream.read();
+          if (bytes == null) {
+            if (!resetSeen.isCompleted) {
+              resetSeen.complete(operation.stream.peerReset);
+            }
+            return;
+          }
+        }
+      case 'v1/items/client' when flood > 0:
+        for (var i = 0; i < flood; i++) {
+          await operation.writePush(
+            'v1/items/notify',
+            _encode(
+              operation.codec,
+              Tick(count: i),
+              TickCodec.writeJson,
+              TickCodec.writeMessagePack,
+            ),
+          );
+          written++;
         }
         await operation.writeEnd();
       case 'v1/items/client':
@@ -309,6 +587,21 @@ final class _DeskOpsHandler implements OperationHandler {
             ItemCodec.writeMessagePack,
           ),
         );
+        if (flood > 0) {
+          for (var i = 0; i < flood; i++) {
+            await operation.writeMessage(
+              _encode(
+                operation.codec,
+                Item(id: id, text: 'change $i'),
+                ItemCodec.writeJson,
+                ItemCodec.writeMessagePack,
+              ),
+            );
+            written++;
+          }
+          await operation.writeEnd();
+          return;
+        }
         if (emitChange) {
           await operation.writeMessage(
             _encode(
@@ -328,6 +621,9 @@ final class _DeskOpsHandler implements OperationHandler {
           );
           final frame = read.frame;
           if (frame == null || frame.type == FrameType.end) {
+            if (!resetSeen.isCompleted) {
+              resetSeen.complete(operation.stream.peerReset);
+            }
             await operation.writeEnd();
             return;
           }
@@ -341,6 +637,7 @@ final class _DeskOpsHandler implements OperationHandler {
             ItemPatchCodec.readMessagePack,
           );
           text = patch.text ?? text;
+          patchSeen[_patches++].complete(text);
           await operation.writeMessage(
             _encode(
               operation.codec,

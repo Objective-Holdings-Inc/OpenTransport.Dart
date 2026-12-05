@@ -21,6 +21,21 @@ void main() {
     expect(dartKindTypes.keys.toSet(), catalogKinds);
   });
 
+  test('a type named Completer is refused: the generated clients use it', () {
+    expect(
+      () => readCatalog(
+        '{"format":"1.0","info":{"title":"t","version":"1.0"},"types":[{"name":"Completer","entry":"object","members":[]}],"services":[]}',
+      ),
+      throwsA(
+        isA<CatalogRefusal>().having(
+          (e) => e.findings.any((f) => f.code == 'reserved-type-name'),
+          'has reserved-type-name',
+          isTrue,
+        ),
+      ),
+    );
+  });
+
   test(
     'refusingWriterKinds is what the runtime writers return, on both wires',
     () {

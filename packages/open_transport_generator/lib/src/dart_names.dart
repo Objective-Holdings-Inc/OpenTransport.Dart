@@ -51,6 +51,7 @@ const Set<String> generatedLibraryNames = {
   'ClassCopyWith',
   'ClassCopyWithBase',
   'ClassMapperBase',
+  'Completer',
   'CopyWithData',
   'DateTimeToWire',
   'DecodingData',

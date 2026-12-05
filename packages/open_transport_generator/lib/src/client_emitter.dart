@@ -690,13 +690,24 @@ String _channelTypes(HubDecl hub, String problemClass) {
     out
       ..writeln()
       ..writeln('  /// Typed pushes of this hub, until `END`.')
+      ..writeln('  ///')
+      ..writeln(
+        '  /// The channel is read only while the subscription is not paused (OT-SES-351). A paused subscription',
+      )
+      ..writeln('  /// keeps the channel open until it is cancelled.')
       ..writeln('  Stream<$pushType> get pushes {')
       ..writeln('    var cancelled = false;')
       ..writeln('    var finished = false;')
+      ..writeln('    Completer<void>? paused;')
       ..writeln('    late final StreamController<$pushType> controller;')
       ..writeln('    Future<void> pump() async {')
       ..writeln('      try {')
       ..writeln('        while (!cancelled && !controller.isClosed) {')
+      ..writeln('          final gate = paused;')
+      ..writeln('          if (gate != null) {')
+      ..writeln('            await gate.future;')
+      ..writeln('            continue;')
+      ..writeln('          }')
       ..writeln('          final read = await channel.read();')
       ..writeln('          if (cancelled || controller.isClosed) {')
       ..writeln('            return;')
@@ -751,8 +762,17 @@ String _channelTypes(HubDecl hub, String problemClass) {
       ..writeln('    }')
       ..writeln('    controller = StreamController<$pushType>(')
       ..writeln('      onListen: pump,')
+      ..writeln('      onPause: () {')
+      ..writeln('        paused ??= Completer<void>();')
+      ..writeln('      },')
+      ..writeln('      onResume: () {')
+      ..writeln('        paused?.complete();')
+      ..writeln('        paused = null;')
+      ..writeln('      },')
       ..writeln('      onCancel: () async {')
       ..writeln('        cancelled = true;')
+      ..writeln('        paused?.complete();')
+      ..writeln('        paused = null;')
       ..writeln('        if (!finished) {')
       ..writeln('          await channel.stream.reset(StreamResetCode.cancel);')
       ..writeln('        }')
@@ -777,40 +797,42 @@ String _recordHandle(HubDecl hub) {
 /// An open record of `$snapshotType`: the first snapshot, later changes, and typed edits.
 ///
 /// One reader owns the stream. [edit] only writes. [dispose] resets the stream with `cancel` (OT-SES-705).
+///
+/// The stream is read only while [changes] has a listener that is not paused (OT-SES-351), so a paused or
+/// cancelled subscription keeps the stream open until [dispose], and a handle dropped without [dispose] holds
+/// one stream for the life of the session: backpressure by design.
 final class $handle {
   /// Builds a handle positioned after the first snapshot.
   $handle(this.session, DuplexStream stream, this.snapshot)
       : _stream = stream {
+    // The handlers add to `_changes` without an `isClosed` guard: that is safe because [dispose] cancels
+    // `_reader` before it closes `_changes`, and the reader's done event is the last it delivers.
     _reader = _readStream(session, stream, $read).listen(
-      (item) {
-        if (!_changes.isClosed) {
-          _changes.add(item);
-        }
-      },
-      onError: (Object error, StackTrace stackTrace) {
-        if (!_changes.isClosed) {
-          _changes.addError(error, stackTrace);
-        }
-      },
-      onDone: () {
-        if (!_changes.isClosed) {
-          _changes.close();
-        }
-      },
-    );
+      _changes.add,
+      onError: _changes.addError,
+      onDone: _changes.close,
+    )..pause();
   }
 
   /// The session.
   final SessionClient session;
 
   final DuplexStream _stream;
-  final StreamController<$snapshotType> _changes = StreamController();
+  late final StreamController<$snapshotType> _changes = StreamController(
+    onListen: () => _reader.resume(),
+    onPause: () => _reader.pause(),
+    onResume: () => _reader.resume(),
+    // The spec does not say what cancelling a subscription means for the record (OpenTransport issue 59).
+    // The reader stays paused: the stream stays open and bounded, and only [dispose] resets it.
+    onCancel: () => _reader.pause(),
+  );
   late final StreamSubscription<$snapshotType> _reader;
 
   /// The first snapshot.
   final $snapshotType snapshot;
 
-  /// Later snapshots (OT-SES-701).
+  /// Later snapshots (OT-SES-701). The stream is single-subscription. Cancelling the subscription stops the
+  /// reading but does not reset the stream (OpenTransport issue 59): [edit] still writes, and [dispose] resets.
   Stream<$snapshotType> get changes => _changes.stream;
 
   /// Writes one edit. The next snapshot arrives on [changes] (OT-SES-701).
@@ -821,7 +843,11 @@ final class $handle {
   Future<void> dispose() async {
     await _reader.cancel();
     if (!_changes.isClosed) {
-      await _changes.close();
+      final closed = _changes.close();
+      // A paused listener gets the done event only when it resumes, so it is not awaited.
+      if (_changes.hasListener && !_changes.isPaused) {
+        await closed;
+      }
     }
   }
 }
@@ -1091,10 +1117,16 @@ Stream<T> _readStream<T>(
 ) {
   var cancelled = false;
   var finished = false;
+  Completer<void>? paused;
   late final StreamController<T> controller;
   Future<void> pump() async {
     try {
       while (!cancelled && !controller.isClosed) {
+        final gate = paused;
+        if (gate != null) {
+          await gate.future;
+          continue;
+        }
         final read = await SessionFrames.read(stream, session.transport);
         if (cancelled || controller.isClosed) {
           return;
@@ -1143,8 +1175,17 @@ Stream<T> _readStream<T>(
 
   controller = StreamController<T>(
     onListen: pump,
+    onPause: () {
+      paused ??= Completer<void>();
+    },
+    onResume: () {
+      paused?.complete();
+      paused = null;
+    },
     onCancel: () async {
       cancelled = true;
+      paused?.complete();
+      paused = null;
       if (!finished) {
         await stream.reset(StreamResetCode.cancel);
       }

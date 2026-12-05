@@ -2,6 +2,15 @@
 
 ## 0.1.0
 
+- Generated session clients read only while the consumer is not paused (OT-SES-351: a receiver applies backpressure
+  by not reading). A paused server-stream, duplex-reply or `pushes` subscription stops its reader at the next frame,
+  and the reader resumes when the subscription does; at most the frame in flight is held beyond the transport's own
+  queue. A record handle starts its reader paused and resumes it on the first `changes` listener, so a handle nobody
+  listens to keeps no snapshot. Cancelling the `changes` subscription leaves the reader paused and does not reset the
+  record stream (the spec does not say what a cancel means, OpenTransport issue 59): `edit` still writes, and
+  `dispose` is the only reset (`cancel`, OT-SES-705) and now completes for a handle that was never listened to,
+  paused, or cancelled. A paused or abandoned subscription holds one stream until it is cancelled (`pushes`, streams)
+  or disposed (record handle); a handle dropped without `dispose` holds one stream slot for the session's life.
 - Typed session clients from the catalog's `services`: one `final` class per service and hub over
   `package:open_transport/session.dart` (`SessionClient.openCall` / `openClientChannel`). Unary methods return
   `Future<TResponse>`, server-stream `Stream<T>`, client-stream and duplex typed handles, a record hub a typed handle

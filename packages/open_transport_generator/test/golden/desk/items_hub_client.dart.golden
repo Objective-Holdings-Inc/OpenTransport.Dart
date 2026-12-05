@@ -112,13 +112,22 @@ final class ItemsHubChannel {
   final SessionClientChannel channel;
 
   /// Typed pushes of this hub, until `END`.
+  ///
+  /// The channel is read only while the subscription is not paused (OT-SES-351). A paused subscription
+  /// keeps the channel open until it is cancelled.
   Stream<ItemsHubPush> get pushes {
     var cancelled = false;
     var finished = false;
+    Completer<void>? paused;
     late final StreamController<ItemsHubPush> controller;
     Future<void> pump() async {
       try {
         while (!cancelled && !controller.isClosed) {
+          final gate = paused;
+          if (gate != null) {
+            await gate.future;
+            continue;
+          }
           final read = await channel.read();
           if (cancelled || controller.isClosed) {
             return;
@@ -166,8 +175,17 @@ final class ItemsHubChannel {
 
     controller = StreamController<ItemsHubPush>(
       onListen: pump,
+      onPause: () {
+        paused ??= Completer<void>();
+      },
+      onResume: () {
+        paused?.complete();
+        paused = null;
+      },
       onCancel: () async {
         cancelled = true;
+        paused?.complete();
+        paused = null;
         if (!finished) {
           await channel.stream.reset(StreamResetCode.cancel);
         }
@@ -362,10 +380,16 @@ Stream<T> _readStream<T>(
 ) {
   var cancelled = false;
   var finished = false;
+  Completer<void>? paused;
   late final StreamController<T> controller;
   Future<void> pump() async {
     try {
       while (!cancelled && !controller.isClosed) {
+        final gate = paused;
+        if (gate != null) {
+          await gate.future;
+          continue;
+        }
         final read = await SessionFrames.read(stream, session.transport);
         if (cancelled || controller.isClosed) {
           return;
@@ -414,8 +438,17 @@ Stream<T> _readStream<T>(
 
   controller = StreamController<T>(
     onListen: pump,
+    onPause: () {
+      paused ??= Completer<void>();
+    },
+    onResume: () {
+      paused?.complete();
+      paused = null;
+    },
     onCancel: () async {
       cancelled = true;
+      paused?.complete();
+      paused = null;
       if (!finished) {
         await stream.reset(StreamResetCode.cancel);
       }
