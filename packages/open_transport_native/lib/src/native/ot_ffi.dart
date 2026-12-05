@@ -114,14 +114,28 @@ external int otClose(
   int reasonLen,
 );
 
-/// Frees a `malloc`'d session token and releases that session.
+/// Allocates a finalizer token holding [handle].
 ///
-/// The token is allocated by Dart `calloc`. This frees it with `free` and does
-/// not call Dart. A null, low, or misaligned token is ignored and not freed.
+/// The core allocates and frees every token with one allocator. Pass the token to exactly one of
+/// [otTokenFree], [otFinalizeSession] or [otFinalizeStream].
+@Native<Pointer<Int64> Function(Int64)>(symbol: 'ot_token_new')
+external Pointer<Int64> otTokenNew(int handle);
+
+/// Frees a token without releasing its handle. A null, low, or misaligned token is ignored.
+@Native<Void Function(Pointer<Int64>)>(symbol: 'ot_token_free')
+external void otTokenFree(Pointer<Int64> token);
+
+/// Live finalizer tokens.
+@Native<Int64 Function()>(symbol: 'ot_token_count')
+external int otTokenCount();
+
+/// Frees a session token from [otTokenNew] and releases that session.
+///
+/// It does not call Dart. A null, low, or misaligned token is ignored and not freed.
 @Native<Void Function(Pointer<Void>)>(symbol: 'ot_finalize_session')
 external void otFinalizeSession(Pointer<Void> token);
 
-/// Frees a `malloc`'d stream token and releases that stream.
+/// Frees a stream token from [otTokenNew] and releases that stream.
 ///
 /// Ownership matches [otFinalizeSession].
 @Native<Void Function(Pointer<Void>)>(symbol: 'ot_finalize_stream')

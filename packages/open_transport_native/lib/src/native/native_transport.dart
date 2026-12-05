@@ -78,9 +78,9 @@ abstract interface class NativeTransport {
 /// Binds a Dart object to a native handle so a missed [NativeLifetime.release] still
 /// drops the handle.
 ///
-/// The token is a `malloc`'d `i64` (Dart `calloc`). The native finalizer frees it with
-/// `free` and does not call Dart. [release] detaches that finalizer and frees the token
-/// on the Dart side, so the callback does not run.
+/// The token is one `i64` that the native core allocates and frees with its own allocator. The
+/// native finalizer frees it and does not call Dart. [release] detaches that finalizer and hands
+/// the token back to the core to free, so the callback does not run.
 abstract interface class NativeLifetime {
   /// Arms the finalizer for [owner]. [session] selects the session or stream entry point.
   void bind(Finalizable owner, int handle, {required bool session});

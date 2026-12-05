@@ -33,17 +33,21 @@
 //!
 //! The library owns every session and stream in the handle table. `ot_close` and `ot_stream_free`
 //! remove the handle before they return and finish the QUIC object in the background. A session
-//! close also removes its streams, so the handle count returns to baseline synchronously. The
-//! finalizer entry points (`ot_finalize_session`, `ot_finalize_stream`) take a `malloc`'d `i64`
-//! token allocated by Dart. They free that token with `free` and do not call Dart. An explicit
-//! close detaches the finalizer and frees the token on the Dart side, so the callback does not run.
+//! close also removes its streams, so the handle count returns to baseline synchronously.
+//!
+//! A finalizer token is one `i64` holding a handle. The library allocates it (`ot_token_new`) and
+//! frees it, with one allocator, so the caller's allocator never frees it and this library never
+//! frees the caller's memory. A token is freed exactly once: by a finalizer entry point
+//! (`ot_finalize_session`, `ot_finalize_stream`), which also releases the handle and does not call
+//! Dart, or by `ot_token_free`, after an explicit close has detached the finalizer.
+//! `ot_token_count` is the number of live tokens.
 
 mod h3;
 mod huffman;
 mod session;
 
 use std::collections::HashMap;
-use std::ffi::{c_char, c_void};
+use std::ffi::c_char;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -485,11 +489,6 @@ fn write_outcome(error: quinn::WriteError) -> (i32, i64, Vec<u8>) {
     }
 }
 
-// `free` from libc. Dart's `calloc` uses the same allocator. This is not the Rust allocator.
-unsafe extern "C" {
-    fn free(ptr: *mut c_void);
-}
-
 /// Starts the runtime on first use. Every isolate calls it once with its own port. Sessions and
 /// streams whose isolate is gone are released here: a probe message to their port is refused.
 ///
@@ -884,40 +883,73 @@ pub extern "C" fn ot_close(
     status
 }
 
+/// Live finalizer tokens: allocated by `ot_token_new` and not yet freed.
+static TOKENS: AtomicI64 = AtomicI64::new(0);
+
+/// Allocates a finalizer token holding `handle`.
+///
+/// # Ownership
+/// The caller owns the token until it passes it to exactly one of `ot_token_free`,
+/// `ot_finalize_session` or `ot_finalize_stream`, which free it with the allocator that made it.
+#[no_mangle]
+pub extern "C" fn ot_token_new(handle: i64) -> *mut i64 {
+    TOKENS.fetch_add(1, Ordering::Relaxed);
+    Box::into_raw(Box::new(handle))
+}
+
+/// Frees a token without releasing its handle: the explicit close has released it already.
+///
+/// # Ownership
+/// Takes the token from `ot_token_new`. A token that is null, below `0x1000`, or misaligned is
+/// ignored and not freed.
+#[no_mangle]
+pub extern "C" fn ot_token_free(token: *mut i64) {
+    let _ = catch_unwind(|| take_token(token));
+}
+
+/// Live tokens. A token bound to an object that was collected is freed by its finalizer.
+#[no_mangle]
+pub extern "C" fn ot_token_count() -> i64 {
+    TOKENS.load(Ordering::Relaxed)
+}
+
 /// Finalizer for a session token.
 ///
 /// # Ownership
-/// `token` is a `malloc`'d `i64` allocated by Dart (`calloc`). This function owns it and frees it
-/// with `free`. It does not call Dart. The handle is closed with code 0 and an empty reason, which
-/// the peer maps to going-away, matching dispose of the reference binding. A token that is null,
-/// below `0x1000`, or misaligned is ignored and not freed.
+/// Takes the token from `ot_token_new` and frees it. It does not call Dart. The handle is closed
+/// with code 0 and an empty reason, which the peer maps to going-away, matching dispose of the
+/// reference binding. A token that is null, below `0x1000`, or misaligned is ignored and not
+/// freed.
 #[no_mangle]
 pub extern "C" fn ot_finalize_session(token: *mut i64) {
-    let _ = catch_unwind(|| finalize(token, true));
+    let _ = catch_unwind(|| finalize(token));
 }
 
 /// Finalizer for a stream token. Ownership is the same as [`ot_finalize_session`].
 #[no_mangle]
 pub extern "C" fn ot_finalize_stream(token: *mut i64) {
-    let _ = catch_unwind(|| finalize(token, false));
+    let _ = catch_unwind(|| finalize(token));
 }
 
-fn finalize(token: *mut i64, session: bool) {
+fn finalize(token: *mut i64) {
+    if let Some(handle) = take_token(token) {
+        release(handle, 0, &[]);
+    }
+}
+
+/// Frees a token and returns its handle, or `None` for a refused address.
+fn take_token(token: *mut i64) -> Option<i64> {
     if token.is_null() || (token as usize) < POINTER_FLOOR {
-        return;
+        return None;
     }
     if (token as usize) % std::mem::align_of::<i64>() != 0 {
-        return;
+        return None;
     }
-    // SAFETY: the token passed the null, floor and alignment checks. It was allocated by Dart's
-    // malloc as one i64. The handle is copied out and the token is then freed.
-    let handle = unsafe { *token };
-    unsafe { free(token.cast()) };
-    if session {
-        release(handle, 0, &[]);
-    } else {
-        release(handle, 0, &[]);
-    }
+    // SAFETY: the token passed the null, floor and alignment checks, and the caller passes only a
+    // token from `ot_token_new`, once. `Box::from_raw` frees it with the allocator that made it.
+    let handle = *unsafe { Box::from_raw(token) };
+    TOKENS.fetch_sub(1, Ordering::Relaxed);
+    Some(handle)
 }
 
 #[cfg(test)]
@@ -940,6 +972,27 @@ mod tests {
             read_text(text.as_ptr()).unwrap().as_deref(),
             Some("https://127.0.0.1/notes")
         );
+    }
+
+    #[test]
+    fn a_token_is_allocated_and_freed_once_by_this_library() {
+        // The only test that touches tokens, so the count is not shared with another thread.
+        let baseline = ot_token_count();
+        let freed = ot_token_new(41);
+        let finalized = ot_token_new(42);
+        assert_eq!(ot_token_count(), baseline + 2);
+        assert_eq!(unsafe { *freed }, 41);
+        ot_token_free(freed);
+        assert_eq!(ot_token_count(), baseline + 1);
+        // No runtime: the handle is not in a table, and finalize frees only the token.
+        ot_finalize_stream(finalized);
+        assert_eq!(ot_token_count(), baseline);
+        for refused in [std::ptr::null_mut(), 0x1 as *mut i64, 0x1001 as *mut i64] {
+            ot_token_free(refused);
+            ot_finalize_session(refused);
+            ot_finalize_stream(refused);
+        }
+        assert_eq!(ot_token_count(), baseline);
     }
 
     #[test]

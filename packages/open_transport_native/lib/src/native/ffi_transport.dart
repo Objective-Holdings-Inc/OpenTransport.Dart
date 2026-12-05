@@ -171,7 +171,7 @@ final class _FfiLifetime implements NativeLifetime {
 
   @override
   void bind(Finalizable owner, int handle, {required bool session}) {
-    final token = calloc<Int64>()..value = handle;
+    final token = otTokenNew(handle);
     _tokens[owner] = _Token(token, session: session);
     final pointer = token.cast<Void>();
     if (session) {
@@ -193,6 +193,6 @@ final class _FfiLifetime implements NativeLifetime {
     } else {
       _streamFinalizer.detach(owner);
     }
-    calloc.free(token.pointer);
+    otTokenFree(token.pointer);
   }
 }

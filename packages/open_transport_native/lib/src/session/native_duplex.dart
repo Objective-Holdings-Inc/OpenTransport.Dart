@@ -249,7 +249,7 @@ final class _NativeSession implements DuplexSession, Finalizable {
     _lifetime
       ..bind(this, _handle, session: true)
       ..bind(_control, controlHandle, session: false);
-    unawaited(_watch());
+    unawaited(_watch(WeakReference(this), _transport, _handle));
   }
 
   final NativeTransport _transport;
@@ -351,15 +351,24 @@ final class _NativeSession implements DuplexSession, Finalizable {
     }
   }
 
-  Future<void> _watch() async {
-    final reply = await _transport.waitClosed(_handle);
-    if (_sent) {
+  /// Waits for the end of the session without holding it.
+  ///
+  /// The pending wait outlives the session. A strong reference here would keep a session that was
+  /// dropped without [close] reachable, and its finalizer would never release the native slot.
+  static Future<void> _watch(
+    WeakReference<_NativeSession> weak,
+    NativeTransport transport,
+    int handle,
+  ) async {
+    final reply = await transport.waitClosed(handle);
+    final session = weak.target;
+    if (session == null || session._sent) {
       return;
     }
     final code = reply.status == NativeStatus.peerClose
         ? mapPeerClose(reply.data)
         : SessionCloseCode.goingAway;
-    _observe(code);
+    session._observe(code);
   }
 }
 
@@ -379,6 +388,7 @@ final class _NativeStream implements DuplexStream, Finalizable {
   var _nativeRead = false;
   var _ended = false;
   var _tokenReleased = false;
+  Future<void>? _freeing;
 
   @override
   StreamResetCode? get peerReset => _peerReset;
@@ -695,11 +705,22 @@ final class _NativeStream implements DuplexStream, Finalizable {
     _session._transport.finish(_handle);
   }
 
+  /// Resets and frees the stream once. A later call returns the first call's outcome.
+  ///
+  /// A stream its session already released is gone in the core: no native call is made for it.
   @override
-  Future<void> reset(StreamResetCode code) async {
+  Future<void> reset(StreamResetCode code) => _freeing ??= _resetAndFree(code);
+
+  Future<void> _resetAndFree(StreamResetCode code) async {
+    if (_tokenReleased) {
+      return;
+    }
     final reply = await _session._transport.reset(_handle, code.wire);
     if (reply.status != NativeStatus.ok) {
       throw StateError(_utf8(reply.data));
+    }
+    if (_tokenReleased) {
+      return;
     }
     releaseToken();
     _session._transport.streamFree(_handle);

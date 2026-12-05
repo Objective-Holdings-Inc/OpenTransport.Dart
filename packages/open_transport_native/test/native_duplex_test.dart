@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ffi';
 import 'dart:typed_data';
 
 import 'package:open_transport/session.dart';
@@ -10,6 +11,8 @@ import 'package:open_transport_native/src/native/native_transport.dart';
 import 'package:open_transport_native/src/session/native_duplex.dart';
 import 'package:open_transport_native/src/session/peer_close.dart';
 import 'package:test/test.dart';
+
+import 'support/collect_garbage.dart';
 
 void main() {
   late FakeNative fake;
@@ -294,6 +297,114 @@ void main() {
     expect(fake.closes.single.$3, isEmpty);
   });
 
+  group('handle lifetime', () {
+    late RecordingLifetime lifetime;
+
+    setUp(() => lifetime = RecordingLifetime());
+
+    test('closing twice closes the native session once', () async {
+      final session = await _open(fake, lifetime: lifetime);
+      await session.close(SessionCloseCode.done);
+      await session.close(SessionCloseCode.done);
+      expect(fake.closes.map((close) => close.$1), [7]);
+      expect(lifetime.released, [7, 9]);
+      expect(lifetime.bound, {7: true, 9: false});
+    });
+
+    test(
+      'closing the session releases every child token and frees no child twice',
+      () async {
+        final session = await _open(fake, lifetime: lifetime);
+        final first = await _openStream(session, fake, 21);
+        final second = await _openStream(session, fake, 22);
+        await session.close(SessionCloseCode.done);
+        expect(fake.closes.map((close) => close.$1), [7]);
+        expect(lifetime.released, unorderedEquals([7, 9, 21, 22]));
+        expect(fake.live, isEmpty);
+
+        await first.reset(StreamResetCode.refused);
+        await second.reset(StreamResetCode.refused);
+        expect(fake.resetArgs, isEmpty);
+        expect(fake.freed, isEmpty);
+        expect(lifetime.released, hasLength(4));
+      },
+    );
+
+    test('a child reset twice frees the native stream once', () async {
+      final session = await _open(fake, lifetime: lifetime);
+      final stream = await _openStream(session, fake, 21);
+      final first = stream.reset(StreamResetCode.refused);
+      final second = stream.reset(StreamResetCode.refused);
+      await _flush();
+      expect(fake.resetArgs, [(21, StreamResetCode.refused.wire)]);
+      fake.completeReset(const NativeReply(NativeStatus.ok, 0, null));
+      await first;
+      await second;
+      await stream.reset(StreamResetCode.refused);
+      expect(fake.resetArgs, hasLength(1));
+      expect(fake.freed, [21]);
+      expect(lifetime.released, [21]);
+
+      await session.close(SessionCloseCode.done);
+      expect(lifetime.released, [21, 7, 9]);
+    });
+
+    test(
+      'a reset that completes after the session closed frees nothing',
+      () async {
+        final session = await _open(fake, lifetime: lifetime);
+        final stream = await _openStream(session, fake, 21);
+        final resetting = stream.reset(StreamResetCode.refused);
+        await _flush();
+        await session.close(SessionCloseCode.done);
+        fake.completeReset(const NativeReply(NativeStatus.ok, 0, null));
+        await resetting;
+        expect(fake.freed, isEmpty);
+        expect(lifetime.released, unorderedEquals([7, 9, 21]));
+      },
+    );
+
+    test('a close during an in-flight read and write ends both and frees nothing twice', () async {
+      final session = await _open(fake, lifetime: lifetime);
+      final stream = await _openStream(session, fake, 21);
+      final read = stream.read();
+      final write = stream.write(_endFrame());
+      await _flush();
+      expect(fake.writes, 1);
+
+      await session.close(SessionCloseCode.done);
+      expect(await read, isNull);
+      expect(fake.cancelReads, 1);
+      fake
+        ..completeRead(const NativeReply(NativeStatus.cancelled, 0, null))
+        ..completeWrite(const NativeReply(NativeStatus.cancelled, 0, null));
+      await expectLater(write, throwsA(isA<SessionCancelled>()));
+      expect(await stream.read(), isNull);
+      expect(fake.closes, hasLength(1));
+      expect(fake.freed, isEmpty);
+      expect(lifetime.released, unorderedEquals([7, 9, 21]));
+    });
+
+    test('a session dropped without close can be collected', () async {
+      final weak = await _dropped(fake, lifetime);
+      await collectGarbage();
+      expect(weak.target, isNull);
+      expect(fake.closes, isEmpty);
+      expect(lifetime.released, isEmpty);
+    });
+
+    test('a peer close after the session was collected is ignored', () async {
+      final weak = await _dropped(fake, lifetime);
+      await collectGarbage();
+      expect(weak.target, isNull);
+      fake.completeClose(
+        NativeReply(NativeStatus.peerClose, 0, _doneCapsule()),
+      );
+      await _flush();
+      expect(fake.closes, isEmpty);
+    });
+  });
+
   test('peer close bytes map the way the reference binding does', () {
     expect(
       mapPeerClose(Uint8List.fromList(const [0])),
@@ -322,10 +433,12 @@ Future<DuplexSession> _open(
   Duration? keepAliveInterval,
   Duration? connectTimeout,
   Map<String, String>? headers,
+  NativeLifetime lifetime = const NoNativeLifetime(),
 }) => openNativeSession(
   url: url ?? Uri.parse('https://example.com/session'),
   codec: SessionCodecKind.messagePack,
   transport: fake,
+  lifetime: lifetime,
   idleTimeout:
       idleTimeout ?? const Duration(seconds: SessionLimits.idleTimeoutSeconds),
   keepAliveInterval:
@@ -334,6 +447,48 @@ Future<DuplexSession> _open(
   connectTimeout: connectTimeout ?? const Duration(seconds: 15),
   headers: headers ?? const {},
 );
+
+Future<DuplexStream> _openStream(
+  DuplexSession session,
+  FakeNative fake,
+  int handle,
+) async {
+  final opening = session.openStream();
+  await _flush();
+  fake.completeOpen(NativeReply(NativeStatus.ok, handle, null));
+  return opening;
+}
+
+/// Opens a session and returns only a weak reference to it. Nothing here keeps it reachable.
+Future<WeakReference<DuplexSession>> _dropped(
+  FakeNative fake,
+  NativeLifetime lifetime,
+) async {
+  final session = await _open(fake, lifetime: lifetime);
+  return WeakReference(session);
+}
+
+/// Records which handles were bound and released, in order. It frees nothing.
+final class RecordingLifetime implements NativeLifetime {
+  final Map<int, bool> bound = {};
+  final List<int> released = [];
+  final Expando<int> _handles = Expando<int>('handle');
+
+  @override
+  void bind(Finalizable owner, int handle, {required bool session}) {
+    bound[handle] = session;
+    _handles[owner] = handle;
+  }
+
+  @override
+  void release(Finalizable owner) {
+    final handle = _handles[owner];
+    if (handle == null) {
+      throw StateError('release of an owner that was never bound');
+    }
+    released.add(handle);
+  }
+}
 
 Future<void> _flush() async {
   await Future<void>.delayed(Duration.zero);
@@ -380,11 +535,19 @@ final class FakeNative implements NativeTransport {
   final List<(int, int)> resetArgs = [];
   final List<int> freed = [];
 
+  /// Live handles, as the crate's table holds them: handle to its parent session (0 for a session).
+  final Map<int, int> live = {};
+
   void completeRead(NativeReply reply) => _reads.removeAt(0).complete(reply);
 
   void completeWrite(NativeReply reply) => _writes.removeAt(0).complete(reply);
 
-  void completeOpen(NativeReply reply) => _opens.removeAt(0).complete(reply);
+  void completeOpen(NativeReply reply) {
+    if (reply.status == NativeStatus.ok) {
+      live[reply.handle] = 7;
+    }
+    _opens.removeAt(0).complete(reply);
+  }
 
   void completeReset(NativeReply reply) => _resets.removeAt(0).complete(reply);
 
@@ -415,6 +578,9 @@ final class FakeNative implements NativeTransport {
       connectHeld = Completer<NativeReply>();
       return connectHeld!.future;
     }
+    live
+      ..[7] = 0
+      ..[9] = 7;
     return Future<NativeReply>.value(NativeReply(NativeStatus.ok, 7, _i64(9)));
   }
 
@@ -458,17 +624,29 @@ final class FakeNative implements NativeTransport {
   @override
   Future<NativeReply> reset(int stream, int code) {
     resetArgs.add((stream, code));
+    if (!live.containsKey(stream)) {
+      return Future<NativeReply>.value(
+        NativeReply(NativeStatus.error, 0, utf8.encode('stream is closed')),
+      );
+    }
     final completer = Completer<NativeReply>();
     _resets.add(completer);
     return completer.future;
   }
 
   @override
-  void streamFree(int stream) => freed.add(stream);
+  void streamFree(int stream) {
+    freed.add(stream);
+    live.remove(stream);
+  }
 
   @override
   int close(int session, int code, Uint8List reason) {
     closes.add((session, code, Uint8List.fromList(reason)));
+    if (live.remove(session) == null) {
+      return NativeStatus.error;
+    }
+    live.removeWhere((_, parent) => parent == session);
     return NativeStatus.ok;
   }
 

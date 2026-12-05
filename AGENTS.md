@@ -82,6 +82,10 @@ cd ../open_transport_websocket
 dart test -x live                                     # the offline tests
 OPENTRANSPORT_NET=<checkout of OpenTransport.NET> dart test test/loopback_test.dart
 dart doc --validate-links
+cd ../open_transport_native
+dart test test/native_duplex_test.dart test/base_address_test.dart
+dart test test/handle_accounting_test.dart            # its own process: it loads the Rust core
+OT_NATIVE_CONFORMANCE=1 OT_NOTES_HOST=<OpenTransport.Samples.Notes.dll> dart test test/conformance_test.dart
 cd ../..
 OT_BANNED_TERMS='<pattern>' dotnet Scripts/BannedTerms.cs
 markdownlint '**/*.md'
@@ -97,6 +101,14 @@ named by `OPENTRANSPORT_NET` and run it on port 0. They are the only proof of th
 404 and 503 refusals, the pongs and the keep-alive. Without the variable they report skipped, and a run
 that skipped them is not a pass for this package. CI runs the offline tests only: it has no credential
 to read the private OpenTransport.NET repository.
+
+`packages/open_transport_native` builds its Rust core through `hook/build.dart`. Its live tests
+(`test/conformance_test.dart`) need the Notes sample of OpenTransport.NET, built and named by
+`OT_NOTES_HOST`, and `OT_NATIVE_CONFORMANCE=1`. They are the only proof that a session dropped without
+`close` is released by its finalizer against a real session. Without the variables they report skipped,
+and a run that skipped them is not a pass for this package. CI runs none of the `open_transport_native`
+tests and does not build its Rust core, so every proof for that package is a local run; the crate's own
+tests are `cargo test` in `packages/open_transport_native/native`.
 
 Heavy jobs (a `dart2wasm` or `dart compile` build, a browser test) run one at a time per agent and
 go through the machine's slot runner where there is one. Build outputs never go to `/tmp`.

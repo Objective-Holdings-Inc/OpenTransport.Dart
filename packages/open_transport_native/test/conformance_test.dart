@@ -10,8 +10,11 @@ import 'package:open_transport/open_transport.dart'
     show MessagePackReader, MessagePackWriter;
 import 'package:open_transport/session.dart';
 import 'package:open_transport_native/open_transport_native.dart';
+import 'package:open_transport_native/src/native/ffi_transport.dart';
 import 'package:test/test.dart';
 import 'package:uuid/uuid_value.dart';
+
+import 'support/collect_garbage.dart';
 
 /// Idle floor is 30 s (OT-SES-021). Lasting longer shows the keep-alive PINGs.
 const _keepAliveSurvival = Duration(seconds: 35);
@@ -25,44 +28,11 @@ void main() {
   test(
     'hello, authenticate, unary, refresh, record, channel, close, keep-alive',
     () async {
-      final host = Platform.environment['OT_NOTES_HOST'];
-      if (host == null || host.isEmpty || !File(host).existsSync()) {
-        fail('OT_NOTES_HOST must be the Notes dll. $_gate');
-      }
+      final host = await _Host.start();
+      final lines = host.lines;
+      final errors = host.errors;
       try {
-        final version = await Process.run('dotnet', ['--version']);
-        if (version.exitCode != 0) {
-          fail('dotnet --version exited ${version.exitCode}. $_gate');
-        }
-      } on ProcessException {
-        fail('dotnet is not on PATH. $_gate');
-      }
-
-      final process = await Process.start('dotnet', [host, '--serve']);
-      final errors = StringBuffer();
-      final stderr = process.stderr
-          .transform(utf8.decoder)
-          .listen(errors.write);
-      final lines = _Lines(process.stdout);
-      try {
-        final urlLine = await _next(lines, errors);
-        expect(urlLine.startsWith('url='), isTrue, reason: '$urlLine\n$errors');
-        final url = Uri.parse(urlLine.substring(4));
-        final hashLine = await _next(lines, errors);
-        expect(
-          hashLine.startsWith('sha256='),
-          isTrue,
-          reason: '$hashLine\n$errors',
-        );
-        final hash = _hex(hashLine.substring(7));
-        expect(await _next(lines, errors), 'ready', reason: '$errors');
-
-        final transport = await connectNativeSession(
-          url: url,
-          codec: SessionCodecKind.messagePack,
-          serverCertificateHashes: [hash],
-          headers: const {'origin': 'https://app.example'},
-        );
+        final transport = await host.connect();
         final client = SessionClient(
           transport: transport,
           options: SessionClientOptions(catalogVersion: '1.0'),
@@ -88,31 +58,129 @@ void main() {
         await transport.close(SessionCloseCode.done);
         expect(await _next(lines, errors), 'closed done', reason: '$errors');
       } finally {
-        await lines.close();
-        await stderr.cancel();
-        try {
-          await process.stdin.close();
-        } on StateError {
-          // The pipe is already closed.
-        }
-        try {
-          await process.exitCode.timeout(const Duration(seconds: 5));
-        } on TimeoutException {
-          process.kill();
-          await process.exitCode;
-        }
+        await host.stop();
       }
     },
     skip: _skipped(),
     timeout: const Timeout(Duration(minutes: 3)),
   );
+
+  test(
+    'a dropped session and the streams of a closed session leave the handle table',
+    () async {
+      final host = await _Host.start();
+      try {
+        final core = FfiNativeTransport.instance;
+        final baseline = core.handleCount();
+
+        final dropped = await _dropped(host);
+        expect(core.handleCount(), baseline + 2, reason: '${host.errors}');
+        await collectGarbage();
+        expect(dropped.target, isNull);
+        expect(core.handleCount(), baseline, reason: '${host.errors}');
+
+        final session = await host.connect();
+        await session.openStream();
+        await session.openStream();
+        expect(core.handleCount(), baseline + 4, reason: '${host.errors}');
+        await session.close(SessionCloseCode.done);
+        expect(core.handleCount(), baseline, reason: '${host.errors}');
+      } finally {
+        await host.stop();
+      }
+    },
+    skip: _skipped(),
+    timeout: const Timeout(Duration(minutes: 1)),
+  );
+}
+
+/// Connects and returns only a weak reference: the session is dropped without a close.
+Future<WeakReference<DuplexSession>> _dropped(_Host host) async =>
+    WeakReference(await host.connect());
+
+/// The Notes host in `--serve` mode. It reports the URL it bound and its certificate hash.
+final class _Host {
+  _Host._(this._process, this.lines, this.errors, this._stderr);
+
+  final Process _process;
+  final _Lines lines;
+  final StringBuffer errors;
+  final StreamSubscription<String> _stderr;
+  late final Uri url;
+  late final Uint8List hash;
+
+  static Future<_Host> start() async {
+    final path = Platform.environment['OT_NOTES_HOST'];
+    if (path == null || path.isEmpty || !File(path).existsSync()) {
+      fail('OT_NOTES_HOST must be the Notes dll. $_gate');
+    }
+    try {
+      final version = await Process.run('dotnet', ['--version']);
+      if (version.exitCode != 0) {
+        fail('dotnet --version exited ${version.exitCode}. $_gate');
+      }
+    } on ProcessException {
+      fail('dotnet is not on PATH. $_gate');
+    }
+    final process = await Process.start('dotnet', [path, '--serve']);
+    final errors = StringBuffer();
+    final host = _Host._(
+      process,
+      _Lines(process.stdout),
+      errors,
+      process.stderr.transform(utf8.decoder).listen(errors.write),
+    );
+    final urlLine = await _next(host.lines, host.errors);
+    expect(
+      urlLine.startsWith('url='),
+      isTrue,
+      reason: '$urlLine\n${host.errors}',
+    );
+    host.url = Uri.parse(urlLine.substring(4));
+    final hashLine = await _next(host.lines, host.errors);
+    expect(
+      hashLine.startsWith('sha256='),
+      isTrue,
+      reason: '$hashLine\n${host.errors}',
+    );
+    host.hash = _hex(hashLine.substring(7));
+    expect(
+      await _next(host.lines, host.errors),
+      'ready',
+      reason: '${host.errors}',
+    );
+    return host;
+  }
+
+  Future<DuplexSession> connect() => connectNativeSession(
+    url: url,
+    codec: SessionCodecKind.messagePack,
+    serverCertificateHashes: [hash],
+    headers: const {'origin': 'https://app.example'},
+  );
+
+  Future<void> stop() async {
+    await lines.close();
+    await _stderr.cancel();
+    try {
+      await _process.stdin.close();
+    } on StateError {
+      // The pipe is already closed.
+    }
+    try {
+      await _process.exitCode.timeout(const Duration(seconds: 5));
+    } on TimeoutException {
+      _process.kill();
+      await _process.exitCode;
+    }
+  }
 }
 
 String? _skipped() {
   if (Platform.environment['OT_NATIVE_CONFORMANCE'] == '1') {
     return null;
   }
-  return 'Set $_gate. This test does not build the host.';
+  return 'Set $_gate. This test does not build the host. A skip is not a pass.';
 }
 
 AccessTokenProvider _tokens() {
