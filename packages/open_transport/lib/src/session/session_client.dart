@@ -87,6 +87,7 @@ final class SessionClient {
   int _refusalCount = 0;
   bool _forceNext = false;
   bool _stopping = false;
+  bool _controlEnded = false;
 
   /// Raised when the client reads `REFRESHED` (appendix A `authenticationRefreshed`).
   void onAuthenticationRefreshed(void Function(Duration lifetime) listener) =>
@@ -180,9 +181,19 @@ final class SessionClient {
   }
 
   /// Sends one `REFRESH` and waits for `REFRESHED` (appendix A `refreshAuthentication()`).
+  ///
+  /// Throws [AuthenticationRefreshFailed] when the server refuses the refresh or the token provider
+  /// returns the same token twice, and [SessionCancelled] when the session has ended or ends
+  /// before `REFRESHED` arrives (a close by the server, a close by this client, or [dispose]).
   Future<Duration> refreshAuthentication() => _refreshGate.run(() async {
+    if (_controlEnded || _stopping || _abort.isCompleted) {
+      throw const SessionCancelled();
+    }
     final wait = Completer<Duration>();
     _refreshWait = wait;
+    // The session can end while the token is fetched or the frame is written, before the wait is
+    // awaited below: that error is then delivered to the awaiting caller, not left unhandled.
+    wait.future.ignore();
     try {
       await _sendRefresh();
       return await wait.future;
@@ -232,6 +243,11 @@ final class SessionClient {
     _transport.cancelPending();
     await _datagrams?.cancel();
     await _accept?.cancel();
+    _endRefreshWait();
+  }
+
+  /// A refresh that waits for `REFRESHED` ends with the session: it never gets one.
+  void _endRefreshWait() {
     final wait = _refreshWait;
     if (wait != null && !wait.isCompleted) {
       wait.completeError(const SessionCancelled());
@@ -239,6 +255,15 @@ final class SessionClient {
   }
 
   Future<void> _controlLoop() async {
+    try {
+      await _readControlFrames();
+    } finally {
+      _controlEnded = true;
+      _endRefreshWait();
+    }
+  }
+
+  Future<void> _readControlFrames() async {
     while (!_stopping && _transport.closeCode == null) {
       final SessionFrame? frame;
       try {

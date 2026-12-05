@@ -366,6 +366,47 @@ final class HangingValidator implements CredentialValidator {
       Completer<CredentialValidation>().future;
 }
 
+/// A [FixtureValidator] that does not return for [stallToken] until [release], and does not
+/// observe cancellation: the validator of `stall-validation` in the scenario README.
+final class StallingValidator implements CredentialValidator {
+  /// Stalls the validation of [stallToken].
+  StallingValidator(this.stallToken);
+
+  /// The token whose validation does not return.
+  final String stallToken;
+
+  final FixtureValidator _inner = FixtureValidator();
+  final Completer<CredentialValidation> _stalled =
+      Completer<CredentialValidation>();
+
+  /// Completes when the stalled validation has been entered.
+  final Completer<void> started = Completer<void>();
+
+  /// Completes the stalled validation after the session closed, with the fixture result of
+  /// [stallToken] or with [error]. The stall is that one validation only
+  /// (`stall-validation` in the scenario README).
+  void release({Object? error}) {
+    if (error != null) {
+      _stalled.completeError(error);
+      return;
+    }
+    unawaited(
+      _inner.validate(stallToken, harnessStart).then(_stalled.complete),
+    );
+  }
+
+  @override
+  Future<CredentialValidation> validate(String? token, DateTime now) {
+    if (token != stallToken) {
+      return _inner.validate(token, now);
+    }
+    if (!started.isCompleted) {
+      started.complete();
+    }
+    return _stalled.future;
+  }
+}
+
 /// A validator that throws.
 final class ThrowingValidator implements CredentialValidator {
   @override

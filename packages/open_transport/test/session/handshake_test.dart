@@ -142,6 +142,29 @@ void main() {
   );
 
   test(
+    'OT-SES-261 refreshValidationDeadline is above zero and at most 30 s',
+    () {
+      for (final bad in const [
+        Duration.zero,
+        Duration(seconds: -1),
+        Duration(seconds: 31),
+        Duration(days: 365 * 100),
+      ]) {
+        expect(
+          () => SessionOptions(refreshValidationDeadline: bad).validate(),
+          throwsArgumentError,
+          reason: '$bad',
+        );
+      }
+      SessionOptions().validate();
+      SessionOptions(refreshValidationDeadline: const Duration(seconds: 30))
+          .validate();
+      SessionOptions(refreshValidationDeadline: const Duration(milliseconds: 1))
+          .validate();
+    },
+  );
+
+  test(
     'OT-SES-222 handshake timer is cancelled before AUTHENTICATED is written',
     () async {
       final harness = SessionHarness.startReady();

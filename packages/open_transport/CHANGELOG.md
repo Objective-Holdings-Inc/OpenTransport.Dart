@@ -2,6 +2,21 @@
 
 ## 0.1.0
 
+- A fault in a credential validation closes the session `internal-error` with the code name only and no `PROBLEM`
+  (OT-SES-227, OT-SES-261). `SessionServer` bounds the validation of `AUTHENTICATE` by the handshake budget counted from
+  the session being established (the one handshake timer; an `AUTHENTICATE` that has not arrived is still
+  `handshake-timeout`), bounds the validation of a `REFRESH` by the new `SessionOptions.refreshValidationDeadline`
+  (default 10 s, above zero and at most 30 s; it was the handshake timeout), discards a late result, and closes the same
+  way when the validator or the refresh policy throws, including a validator that fails with `SessionCancelled`. It no
+  longer writes a `PROBLEM` 500 first. A validator or a policy that blocks its caller synchronously cannot be
+  interrupted on one isolate (the spec question is OpenTransport issue 67, the async policy is Dart issue 62), so
+  Dart does not meet that sentence of OT-SES-227 and the blocking-hook sentence of OT-SES-261: the session is held until
+  the call returns, then its answer is discarded because the deadline passed, and the session closes `internal-error`.
+  The conformance gate classifies `handshake-validation-deadline-expires`, `handshake-validation-deadline-is-the-handshake-budget`,
+  `handshake-validation-throw-closes`, `refresh-validation-deadline-expires` and `refresh-validation-refusal-keeps-session`
+  in slice with driven tests on both transports, and names every unclassified id at once.
+- `SessionClient.refreshAuthentication()` throws `SessionCancelled` when the session has ended or ends before
+  `REFRESHED`; it used to wait forever when the server closed the session.
 - Session options carry the WebTransport idle timeout and keep-alive interval of OT-SES-021
   (`idleTimeout` default 30 s, floor 30 s, ceiling 1 h; `keepAliveInterval` default and maximum
   10 s, minimum 1 s). Values outside those bounds are refused before serving or connecting, with no

@@ -27,6 +27,9 @@ final class SessionOptions {
     this.rejudgeDeadline = const Duration(
       seconds: SessionLimits.rejudgeDeadlineSeconds,
     ),
+    this.refreshValidationDeadline = const Duration(
+      seconds: SessionLimits.refreshValidationDeadlineSeconds,
+    ),
     this.refreshPolicy = DefaultRefreshPolicy.instance,
     this.allowAnonymous = false,
     this.onCredentialRefreshed,
@@ -65,6 +68,18 @@ final class SessionOptions {
   /// A value outside that range throws; the library does not cap it silently. When the deadline
   /// passes, the server resets the stream `internal-error` and writes no `PROBLEM`.
   final Duration rejudgeDeadline;
+
+  /// The deadline of OT-SES-261 for the credential validation of one `REFRESH` (check 2 of
+  /// OT-SES-252) and the refresh policy (check 5), counted from the start of the validation,
+  /// default ten seconds, greater than zero and at most thirty. A value outside that range throws;
+  /// the library does not cap it silently. When the deadline passes, or the validator or the policy
+  /// throws, the session closes `internal-error` and writes no `PROBLEM`.
+  ///
+  /// A validator that yields is cut off at the deadline. A validator or a policy that blocks its
+  /// caller synchronously cannot be interrupted on one isolate (the policy is synchronous, see
+  /// OpenTransport.Dart issue 62), so the session is held until it returns; its answer is then
+  /// discarded because the deadline has passed, and the session closes `internal-error`.
+  final Duration refreshValidationDeadline;
 
   /// Check 5 of OT-SES-252.
   final RefreshPolicy refreshPolicy;
@@ -151,6 +166,17 @@ final class SessionOptions {
         rejudgeDeadline,
         'rejudgeDeadline',
         'rejudgeDeadline is greater than zero and at most 30 seconds (OT-SES-259).',
+      );
+    }
+    if (refreshValidationDeadline <= Duration.zero ||
+        refreshValidationDeadline >
+            const Duration(
+              seconds: SessionLimits.refreshValidationDeadlineCeilingSeconds,
+            )) {
+      throw ArgumentError.value(
+        refreshValidationDeadline,
+        'refreshValidationDeadline',
+        'refreshValidationDeadline is greater than zero and at most 30 seconds (OT-SES-261).',
       );
     }
   }

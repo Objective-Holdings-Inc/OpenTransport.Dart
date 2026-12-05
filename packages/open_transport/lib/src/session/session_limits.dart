@@ -58,6 +58,17 @@ abstract final class SessionLimits {
   /// Ceiling of `rejudgeDeadline`, in seconds (OT-SES-259).
   static const int rejudgeDeadlineCeilingSeconds = 30;
 
+  /// Default seconds one `REFRESH` may spend in the credential validation and the refresh policy
+  /// (OT-SES-261), counted from the start of the validation. Unset
+  /// `SessionOptions.refreshValidationDeadline` is this value. A validator that yields is cut off at
+  /// the deadline; a validator or a policy that blocks its caller cannot be interrupted on one
+  /// isolate, but an answer that arrives at or after the deadline is discarded and the session
+  /// closes `internal-error`.
+  static const int refreshValidationDeadlineSeconds = 10;
+
+  /// Ceiling of `refreshValidationDeadline`, in seconds (OT-SES-261).
+  static const int refreshValidationDeadlineCeilingSeconds = 30;
+
   /// Maximum `REFRESH` frames in sixty seconds (OT-SES-256).
   static const int refreshFloodCount = 10;
 

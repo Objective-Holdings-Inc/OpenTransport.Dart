@@ -11,6 +11,8 @@ import 'package:test/test.dart';
 import 'package:uuid/uuid_value.dart';
 
 import '../../tool/spec_locator.dart';
+import 'support/desk_catalog.dart';
+import 'support/fixture_validator.dart';
 import 'support/harness.dart';
 
 final UuidValue _stallBoardId = UuidValue.fromString(
@@ -49,6 +51,9 @@ void main() {
     'datagram-refused',
     'idle-timeout-below-floor-refused',
     'keep-alive-interval-above-maximum-refused',
+    'handshake-validation-deadline-expires',
+    'handshake-validation-deadline-is-the-handshake-budget',
+    'handshake-validation-throw-closes',
   };
 
   // server-keep-alive sends a QUIC PING (WebTransport) then a WebSocket ping.
@@ -89,6 +94,8 @@ void main() {
     'refresh-demotes-ends-stream',
     'refresh-demote-deadline-expires',
     'refresh-hook-throw-closes',
+    'refresh-validation-deadline-expires',
+    'refresh-validation-refusal-keeps-session',
   };
 
   const refreshLaterSlice = {
@@ -126,6 +133,334 @@ void main() {
       ),
     );
   });
+
+  for (final transport in SessionTransportKind.values) {
+    group('OT-SES-227 and OT-SES-261 on ${transport.name}', () {
+      test('handshake-validation-deadline-expires', () async {
+        final validator = StallingValidator('member');
+        final harness = SessionHarness.startReady(
+          transport: transport,
+          validator: validator,
+        );
+        addTearDown(harness.dispose);
+        await harness.writeHello();
+        await harness.writeAuthenticate('member');
+        expect((await harness.readControl())?.type, FrameType.hello);
+        await validator.started.future;
+        harness.time.advance(const Duration(milliseconds: 9999));
+        await pump();
+        expect(harness.server.closeCode, isNull, reason: 'closed before 10 s');
+        harness.time.advance(const Duration(milliseconds: 1));
+        await _expectInternalErrorOnly(harness);
+        validator.release();
+        await pump();
+        expect(harness.server.principal, isNull);
+        expect(harness.server.isReady, isFalse);
+        expect(await harness.readControl(), isNull, reason: 'late result');
+      });
+
+      test('handshake-validation-deadline-is-the-handshake-budget', () async {
+        final validator = StallingValidator('member');
+        final harness = SessionHarness.startReady(
+          transport: transport,
+          validator: validator,
+        );
+        addTearDown(harness.dispose);
+        await harness.writeHello();
+        expect((await harness.readControl())?.type, FrameType.hello);
+        harness.time.advance(const Duration(milliseconds: 4000));
+        await harness.writeAuthenticate('member');
+        await validator.started.future;
+        harness.time.advance(const Duration(milliseconds: 5999));
+        await pump();
+        expect(harness.server.closeCode, isNull, reason: 'closed before 10 s');
+        harness.time.advance(const Duration(milliseconds: 1));
+        await _expectInternalErrorOnly(harness);
+        validator.release(error: StateError('late failure'));
+        await pump();
+        expect(harness.server.principal, isNull);
+      });
+
+      test('handshake-validation-throw-closes', () async {
+        final harness = SessionHarness.startReady(
+          transport: transport,
+          validator: ThrowingValidator(),
+        );
+        addTearDown(harness.dispose);
+        await harness.writeHello();
+        await harness.writeAuthenticate('member');
+        expect((await harness.readControl())?.type, FrameType.hello);
+        await _expectInternalErrorOnly(harness);
+        expect(harness.server.principal, isNull);
+        expect(harness.server.isReady, isFalse);
+      });
+
+      test('refresh-validation-deadline-expires', () async {
+        final validator = StallingValidator('member-renewed');
+        final harness = SessionHarness.startReady(
+          transport: transport,
+          validator: validator,
+        );
+        addTearDown(harness.dispose);
+        await harness.handshake();
+        final principal = harness.server.principal;
+        final expiry = harness.server.expiry;
+        harness.time.advance(const Duration(milliseconds: 150000));
+        await harness.writeRefresh('member-renewed');
+        await validator.started.future;
+        harness.time.advance(const Duration(milliseconds: 9999));
+        await pump();
+        expect(harness.server.closeCode, isNull, reason: 'closed before 10 s');
+        harness.time.advance(const Duration(milliseconds: 1));
+        await _expectInternalErrorOnly(harness);
+        validator.release();
+        await pump();
+        expect(harness.server.principal, same(principal));
+        expect(harness.server.expiry, expiry);
+        expect(await harness.readControl(), isNull, reason: 'REFRESHED');
+      });
+
+      test('refresh-validation-throw-closes', () async {
+        final harness = SessionHarness.startReady(
+          transport: transport,
+          validator: _ThrowOnRefresh(),
+        );
+        addTearDown(harness.dispose);
+        await harness.handshake();
+        final principal = harness.server.principal;
+        harness.time.advance(const Duration(seconds: 150));
+        await harness.writeRefresh('member-renewed');
+        await _expectInternalErrorOnly(harness);
+        expect(harness.server.principal, same(principal));
+      });
+
+      test('refresh-policy-throw-closes', () async {
+        final harness = SessionHarness.startReady(
+          transport: transport,
+          policy: _ThrowingPolicy(),
+        );
+        addTearDown(harness.dispose);
+        await harness.handshake();
+        final principal = harness.server.principal;
+        harness.time.advance(const Duration(seconds: 150));
+        await harness.writeRefresh('member-renewed');
+        await _expectInternalErrorOnly(harness);
+        expect(harness.server.principal, same(principal));
+      });
+
+      test('refresh-validation-refusal-keeps-session', () async {
+        final harness = SessionHarness.startReady(transport: transport);
+        addTearDown(harness.dispose);
+        await harness.handshake();
+        final principal = harness.server.principal;
+        harness.time.advance(const Duration(milliseconds: 150000));
+        await harness.writeRefresh('refused');
+        final refusal = await harness.readControl();
+        expect(refusal?.type, FrameType.problem);
+        final body = harness.readProblem(refusal!);
+        expect(body.status, 401);
+        expect(body.title, 'unauthenticated');
+        expect(harness.server.closeCode, isNull, reason: 'session closed');
+        expect(harness.server.principal, same(principal));
+        harness.handler.itemText = 'unchanged';
+        final stream = await harness.openGet();
+        await harness.writeEnd(stream);
+        final message = await harness.readStream(stream);
+        expect(message?.type, FrameType.message);
+        expect((await harness.readStream(stream))?.type, FrameType.end);
+      });
+
+      // A validator or a policy that blocks its caller cannot be interrupted on one isolate, but
+      // its result arrives after the deadline and is discarded. The clock moves inside the call;
+      // the due timer is a macrotask that has not run yet (`invoke: false`), as on a real clock.
+      test('a validator that returns after the handshake deadline', () async {
+        late final SessionHarness harness;
+        harness = SessionHarness.startReady(
+          transport: transport,
+          validator: _CallbackValidator((token, now) {
+            harness.time.advance(const Duration(seconds: 10), invoke: false);
+            return FixtureValidator().validate(token, now);
+          }),
+        );
+        addTearDown(harness.dispose);
+        await harness.writeHello();
+        await harness.writeAuthenticate('member');
+        expect((await harness.readControl())?.type, FrameType.hello);
+        await _expectInternalErrorOnly(harness);
+        expect(harness.server.principal, isNull);
+        expect(harness.server.expiry, isNull);
+        expect(harness.server.isReady, isFalse);
+      });
+
+      test('a validator that returns after the refresh deadline', () async {
+        late final SessionHarness harness;
+        harness = SessionHarness.startReady(
+          transport: transport,
+          validator: _CallbackValidator((token, now) {
+            if (token == 'member-renewed') {
+              harness.time.advance(const Duration(seconds: 10), invoke: false);
+            }
+            return FixtureValidator().validate(token, now);
+          }),
+        );
+        addTearDown(harness.dispose);
+        await harness.handshake();
+        final principal = harness.server.principal;
+        final expiry = harness.server.expiry;
+        harness.time.advance(const Duration(seconds: 150));
+        await harness.writeRefresh('member-renewed');
+        await _expectInternalErrorOnly(harness);
+        expect(harness.server.principal, same(principal));
+        expect(harness.server.expiry, expiry);
+      });
+
+      for (final accepts in [true, false]) {
+        test('a policy that returns $accepts after the deadline', () async {
+          late final SessionHarness harness;
+          harness = SessionHarness.startReady(
+            transport: transport,
+            policy: _CallbackPolicy(() {
+              harness.time.advance(const Duration(seconds: 10));
+              return accepts;
+            }),
+          );
+          addTearDown(harness.dispose);
+          await harness.handshake();
+          final principal = harness.server.principal;
+          final expiry = harness.server.expiry;
+          harness.time.advance(const Duration(seconds: 150));
+          await harness.writeRefresh('member-renewed');
+          await _expectInternalErrorOnly(harness);
+          expect(harness.server.principal, same(principal));
+          expect(harness.server.expiry, expiry);
+        });
+      }
+
+      for (final sync in [true, false]) {
+        final how = sync ? 'throws' : 'fails with';
+        test('a validator that $how SessionCancelled at handshake', () async {
+          final harness = SessionHarness.startReady(
+            transport: transport,
+            validator: _CallbackValidator(
+              (token, now) => sync
+                  ? throw const SessionCancelled()
+                  : Future<CredentialValidation>.error(
+                      const SessionCancelled(),
+                    ),
+            ),
+          );
+          addTearDown(harness.dispose);
+          await harness.writeHello();
+          await harness.writeAuthenticate('member');
+          expect((await harness.readControl())?.type, FrameType.hello);
+          await _expectInternalErrorOnly(harness);
+          expect(harness.server.isReady, isFalse);
+        });
+
+        test('a validator that $how SessionCancelled at refresh', () async {
+          final inner = FixtureValidator();
+          final harness = SessionHarness.startReady(
+            transport: transport,
+            validator: _CallbackValidator((token, now) {
+              if (token == 'member') {
+                return inner.validate(token, now);
+              }
+              return sync
+                  ? throw const SessionCancelled()
+                  : Future<CredentialValidation>.error(
+                      const SessionCancelled(),
+                    );
+            }),
+          );
+          addTearDown(harness.dispose);
+          await harness.handshake();
+          final principal = harness.server.principal;
+          harness.time.advance(const Duration(seconds: 150));
+          await harness.writeRefresh('member-renewed');
+          await _expectInternalErrorOnly(harness);
+          expect(harness.server.principal, same(principal));
+        });
+      }
+
+      test('the session closing during a stalled validation', () async {
+        final validator = StallingValidator('member');
+        final harness = SessionHarness.startReady(
+          transport: transport,
+          validator: validator,
+        );
+        addTearDown(harness.dispose);
+        await harness.writeHello();
+        await harness.writeAuthenticate('member');
+        expect((await harness.readControl())?.type, FrameType.hello);
+        await validator.started.future;
+        await harness.duplex.client.sendDatagram(Uint8List(1));
+        await harness.waitClosed(SessionCloseCode.protocolViolation);
+        harness.time.advance(const Duration(seconds: 10));
+        await pump();
+        expect(harness.server.closeCode, SessionCloseCode.protocolViolation);
+        expect(await harness.readControl(), isNull);
+      });
+
+      test('a drain during a stalled refresh validation', () async {
+        final validator = StallingValidator('member-renewed');
+        final harness = SessionHarness.startReady(
+          transport: transport,
+          validator: validator,
+        );
+        addTearDown(harness.dispose);
+        await harness.handshake();
+        harness.time.advance(const Duration(seconds: 150));
+        await harness.writeRefresh('member-renewed');
+        await validator.started.future;
+        unawaited(harness.server.drain());
+        await harness.waitClosed(SessionCloseCode.goingAway);
+        harness.time.advance(const Duration(seconds: 10));
+        await pump();
+        expect(harness.server.closeCode, SessionCloseCode.goingAway);
+      });
+
+      test('the peer closing during a stalled validation', () async {
+        final validator = StallingValidator('member');
+        final harness = SessionHarness.startReady(
+          transport: transport,
+          validator: validator,
+        );
+        addTearDown(harness.dispose);
+        await harness.writeHello();
+        await harness.writeAuthenticate('member');
+        expect((await harness.readControl())?.type, FrameType.hello);
+        await validator.started.future;
+        await harness.duplex.client.close(SessionCloseCode.done);
+        harness.time.advance(const Duration(seconds: 10));
+        await pump();
+        expect(harness.duplex.server.closeCode, SessionCloseCode.done);
+        expect(harness.server.principal, isNull);
+      });
+    });
+  }
+
+  test(
+    'refreshValidationDeadline above 30 seconds is refused at construction',
+    () {
+      expect(
+        () => SessionServer(
+          transport: MemoryDuplexPair().server,
+          options: SessionOptions(
+            refreshValidationDeadline: const Duration(milliseconds: 30001),
+          ),
+          validator: FixtureValidator(),
+          catalog: DeskCatalog(),
+        ),
+        throwsA(
+          isA<ArgumentError>().having(
+            (e) => e.name,
+            'name',
+            'refreshValidationDeadline',
+          ),
+        ),
+      );
+    },
+  );
 
   test('OT-SES-259 refresh-demote-deadline-expires', () async {
     final handler = _RecordOpenHandler(
@@ -215,27 +550,16 @@ void _assertFile(String file, Set<String> inSlice, Set<String> laterSlice) {
     for (final scenario in document['scenarios']! as List<Object?>)
       (scenario! as Map<String, Object?>)['id']! as String,
   };
-  for (final id in ids) {
-    expect(
-      inSlice.contains(id) || laterSlice.contains(id),
-      isTrue,
-      reason: '$file::$id is not classified for this slice',
-    );
-  }
-  for (final id in inSlice) {
-    expect(
-      ids.contains(id),
-      isTrue,
-      reason: '$file is missing in-slice id $id',
-    );
-  }
-  for (final id in laterSlice) {
-    expect(
-      ids.contains(id),
-      isTrue,
-      reason: '$file is missing later-slice id $id',
-    );
-  }
+  // Every miss is reported at once, so one run names each unclassified id.
+  expect([
+    for (final id in ids)
+      if (!inSlice.contains(id) && !laterSlice.contains(id))
+        '$file::$id is not classified for this slice',
+    for (final id in inSlice)
+      if (!ids.contains(id)) '$file is missing in-slice id $id',
+    for (final id in laterSlice)
+      if (!ids.contains(id)) '$file is missing later-slice id $id',
+  ], isEmpty);
 }
 
 void _expectBoard(
@@ -255,6 +579,56 @@ void _expectBoard(
   );
   expect(reason, WireReason.none);
   expect(frame.payload, expected);
+}
+
+/// The close of OT-SES-227 and OT-SES-261: `internal-error`, the code name only, and no frame on
+/// the control stream (no `PROBLEM`, no `AUTHENTICATED`, no `REFRESHED`).
+Future<void> _expectInternalErrorOnly(SessionHarness harness) async {
+  await harness.waitClosed(SessionCloseCode.internalError);
+  expect(harness.duplex.server.closeCode?.reason, 'internal-error');
+  expect(await harness.readControl(), isNull, reason: 'a frame before close');
+}
+
+/// A validator that accepts the handshake token and throws for every later one.
+final class _ThrowOnRefresh implements CredentialValidator {
+  final FixtureValidator _inner = FixtureValidator();
+
+  @override
+  Future<CredentialValidation> validate(String? token, DateTime now) {
+    if (token == 'member') {
+      return _inner.validate(token, now);
+    }
+    throw StateError('validator failed');
+  }
+}
+
+/// A validator that runs [_validate] for every token.
+final class _CallbackValidator implements CredentialValidator {
+  _CallbackValidator(this._validate);
+
+  final Future<CredentialValidation> Function(String? token, DateTime now)
+  _validate;
+
+  @override
+  Future<CredentialValidation> validate(String? token, DateTime now) =>
+      _validate(token, now);
+}
+
+/// A refresh policy that answers with [_judge].
+final class _CallbackPolicy implements RefreshPolicy {
+  _CallbackPolicy(this._judge);
+
+  final bool Function() _judge;
+
+  @override
+  bool accept(SessionPrincipal previous, SessionPrincipal incoming) => _judge();
+}
+
+/// A refresh policy that throws.
+final class _ThrowingPolicy implements RefreshPolicy {
+  @override
+  bool accept(SessionPrincipal previous, SessionPrincipal incoming) =>
+      throw StateError('policy failed');
 }
 
 Future<void> _spinUntil(bool Function() done) async {

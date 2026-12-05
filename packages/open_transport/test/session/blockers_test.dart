@@ -135,14 +135,10 @@ void main() {
       await harness.writeHello();
       await harness.writeAuthenticate('member');
       await harness.readControl();
-      final problem = await harness.readControl();
-      expect(problem?.type, FrameType.problem);
-      final body = harness.readProblem(problem!);
-      expect(body.status, 500);
-      expect(body.title, 'internal-error');
-      expect(body.detail, isNull);
+      // OT-SES-227: the code name only, and no PROBLEM before the close.
       await harness.waitClosed(SessionCloseCode.internalError);
       expect(harness.duplex.server.closeCode?.reason, 'internal-error');
+      expect(await harness.readControl(), isNull);
     },
   );
 
@@ -183,6 +179,86 @@ void main() {
     expect(client.closeCode, isNull);
     expect(harness.server.closeCode, isNull);
   });
+
+  test(
+    'OT-SES-261 a refresh ended by internal-error changes nothing',
+    () async {
+      final duplex = MemoryDuplexPair();
+      var counter = 0;
+      final client = SessionClient(
+        transport: duplex.client,
+        options: SessionClientOptions(
+          catalogVersion: '2.1',
+          enableAutoRefresh: false,
+        ),
+        tokens: (_) async => 'token-${counter++}',
+      );
+      addTearDown(client.dispose);
+      final refreshed = <Duration>[];
+      final failed = <Problem>[];
+      client
+        ..onAuthenticationRefreshed(refreshed.add)
+        ..onAuthenticationRefreshFailed(failed.add);
+      unawaited(client.handshake());
+      await duplex.server.control.read();
+      await duplex.server.control.write(
+        FrameBytes.encodePayload(
+          FrameType.hello,
+          duplex.server.codec,
+          (take) => ProtocolCodec.writeHello(
+            duplex.server.codec,
+            const Hello('2.1'),
+            take,
+          ),
+        ),
+      );
+      await duplex.server.control.read();
+      await duplex.server.control.write(
+        FrameBytes.encodePayload(
+          FrameType.authenticated,
+          duplex.server.codec,
+          (take) => ProtocolCodec.writeAuthenticated(
+            duplex.server.codec,
+            const Authenticated(300000000),
+            take,
+          ),
+        ),
+      );
+      await pump();
+      const lifetime = Duration(seconds: 300);
+      expect(client.lifetime, lifetime);
+      Object? refreshError;
+      unawaited(
+        client.refreshAuthentication().then<void>(
+          (_) {},
+          onError: (Object error) => refreshError = error,
+        ),
+      );
+      final raw = await duplex.server.control.read();
+      final refresh = FrameCodec.tryRead(
+        raw!,
+        duplex.server.transport,
+        SessionLimits.messagePayload,
+      );
+      expect(refresh.frame?.type, FrameType.refresh);
+      await duplex.server.close(SessionCloseCode.internalError);
+      for (var i = 0; i < 30 && refreshError == null; i++) {
+        await pump();
+      }
+      expect(refreshError, isA<SessionCancelled>());
+      // OT-SES-261 acceptance 3: the close carries the code name only, no server text.
+      expect(client.closeCode, SessionCloseCode.internalError);
+      expect(client.closeCode?.reason, 'internal-error');
+      expect(client.lifetime, lifetime);
+      expect(refreshed, isEmpty);
+      expect(failed, isEmpty);
+      // A refresh started after the session ended is the same error, not a transport error.
+      await expectLater(
+        client.refreshAuthentication(),
+        throwsA(isA<SessionCancelled>()),
+      );
+    },
+  );
 
   test('N6 huge expiresIn closes protocol-violation', () async {
     final duplex = MemoryDuplexPair();

@@ -69,6 +69,7 @@ final class SessionServer {
   bool _anonymous = false;
   bool _closing = false;
   bool _handshakeTimedOut = false;
+  late DateTime _handshakeDeadlineAt;
   int _openOperations = 0;
   SessionTimer? _handshakeTimer;
   SessionTimer? _expiryTimer;
@@ -173,6 +174,8 @@ final class SessionServer {
   }
 
   Future<void> _handshake() async {
+    // OT-SES-227: the deadline of the validation is the end of the handshake budget.
+    _handshakeDeadlineAt = _options.clock.utcNow.add(_options.handshakeTimeout);
     _handshakeTimer = _options.clock.schedule(_options.handshakeTimeout, () {
       if (_ready || _closing || _stopping) {
         return;
@@ -239,7 +242,12 @@ final class SessionServer {
         return;
       }
       final now = _options.clock.utcNow;
-      final validation = await _validate(token, now, handshake: true);
+      final validation = await _validate(
+        token,
+        now,
+        deadlineAt: _handshakeDeadlineAt,
+        handshake: true,
+      );
       if (validation == null) {
         return;
       }
@@ -379,9 +387,12 @@ final class SessionServer {
       await _writeProblem(ProblemCodes.tooManyCalls);
       return;
     }
+    // OT-SES-261: one deadline from the start of step 2 covers the validation and the policy.
+    final deadlineAt = now.add(_options.refreshValidationDeadline);
     final validation = await _validate(
       refresh.value!.token,
       now,
+      deadlineAt: deadlineAt,
       handshake: false,
     );
     if (validation == null) {
@@ -414,7 +425,16 @@ final class SessionServer {
     try {
       policyOk = _options.refreshPolicy.accept(current, incoming);
     } on Object {
-      await _failInternal();
+      // OT-SES-261: a throwing policy is the same close as a throwing validator, with no `PROBLEM`.
+      if (!_closing && !_stopping) {
+        await _close(SessionCloseCode.internalError);
+      }
+      return;
+    }
+    // The policy is synchronous: a policy that blocks cannot be interrupted on one isolate, but
+    // its answer is discarded when the deadline passed while it ran (OT-SES-261).
+    if (!_closing && !_stopping && _isPast(deadlineAt)) {
+      await _close(SessionCloseCode.internalError);
       return;
     }
     if (!policyOk) {
@@ -645,22 +665,46 @@ final class SessionServer {
     await stream.finish();
   }
 
+  /// Validates a token inside its deadline: the end of the handshake budget for `AUTHENTICATE`
+  /// (OT-SES-227, the handshake timer of OT-SES-222, not a second timer), `refreshValidationDeadline`
+  /// from the start of the validation for `REFRESH` (OT-SES-261). Returns null when the session
+  /// closed here or is already closing: the deadline passed or the validator failed, so the session
+  /// closes `internal-error` with no `PROBLEM`, and a result that completes later is dropped (the
+  /// validator future is still listened to, so a late error is observed).
+  ///
+  /// A validator that blocks its caller cannot be interrupted on one isolate, and its result then
+  /// arrives before any timer can run. The result is judged against [deadlineAt] on the clock, so
+  /// a result that arrives at or after the deadline is discarded all the same.
   Future<CredentialValidation?> _validate(
     String? token,
     DateTime now, {
+    required DateTime deadlineAt,
     required bool handshake,
   }) async {
     final timeout = Completer<void>();
     final timer = handshake
         ? null
-        : _options.clock.schedule(_options.handshakeTimeout, () {
+        : _options.clock.schedule(_options.refreshValidationDeadline, () {
             if (!timeout.isCompleted) {
               timeout.complete();
             }
           });
     try {
+      // Any failure of the validator, a `SessionCancelled` of its own included, is a fault of the
+      // validation, not a stop of this session.
+      Future<Object?> validating;
+      try {
+        validating = _validator
+            .validate(token, now)
+            .then<Object?>(
+              (validation) => validation,
+              onError: (Object _) => const _ValidatorFault(),
+            );
+      } on Object {
+        validating = Future<Object?>.value(const _ValidatorFault());
+      }
       final futures = <Future<Object?>>[
-        _validator.validate(token, now),
+        validating,
         _abort.future.then<Object?>((_) => const _AbortMark()),
       ];
       if (!handshake) {
@@ -670,34 +714,29 @@ final class SessionServer {
       if (_closing || _stopping) {
         return null;
       }
+      final expired =
+          winner is _TimeoutMark ||
+          _isPast(deadlineAt) ||
+          (handshake && _handshakeTimedOut);
+      if (expired || winner is _ValidatorFault) {
+        await _close(SessionCloseCode.internalError);
+        return null;
+      }
       if (winner is _AbortMark) {
         throw const SessionCancelled();
       }
-      if (winner is _TimeoutMark) {
-        await _failInternal();
-        return null;
-      }
       return winner as CredentialValidation;
-    } on SessionCancelled {
-      rethrow;
-    } on Object {
-      if (!_closing && !_stopping) {
-        await _failInternal();
-      }
-      return null;
     } finally {
       timer?.cancel();
     }
   }
 
+  bool _isPast(DateTime deadlineAt) =>
+      !_options.clock.utcNow.isBefore(deadlineAt);
+
   Future<void> _refuseAuthenticate() async {
     await _writeProblem(ProblemCodes.unauthenticated);
     await _close(SessionCloseCode.unauthenticated);
-  }
-
-  Future<void> _failInternal() async {
-    await _writeProblem(ProblemCodes.internalError);
-    await _close(SessionCloseCode.internalError);
   }
 
   Future<void> _writeProblem(Problem problem) async {
@@ -834,6 +873,11 @@ final class _AbortMark {
 
 final class _TimeoutMark {
   const _TimeoutMark();
+}
+
+/// The validator threw or failed, with any error.
+final class _ValidatorFault {
+  const _ValidatorFault();
 }
 
 final class _ServerMutex {
