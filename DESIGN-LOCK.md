@@ -1,6 +1,6 @@
 ---
-lockVersion: 5
-date: 2026-12-01
+lockVersion: 6
+date: 2026-12-06
 owner: the repository owner
 built: false
 ---
@@ -182,3 +182,10 @@ guard exists yet.
 - Owner instruction: owner decision, 2026-12-06 (issue #80): the browser target is dart2wasm only and dart2js is UNSUPPORTED for 1.0.
 - Change: D4 text, as the spec amended D15 (spec commit `4e2fc8f`, D15 and C15; OT-WIRE-701 keeps its MUST and gains a non-normative note that a Dart library's own guard is its way of meeting it). The guard `ensureExactIntegers` is how this package meets OT-WIRE-701; no dart2js build is a supported mode. The earlier wording of D4 (a start-up refusal of 64-bit kinds on a debug dart2js path) is replaced. No code changes; the guard and its two Chrome tests (`dart2js_refusal_test.dart`, `generated_dart2js_refusal_test.dart`) stay.
 - Evidence: README.md, `packages/open_transport/README.md`, AGENTS.md rule 4, `docs/design/api-shape.md` and the browser packages say the same.
+
+### C9. Publication bump
+
+- Date: 2026-12-06
+- Owner instruction: owner decision, 2026-12-06: `lockVersion` moves once, at publication, with every change accepted since the last bump (lockVersion 5, 2026-12-01).
+- Change: `lockVersion` 5 to 6. The text of D1 to D8 is unchanged by this record. The one bump covers these accepted changes: (1) C8, D4 amended on 2026-12-06 (dart2js is unsupported for 1.0, the browser target is dart2wasm only; #84, 83ed104); C8 was recorded with `lockVersion` still 5, and this bump carries it. (2) `OpenTransport` D21 amended on 2026-12-02 (spec C13, OT-CAT-110, OT-CAT-111): a catalog `clientDefault` on a request-only member is a named constructor default of the generated client, the writer still writes the member and the reader still refuses a missing one (#23, 82f4dbf); D8 ports D21 and is unchanged. Not included: the anonymous operation marker (spec C14, OT-CAT-120, OT-CAT-121) is in the open pull request #91 and is not on main, so it is recorded by the change that merges it; the `package:decimal` conversion (issues 33 and 77, the owner answer "The lock wins: Decimal128") confirms D3 and changes none of it; the other commits since lockVersion 5 (the session layer, the native and browser transports, generator fixes, the package gate, #87) build decisions that are already locked or rules already in the spec.
+- Evidence: none to run: no test pins `lockVersion`, and the guards of D1 to D8 are unchanged. Each cited commit carries its own tests.
