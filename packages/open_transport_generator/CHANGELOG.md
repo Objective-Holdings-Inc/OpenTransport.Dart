@@ -2,6 +2,33 @@
 
 ## 0.1.0
 
+- Leftovers of PR 23 (issues 26, 27, 28). A `clientDefault` that is not a canonical integer (`1.5`, `1e2`, `-0`) on
+  an integer or enum slot is `schema` only, as `position` and enum `value` are, not `client-default-kind`. The text of
+  a string `clientDefault` is judged (OT-CAT-011) only once the slot is an eligible string slot; an ineligible slot is
+  `client-default-ineligible` only. A constructor lists every `required` parameter before every defaulted one, each
+  group in wire order, so an inherited default beside a required own member passes
+  `always_put_required_named_parameters_first`.
+
+- Operation summaries and descriptions in doc comments go through `docEscape` (issue 45): `[Type]`, angle brackets
+  and a Dartdoc directive are text, not a reference, HTML or a directive.
+- Session and push operations are emitted by composed path, then name (issue 46): two catalogs that differ only in
+  operation order emit the same files. The committed fixtures and goldens that had another order are regenerated.
+- A duplex operation named `Open` on a hub without a record gets its `OpenCall` handle (issue 59); the record
+  handle replaces it only on a record hub (`spec/catalog.md` requires `Open` there and reserves it nowhere else).
+  The client used to name a class it did not emit and did not compile.
+
+- The five record-hub scenarios of `conformance/scenarios/record-hub.json` (issue 41, as OpenTransport.NET PR 172):
+  stale-patch-conflict (a typed 409 with the app's `type`, then a new `OPEN` resynchronises), refused-patch-kept-open
+  (`boardRejected` in band, the next patch applies), patch-validation (a typed 422 with `errors[0].path`),
+  deleted-by-another-writer (the deletion case, then `changes` ends) and stop-watching (`dispose` resets `cancel`,
+  `changes` ends, no close code). They run through a new committed fixture, the generated client of the spec's
+  scenario catalog (`test/fixtures/out/session_scenarios`), against a scripted record hub on both transports. The
+  generated client already handled all five; the tests are new coverage, not a fix.
+
+- Generated unary, server-stream and client-stream calls and the `close()` of a duplex call finish the client
+  direction right after `END` (OT-SES-330, issue 75). The desk end-to-end test now also drives the client-stream
+  and duplex calls of a generated client and records the frames and `finish` of every call (issue 53, partly).
+
 - A test pins that no generated file takes, builds or reads an address (`Uri`, a URL, `dart:io`,
   `OT_BASE_ADDRESS`): the address is injected where the session is opened (issue 31). The generated output is
   unchanged.

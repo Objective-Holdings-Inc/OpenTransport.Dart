@@ -125,6 +125,29 @@ final _goldens = <_Golden>[
     json: '1',
   ),
   (
+    name: 'int128 2^64, beyond the low 64 bits',
+    kind: SlotKind.int128,
+    value: Int128SlotValue(Int128.fromBigInt(BigInt.two.pow(64))),
+    msgpack: 'd81500000000000000010000000000000000',
+    json: '18446744073709551616',
+  ),
+  (
+    name: 'int128 minimum',
+    kind: SlotKind.int128,
+    value: Int128SlotValue(Int128.fromBigInt(-BigInt.two.pow(127))),
+    msgpack: 'd81580000000000000000000000000000000',
+    json: '-170141183460469231731687303715884105728',
+  ),
+  (
+    name: 'uint128 maximum',
+    kind: SlotKind.uint128,
+    value: Uint128SlotValue(
+      Uint128.fromBigInt(BigInt.two.pow(128) - BigInt.one),
+    ),
+    msgpack: 'd816ffffffffffffffffffffffffffffffff',
+    json: '340282366920938463463374607431768211455',
+  ),
+  (
     name: 'time midnight',
     kind: SlotKind.time,
     value: const TimeSlotValue(LocalTime.midnight),
@@ -139,6 +162,16 @@ final _goldens = <_Golden>[
     ),
     msgpack: 'bb323032362d31312d31355431343a33303a30302e3030303030305a',
     json: '"2026-11-15T14:30:00.000000Z"',
+  ),
+  (
+    name: 'datetime with a non-zero offset',
+    kind: SlotKind.dateTime,
+    value: DateTimeSlotValue(
+      OffsetDateTime.parse('2026-11-15T14:30:00.000000+05:30'),
+    ),
+    msgpack:
+        'd920323032362d31312d31355431343a33303a30302e3030303030302b30353a3330',
+    json: '"2026-11-15T14:30:00.000000+05:30"',
   ),
 ];
 
@@ -226,6 +259,42 @@ void main() {
             slot: '01',
             reason: WireReason.syntax,
           ),
+          // MessagePack refusals of the integer kinds (ieee.json).
+          (
+            id: 'int16.refuse.wrong-type-str',
+            kind: SlotKind.int16,
+            codec: SessionCodecKind.messagePack,
+            slot: 'a131',
+            reason: WireReason.wrongType,
+          ),
+          (
+            id: 'int16.refuse.range-above-max',
+            kind: SlotKind.int16,
+            codec: SessionCodecKind.messagePack,
+            slot: 'cd8000',
+            reason: WireReason.range,
+          ),
+          (
+            id: 'int64.refuse.non-shortest-wider-format',
+            kind: SlotKind.int64,
+            codec: SessionCodecKind.messagePack,
+            slot: 'cf0000000000000005',
+            reason: WireReason.nonShortest,
+          ),
+          (
+            id: 'uint16.refuse.range-negative',
+            kind: SlotKind.uint16,
+            codec: SessionCodecKind.messagePack,
+            slot: 'ff',
+            reason: WireReason.range,
+          ),
+          (
+            id: 'uint32.refuse.int32-format',
+            kind: SlotKind.uint32,
+            codec: SessionCodecKind.messagePack,
+            slot: 'd27fffffff',
+            reason: WireReason.nonShortest,
+          ),
           (
             id: 'uint8.refuse.text.above-max',
             kind: SlotKind.uint8,
@@ -252,15 +321,30 @@ void main() {
   });
 
   test('a writer refuses a value outside its kind and writes nothing', () {
-    for (final codec in SessionCodecKind.values) {
-      Uint8List? bytes;
-      final reason = ProtocolCodec.writeOpen(
-        codec,
-        const Open(_key, [OpenParameter('p', Int8SlotValue(128))]),
-        (b) => bytes = b,
-      );
-      expect(reason, WireReason.range, reason: codec.name);
-      expect(bytes, isNull, reason: codec.name);
+    const outside = <SlotValue>[
+      Int8SlotValue(128),
+      Int16SlotValue(32768),
+      Int16SlotValue(-32769),
+      Uint8SlotValue(256),
+      Uint8SlotValue(-1),
+      Uint16SlotValue(65536),
+      Uint32SlotValue(4294967296),
+    ];
+    for (final value in outside) {
+      for (final codec in SessionCodecKind.values) {
+        Uint8List? bytes;
+        final reason = ProtocolCodec.writeOpen(
+          codec,
+          Open(_key, [OpenParameter('p', value)]),
+          (b) => bytes = b,
+        );
+        expect(
+          reason,
+          WireReason.range,
+          reason: '${_describe(value)} ${codec.name}',
+        );
+        expect(bytes, isNull, reason: codec.name);
+      }
     }
   });
 }

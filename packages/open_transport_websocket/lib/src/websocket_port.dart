@@ -75,8 +75,10 @@ abstract interface class WebSocketPort {
   Stream<WebSocketEvent> get events;
 
   /// Sends one binary message. Messages go out in the order of the calls. The future completes when the
-  /// transport took the bytes. It fails only with [WebSocketSendFailed], when the connection is closed
-  /// or the transport fails; the port then ends [events] with its close.
+  /// transport took the bytes, and also when the port itself ended the connection while the send waited
+  /// on a stalled socket (its close timeout or a silence close): the bytes are then not delivered, and
+  /// the session already holds its close code. It fails only with [WebSocketSendFailed], when the
+  /// connection is closed or the transport fails; the port then ends [events] with its close.
   Future<void> send(Uint8List message);
 
   /// Sends a close frame and ends the connection. A null [code] sends a close frame with no status code

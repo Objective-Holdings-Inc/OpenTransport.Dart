@@ -85,20 +85,28 @@ final class LoopbackHost {
     final errors = StringBuffer();
     final stderr = process.stderr.transform(utf8.decoder).listen(errors.write);
     final lines = _Lines(process.stdout);
-    final urlLine = await _next(lines, errors);
-    if (!urlLine.startsWith('url=')) {
+    try {
+      final urlLine = await _next(lines, errors);
+      if (!urlLine.startsWith('url=')) {
+        fail('the host wrote $urlLine\n$errors');
+      }
+      final host = LoopbackHost._(
+        process,
+        lines,
+        errors,
+        stderr,
+        Uri.parse(urlLine.substring(4)),
+      );
+      expect(await host.nextLine(), 'ready', reason: '$errors');
+      return host;
+    } on Object {
+      // A host that never became ready (a wrong line, or the 30 s wait ran out) is a process this
+      // test started: it is stopped before the failure is reported.
       process.kill();
-      fail('the host wrote $urlLine\n$errors');
+      await stderr.cancel();
+      await process.exitCode;
+      rethrow;
     }
-    final host = LoopbackHost._(
-      process,
-      lines,
-      errors,
-      stderr,
-      Uri.parse(urlLine.substring(4)),
-    );
-    expect(await host.nextLine(), 'ready', reason: '$errors');
-    return host;
   }
 
   /// The next line the host wrote: `closed <name>` when a session ends.

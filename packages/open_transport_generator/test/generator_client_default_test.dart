@@ -12,6 +12,8 @@ import 'support/catalog_text.dart';
 import 'support/spec_files.dart';
 
 void main() {
+  _refusalShapes();
+
   late Map<String, String> files;
 
   setUpAll(() async {
@@ -59,6 +61,27 @@ void main() {
     expect(files['survey.dart'], contains('required this.id'));
     expect(files['survey.dart'], contains('required this.title'));
     expect(files['choice.dart'], contains('required super.flag'));
+  });
+
+  test('every required parameter comes before every defaulted one (issue 28)', () {
+    final catalog = readCatalog(
+      catalogOf(
+        '${object('Ack', '')},'
+        '${object('Base', member('flag', 'boolean', 0, extra: ',"clientDefault":true'), extra: '"abstract":true,')},'
+        '${object('Kid', '${member('count', 'int32', 1)},${member('extra', 'string', 2)},${member('note', 'string', 3, extra: ',"clientDefault":"n"')}', extra: '"parent":"Base",')}',
+        services: requestService('Kid'),
+      ),
+    );
+    final kid = generateCatalog(catalog, library: 'api')['kid.dart']!
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .replaceAll(', }', '}')
+        .replaceAll('{ ', '{');
+    expect(
+      kid,
+      contains(
+        "const Kid({required this.count, required this.extra, super.flag = true, this.note = 'n'})",
+      ),
+    );
   });
 
   test('a child forwards an inherited clientDefault with super and a default', () {
@@ -138,5 +161,36 @@ void main() {
         expect(f.fields.isFinal, isTrue, reason: f.toSource());
       }
     }
+  });
+}
+
+void _refusalShapes() {
+  String draft(String type, String value) => catalogOf(
+    '${object('Ack', '')},'
+    '${object('Draft', member('x', type, 0, extra: ',"clientDefault":$value'))}',
+    services: requestService('Draft'),
+  );
+
+  for (final number in ['1.5', '1e2', '-0']) {
+    test(
+      'a non-canonical number $number on an int32 clientDefault is schema only (issue 26)',
+      () {
+        expect(refused(draft('int32', number)), [
+          'schema /types/1/members/0/clientDefault',
+        ]);
+      },
+    );
+  }
+
+  test('string text on an ineligible slot is not judged: client-default-ineligible only (issue 27)', () {
+    expect(refused(draft('uuid', r'"a\u0001b"')), [
+      'client-default-ineligible /types/1/members/0/clientDefault',
+    ]);
+  });
+
+  test('string text on a string slot is still judged (OT-CAT-011)', () {
+    expect(refused(draft('string', r'"a\u0001b"')), [
+      'invalid-text /types/1/members/0/clientDefault',
+    ]);
   });
 }

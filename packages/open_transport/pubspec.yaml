@@ -9,6 +9,9 @@ environment:
   sdk: ^3.14.0
 
 dependencies:
+  # Apache-2.0 (and its rational, Apache-2.0, and intl, BSD-3-Clause). Only lib/decimal.dart imports it, for the
+  # conversion at the edge; no reader or writer of the wire uses it (AGENTS.md rule 2).
+  decimal: 3.2.7
   meta: ^1.15.0
   uuid: ^4.5.0
 

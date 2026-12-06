@@ -162,6 +162,7 @@ Future<ConnectorsHubClient> _connect(
     handler: server,
     validator: _TokenValidator(),
   );
+  addTearDown(() => expect(server.faults, isEmpty));
   addTearDown(harness.dispose);
   final session = SessionClient(
     transport: harness.duplex.client,
@@ -235,6 +236,10 @@ final class _StubServer implements OperationHandler {
   /// The requests the server decoded, in order.
   final List<AccountStreamMessage> received = [];
 
+  /// What went wrong inside the handler. The test body asserts it is empty: an `expect` in the handler
+  /// would fail inside the session layer, not in the test (issue 60).
+  final List<String> faults = [];
+
   /// Completes when the server read the client's `END`.
   final Completer<void> clientEnded = Completer<void>();
 
@@ -265,10 +270,22 @@ final class _StubServer implements OperationHandler {
         await operation.writeEnd();
         return;
       }
-      expect(frame.type, FrameType.message);
+      if (frame.type != FrameType.message) {
+        faults.add('a ${frame.type.name} where a MESSAGE was expected');
+        return;
+      }
       final message = _decode(operation.codec, frame.payload);
+      if (message == null) {
+        faults.add('a request that did not decode');
+        return;
+      }
       received.add(message);
-      await operation.writeMessage(_encode(operation.codec, message));
+      final reply = _encode(operation.codec, message);
+      if (reply == null) {
+        faults.add('a reply that did not encode');
+        return;
+      }
+      await operation.writeMessage(reply);
       if (endAfterFirst) {
         await operation.writeEnd();
         return;
@@ -277,33 +294,30 @@ final class _StubServer implements OperationHandler {
   }
 }
 
-Uint8List _encode(SessionCodecKind codec, AccountStreamMessage value) {
+/// The bytes of [value], or null when the codec refused it.
+Uint8List? _encode(SessionCodecKind codec, AccountStreamMessage value) {
   switch (codec) {
     case SessionCodecKind.json:
       final w = JsonWriter();
-      expect(AccountStreamMessageCodec.writeJson(w, value), WireReason.none);
-      return w.toBytes();
+      return AccountStreamMessageCodec.writeJson(w, value) == WireReason.none
+          ? w.toBytes()
+          : null;
     case SessionCodecKind.messagePack:
       final w = MessagePackWriter();
-      expect(
-        AccountStreamMessageCodec.writeMessagePack(w, value),
-        WireReason.none,
-      );
-      return w.toBytes();
+      return AccountStreamMessageCodec.writeMessagePack(w, value) ==
+              WireReason.none
+          ? w.toBytes()
+          : null;
   }
 }
 
-AccountStreamMessage _decode(SessionCodecKind codec, Uint8List bytes) {
-  final value = switch (codec) {
-    SessionCodecKind.json => AccountStreamMessageCodec.readJson(
-      JsonReader(bytes),
-    ),
-    SessionCodecKind.messagePack => AccountStreamMessageCodec.readMessagePack(
-      MessagePackReader(bytes),
-    ),
-  };
-  if (value == null) {
-    throw StateError('${codec.name} did not decode');
-  }
-  return value;
-}
+/// The request in [bytes], or null when the codec refused them.
+AccountStreamMessage? _decode(SessionCodecKind codec, Uint8List bytes) =>
+    switch (codec) {
+      SessionCodecKind.json => AccountStreamMessageCodec.readJson(
+        JsonReader(bytes),
+      ),
+      SessionCodecKind.messagePack => AccountStreamMessageCodec.readMessagePack(
+        MessagePackReader(bytes),
+      ),
+    };

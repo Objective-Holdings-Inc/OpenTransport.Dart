@@ -32,8 +32,9 @@ final class CredentialValidation {
 
 /// A server-side credential validator. The library never parses tokens itself.
 abstract interface class CredentialValidator {
-  /// Validates a bearer token, or a null token for an anonymous session.
+  /// Validates a bearer token. A null token (an anonymous session, OT-SES-226) never reaches the
+  /// validator: the server opens it only with `SessionOptions.allowAnonymous`, with no principal.
   ///
   /// [now] is the validator's clock; tolerance may apply to `nbf` and `iat` only (OT-SES-224).
-  Future<CredentialValidation> validate(String? token, DateTime now);
+  Future<CredentialValidation> validate(String token, DateTime now);
 }

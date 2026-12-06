@@ -44,4 +44,25 @@ void main() {
       expect(server.peerReset, StreamResetCode.frameError);
     },
   );
+
+  test(
+    'a frame above the message limit resets too-large, not frame-error',
+    () async {
+      final pair = MemoryDuplexPair();
+      final client = await pair.client.openStream();
+      final server = await pair.server.acceptStreams().first;
+      await server.write(
+        FrameBytes.encode(
+          SessionFrame(
+            FrameType.message,
+            Uint8List(SessionLimits.messagePayload + 1),
+          ),
+        ),
+      );
+      final read = await SessionFrames.read(client, pair.transport);
+      expect(read.frame, isNull);
+      expect(read.refused, isTrue);
+      expect(server.peerReset, StreamResetCode.tooLarge);
+    },
+  );
 }

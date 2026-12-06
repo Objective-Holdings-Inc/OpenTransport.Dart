@@ -19,6 +19,11 @@ const Duration _closeBound = Duration(seconds: 2);
 /// The request carries `Sec-WebSocket-Protocol` with [protocols] and nothing that could be read as a
 /// credential: no `Authorization`, no cookie, no query (OT-SES-013). It sends no `Origin`: a native
 /// client is not a browser (OT-SES-012). Redirects are not followed.
+///
+/// [timeout] bounds the whole upgrade: the connection, the answer and taking over its socket. Every
+/// failure throws [WebSocketConnectException]: a refused answer with its status, a connection, TLS or
+/// HTTP failure and the timeout without one. The HTTP client is closed on every path, and a socket
+/// taken over after the deadline is destroyed.
 Future<(WebSocketPort, String?)> openWebSocket(
   Uri url,
   List<String> protocols,
@@ -27,27 +32,57 @@ Future<(WebSocketPort, String?)> openWebSocket(
   final random = Random.secure();
   final key = base64.encode([for (var i = 0; i < 16; i++) random.nextInt(256)]);
   final client = HttpClient()..userAgent = null;
-  final HttpClientResponse response;
+  final attempt = _Attempt();
+  var upgraded = false;
   try {
-    response = await _request(client, url, key, protocols).timeout(timeout);
+    final (socket, protocol) = await _upgrade(
+      client,
+      url,
+      key,
+      protocols,
+      attempt,
+    ).timeout(timeout);
+    upgraded = true;
+    return (IoWebSocketPort(_SocketChannel(socket), random), protocol);
   } on TimeoutException {
-    client.close(force: true);
+    attempt.abandoned = true;
     throw WebSocketConnectException('the upgrade timed out: $url');
+  } on SocketException catch (e) {
+    throw WebSocketConnectException('the connection failed: ${e.message}');
+  } on HandshakeException catch (e) {
+    throw WebSocketConnectException('the TLS handshake failed: ${e.message}');
+  } on HttpException catch (e) {
+    throw WebSocketConnectException('the HTTP exchange failed: ${e.message}');
+  } finally {
+    // After a 101 the socket is detached and no longer the client's; on any failure the client's
+    // connections are ended at once.
+    client.close(force: !upgraded);
   }
-  final String? protocol;
-  try {
-    protocol = WebSocketUpgrade.judge(
-      status: response.statusCode,
-      header: (name) => response.headers[name],
-      key: key,
-    );
-  } on WebSocketConnectException {
-    client.close(force: true);
-    rethrow;
-  }
+}
+
+/// Whether the caller gave up on an upgrade: a socket taken over after that is destroyed.
+final class _Attempt {
+  bool abandoned = false;
+}
+
+Future<(Socket, String?)> _upgrade(
+  HttpClient client,
+  Uri url,
+  String key,
+  List<String> protocols,
+  _Attempt attempt,
+) async {
+  final response = await _request(client, url, key, protocols);
+  final protocol = WebSocketUpgrade.judge(
+    status: response.statusCode,
+    header: (name) => response.headers[name],
+    key: key,
+  );
   final socket = await response.detachSocket();
-  client.close();
-  return (IoWebSocketPort(_SocketChannel(socket), random), protocol);
+  if (attempt.abandoned) {
+    socket.destroy();
+  }
+  return (socket, protocol);
 }
 
 Future<HttpClientResponse> _request(
@@ -245,11 +280,25 @@ final class IoWebSocketPort implements WebSocketPort {
     }
   }
 
-  /// Echoes the status of the peer's close (RFC 6455 section 5.5.1), then ends the connection.
+  /// Echoes the status of the peer's close (RFC 6455 section 5.5.1), then ends the connection. A code
+  /// an endpoint may not send (1004 to 1006, 1015, below 1000, 1016 to 2999, above 4999; RFC 6455
+  /// section 7.4) is not echoed: the answer then carries no status code.
   Future<void> _answerClose(int? code, String reason) async {
-    await _writeOwn(Rfc6455Writer.close(code, reason, _mask()));
+    final sendable = code != null && _isSendable(code);
+    await _writeOwn(
+      Rfc6455Writer.close(
+        sendable ? code : null,
+        sendable ? reason : '',
+        _mask(),
+      ),
+    );
     _channel.destroy();
   }
+
+  static bool _isSendable(int code) =>
+      (code >= 1000 && code <= 1003) ||
+      (code >= 1007 && code <= 1014) ||
+      (code >= 3000 && code <= 4999);
 
   void _onError(Object error) {
     // A socket or TLS error ends the connection with no close frame: no status (OT-SES-242).

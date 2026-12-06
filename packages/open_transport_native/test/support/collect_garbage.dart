@@ -3,11 +3,21 @@ import 'dart:isolate';
 
 import 'package:vm_service/vm_service_io.dart';
 
-/// Runs a full garbage collection of this isolate group through the VM service.
+/// Runs full garbage collections of this isolate group through the VM service until [done] holds, at
+/// most [attempts] times, and returns whether it held.
 ///
-/// The service is started on a port the OS chooses and stopped again before this returns. A full
-/// collection clears every weak reference to an unreachable object and runs native finalizers.
-Future<void> collectGarbage() async {
+/// That native finalizers have run when a full collection returns is VM behaviour, not a documented
+/// guarantee, so a test collects until the state it asserts is reached and then asserts it; a state that
+/// is never reached still fails the assertion. A collection clears every weak reference to an
+/// unreachable object and runs native finalizers.
+///
+/// The service is started on a port the OS chooses when it is not running, and stopped again only then:
+/// a service a test runner or a debugger enabled stays on.
+Future<bool> collectGarbageUntil(
+  bool Function() done, {
+  int attempts = 5,
+}) async {
+  final wasRunning = (await Service.getInfo()).serverUri != null;
   final info = await Service.controlWebServer(
     enable: true,
     silenceOutput: true,
@@ -22,10 +32,18 @@ Future<void> collectGarbage() async {
     if (isolate == null) {
       throw StateError('this isolate has no VM service id');
     }
-    await service.getAllocationProfile(isolate, gc: true);
+    for (var i = 0; i < attempts; i++) {
+      await service.getAllocationProfile(isolate, gc: true);
+      if (done()) {
+        return true;
+      }
+    }
+    return false;
   } finally {
     await service.dispose();
-    // The default of `enable` is false: this stops the service.
-    await Service.controlWebServer();
+    if (!wasRunning) {
+      // The default of `enable` is false: this stops the service this call started.
+      await Service.controlWebServer();
+    }
   }
 }

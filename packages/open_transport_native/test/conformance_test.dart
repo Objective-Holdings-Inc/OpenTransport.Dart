@@ -75,7 +75,9 @@ void main() {
 
         final dropped = await _dropped(host);
         expect(core.handleCount(), baseline + 2, reason: '${host.errors}');
-        await collectGarbage();
+        await collectGarbageUntil(
+          () => dropped.target == null && core.handleCount() == baseline,
+        );
         expect(dropped.target, isNull);
         expect(core.handleCount(), baseline, reason: '${host.errors}');
 
@@ -226,6 +228,12 @@ Future<void> _record(DuplexSession transport) async {
   final edited = await _frame(stream);
   expect(edited.type, FrameType.message);
   expect(_note(edited.payload), (id: created.id, text: 'revised'));
+  // The client ends its direction with END and finishes it (OT-SES-330). A client END only says it
+  // sends no more changes; the host keeps the record streaming (record-hub.json
+  // client-end-keeps-watching), so the client stops watching with a reset `cancel` (OT-SES-705).
+  await stream.write(FrameBytes.encode(SessionFrame.end));
+  await stream.finish();
+  await stream.reset(StreamResetCode.cancel);
 }
 
 Future<void> _channel(DuplexSession transport) async {

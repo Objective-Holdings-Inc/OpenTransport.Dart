@@ -1,6 +1,7 @@
-/// Regenerates the committed generated fixtures `test/fixtures/out/objects`, `test/fixtures/out/rich`,
-/// `test/fixtures/out/client_defaults` and `test/fixtures/out/duplex_hub` from the catalogs of the spec checkout (`OPENTRANSPORT_SPEC`, else the sibling
-/// `OpenTransport`), the way a user runs the command: a config file and the CLI, with `build_runner`. `family`,
+/// Regenerates the committed generated fixtures under `test/fixtures/out`: `objects`, `rich`,
+/// `client_defaults`, `duplex_hub` and `session_scenarios` (the catalog of `conformance/scenarios`)
+/// from the catalogs of the spec checkout (`OPENTRANSPORT_SPEC`, else the sibling `OpenTransport`),
+/// the way a user runs the command: a config file and the CLI, with `build_runner`. `family`,
 /// `frozen` and `desk` are generated from the catalogs and configs committed in `test/fixtures`.
 ///
 /// ```text
@@ -36,6 +37,22 @@ Future<void> main() async {
         exitCode = code;
         return;
       }
+    }
+    // The record hub of the scenarios of `conformance/scenarios/record-hub.json` (issue 41).
+    final scenarios = File('${work.path}/session-scenarios.yaml')
+      ..writeAsStringSync(
+        'catalog: ${spec.absolute.path}/conformance/scenarios/session.catalog.json\n'
+        'output: ${Directory.current.absolute.path}/test/fixtures/out/session_scenarios\n'
+        'library: session_scenarios\n',
+      );
+    final scenariosCode = await runGenerator(
+      ['--config', scenarios.path],
+      out: stdout,
+      err: stderr,
+    );
+    if (scenariosCode != 0) {
+      exitCode = scenariosCode;
+      return;
     }
     for (final name in ['family', 'frozen', 'desk']) {
       final code = await runGenerator(

@@ -83,7 +83,7 @@ void main() {
     expect(summary, contains('final UuidValue id;'));
   });
 
-  test('every helper of the client file is called', () {
+  test('the client file of a duplex-only hub carries the stream helpers and none of the unary shape', () {
     final client = files['connectors_hub_client.dart']!;
     expect(client, isNot(contains('_requireFrame')));
     expect(client, isNot(contains('_readMessage')));

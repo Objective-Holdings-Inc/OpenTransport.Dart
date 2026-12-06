@@ -1,4 +1,4 @@
-@TestOn('vm')
+@TestOn('vm || browser')
 library;
 
 import 'dart:typed_data';
@@ -11,7 +11,11 @@ import 'support/fake_browser.dart';
 
 /// A page has no process environment. The address is an explicit `Uri`, the compile-time define
 /// `OT_BASE_ADDRESS` (`--dart-define`), or a configuration value the host page passes in. These
-/// tests run on the VM: the platform-independent part, and the connector with a test double.
+/// tests run on the VM and in the browser (dart2wasm): the platform-independent part, and the
+/// connector with a test double. No lane of `dart test` can run the case of a run with a define: a
+/// define reaches neither a VM test isolate nor a dart2wasm suite (`package:test` passes no compiler
+/// arguments to dart2wasm), and the library does not compile with dart2js (design lock D15). That case
+/// stays skipped here (OpenTransport.Dart issue 65, item 3).
 /// The define of this test run, empty unless the suite was started with `--define=OT_BASE_ADDRESS`.
 const _definedByTheRun = String.fromEnvironment('OT_BASE_ADDRESS');
 

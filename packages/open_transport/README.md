@@ -22,6 +22,12 @@ The numeric core:
   `Float16`, `Float32`, `Float128`, `Decimal32`, `Decimal64` and `Decimal128`, with exact conversions.
 - Exact `Decimal128` arithmetic with one rounding (`addExact`, `subtractExact`, `multiplyExact`,
   `divide`, `quantize`, `round`, `compareTo`) that never goes through a `double`.
+- `package:open_transport/decimal.dart`: exact conversions between `Decimal128` and the `Decimal` of
+  `package:decimal` (`toDecimal`, `toDecimal128`). The slot stays a `Decimal128`, in generated DTOs too: a
+  `Decimal` holds a value only, and the wire keeps the datum (`1.50` is not `1.5`, OT-WIRE-303). A `Decimal`
+  that no decimal128 holds is refused (`range`); nothing rounds. No reader or writer uses `package:decimal`.
+  For untrusted text use `parseDecimalText`, which never builds a `Decimal`: `toDecimal128` on a value with
+  many fraction digits is slow inside `package:decimal`.
 - A strict MessagePack reader and writer (`MessagePackReader`, `MessagePackWriter`) and a lossless
   strict JSON reader and writer (`JsonReader`, `JsonWriter`, with `JsonNumberReader` as the judge of one
   number token).
@@ -53,5 +59,7 @@ final writer = MessagePackWriter()
   ..writeDateTime(OffsetDateTime.parse('2026-11-15T14:30:00.000000Z'));
 ```
 
-A debug build compiled with dart2js is not supported: its `int` is a double. Call
-`ensureExactIntegers()` from `main` to fail early; every reader and writer calls it too.
+The browser target is dart2wasm. dart2js is not supported: its `int` is a double. The serialization library
+compiles with dart2js and `ensureExactIntegers()` throws there (call it from `main` to fail early; every reader
+and writer calls it too). The session layer (`package:open_transport/session.dart`) does not compile with
+dart2js today, and the start-up refusal that design lock D15 asks of a dart2js build is not implemented.

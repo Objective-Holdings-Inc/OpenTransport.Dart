@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'bits.dart';
+import 'exact_integers.dart';
 import 'json_number_reader.dart';
 import 'wire_exception.dart';
 import 'wire_reason.dart';
@@ -14,12 +15,14 @@ final BigInt _maxValue = (BigInt.one << 128) - BigInt.one;
 final class Uint128 {
   /// The value with these 64-bit patterns, each read as unsigned.
   ///
-  /// Const so a generated constructor default can name it (OT-CAT-110). Readers and writers still
-  /// refuse to start under dart2js.
+  /// Const so a generated constructor default can name it (OT-CAT-110), so it cannot call
+  /// `ensureExactIntegers`; every other factory and [toBigInt] (and with it [toString]) refuse to start
+  /// under dart2js, as readers and writers do (design lock D15).
   const Uint128.fromParts(this.hi, this.lo);
 
   /// The value of [value]; throws a [WireException] (`range`) outside 0 to 2^128 - 1.
   factory Uint128.fromBigInt(BigInt value) {
+    ensureExactIntegers();
     if (value.isNegative || value > _maxValue) {
       throw WireException(WireReason.range, '$value is not a uint128');
     }
@@ -28,6 +31,7 @@ final class Uint128 {
 
   /// The value of the non-negative [value]; throws a [WireException] (`range`) for a negative one.
   factory Uint128.fromInt(int value) {
+    ensureExactIntegers();
     if (value < 0) {
       throw WireException(WireReason.range, '$value is not a uint128');
     }
@@ -37,6 +41,7 @@ final class Uint128 {
   /// Reads the canonical JSON integer text of a uint128 and refuses every other text with a
   /// [WireException] that carries the reason.
   factory Uint128.parse(String text) {
+    ensureExactIntegers();
     final reader = JsonNumberReader();
     final value = reader.parseUint128(utf8.encode(text));
     if (value == null) {
@@ -52,7 +57,10 @@ final class Uint128 {
   final int lo;
 
   /// The exact value as a [BigInt].
-  BigInt toBigInt() => unsigned128(hi, lo);
+  BigInt toBigInt() {
+    ensureExactIntegers();
+    return unsigned128(hi, lo);
+  }
 
   /// Orders by value: negative, zero or positive.
   int compareTo(Uint128 other) => toBigInt().compareTo(other.toBigInt());

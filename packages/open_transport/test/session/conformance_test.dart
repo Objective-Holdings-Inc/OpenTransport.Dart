@@ -54,6 +54,8 @@ void main() {
     'handshake-validation-deadline-expires',
     'handshake-validation-deadline-is-the-handshake-budget',
     'handshake-validation-throw-closes',
+    // Walked step by step on both transports in anonymous_test.dart.
+    'anonymous-session',
   };
 
   // server-keep-alive sends a QUIC PING (WebTransport) then a WebSocket ping.
@@ -62,7 +64,6 @@ void main() {
     'client-close',
     'unidirectional-stream-refused',
     'server-opened-stream-refused',
-    'anonymous-session',
     'server-keep-alive',
   };
 
@@ -110,6 +111,30 @@ void main() {
 
   test('OT-SES refresh.json in-slice ids are known', () {
     _assertFile('refresh.json', refreshInSlice, refreshLaterSlice);
+  });
+
+  // The five scenarios of OpenTransport.NET PR 172, walked through the generated client of the spec's scenario
+  // catalog against a scripted record hub (open_transport_generator/test/generated_record_scenarios_test.dart).
+  const recordInSlice = {
+    'stale-patch-conflict',
+    'refused-patch-kept-open',
+    'patch-validation',
+    'deleted-by-another-writer',
+    'stop-watching',
+  };
+
+  // The Dart session server has no record hub of its own (an operation handler plays it), so the scenarios that
+  // judge the server's record behaviour wait for one.
+  const recordLaterSlice = {
+    'open-update-delete',
+    'open-create',
+    'open-unknown-id',
+    'open-forbidden',
+    'client-end-keeps-watching',
+  };
+
+  test('OT-SES record-hub.json in-slice ids are known', () {
+    _assertFile('record-hub.json', recordInSlice, recordLaterSlice);
   });
 
   test('idle-timeout-below-floor-refused', () {
@@ -336,6 +361,131 @@ void main() {
         });
       }
 
+      test(
+        'an async policy that answers true inside the deadline refreshes',
+        () async {
+          late final SessionHarness harness;
+          harness = SessionHarness.startReady(
+            transport: transport,
+            policy: _AsyncPolicy(() async {
+              harness.time.advance(const Duration(seconds: 9), invoke: false);
+              return true;
+            }),
+          );
+          addTearDown(harness.dispose);
+          await harness.handshake();
+          harness.time.advance(const Duration(seconds: 150));
+          await harness.writeRefresh('member-renewed');
+          expect((await harness.readControl())?.type, FrameType.refreshed);
+          expect(harness.server.closeCode, isNull);
+        },
+      );
+
+      test('an async policy that answers false refuses forbidden', () async {
+        final harness = SessionHarness.startReady(
+          transport: transport,
+          policy: _AsyncPolicy(() async => false),
+        );
+        addTearDown(harness.dispose);
+        await harness.handshake();
+        harness.time.advance(const Duration(seconds: 150));
+        await harness.writeRefresh('member-renewed');
+        final problem = await harness.readControl();
+        expect(problem?.type, FrameType.problem);
+        expect(harness.server.closeCode, isNull);
+      });
+
+      test('a policy that has not answered when the shared deadline passes closes internal-error', () async {
+        final answer = Completer<bool>();
+        final asked = Completer<void>();
+        late final SessionHarness harness;
+        harness = SessionHarness.startReady(
+          transport: transport,
+          validator: _CallbackValidator((token, now) {
+            // The validation uses 6 s of the 10 s deadline of OT-SES-261.
+            if (token == 'member-renewed') {
+              harness.time.advance(const Duration(seconds: 6), invoke: false);
+            }
+            return FixtureValidator().validate(token, now);
+          }),
+          policy: _AsyncPolicy(() {
+            asked.complete();
+            return answer.future;
+          }),
+        );
+        addTearDown(harness.dispose);
+        await harness.handshake();
+        final principal = harness.server.principal;
+        harness.time.advance(const Duration(seconds: 150));
+        await harness.writeRefresh('member-renewed');
+        await asked.future;
+        harness.time.advance(const Duration(milliseconds: 3999));
+        await pump();
+        expect(harness.server.closeCode, isNull, reason: 'closed before 10 s');
+        harness.time.advance(const Duration(milliseconds: 1));
+        await _expectInternalErrorOnly(harness);
+        answer.complete(true);
+        await pump();
+        expect(harness.server.principal, same(principal));
+      });
+
+      test('a policy future that fails closes internal-error and reaches onHostFault only', () async {
+        final faults = <Object>[];
+        final harness = SessionHarness.startReady(
+          transport: transport,
+          policy: _AsyncPolicy(
+            () => Future<bool>.error(StateError('policy secret')),
+          ),
+          onHostFault: (error, _) => faults.add(error),
+        );
+        addTearDown(harness.dispose);
+        await harness.handshake();
+        harness.time.advance(const Duration(seconds: 150));
+        await harness.writeRefresh('member-renewed');
+        await _expectInternalErrorOnly(harness);
+        expect(faults, [isA<StateError>()]);
+      });
+
+      test('a validator that throws at refresh reaches onHostFault', () async {
+        final faults = <Object>[];
+        final harness = SessionHarness.startReady(
+          transport: transport,
+          validator: _ThrowOnRefresh(),
+          onHostFault: (error, _) => faults.add(error),
+        );
+        addTearDown(harness.dispose);
+        await harness.handshake();
+        harness.time.advance(const Duration(seconds: 150));
+        await harness.writeRefresh('member-renewed');
+        await _expectInternalErrorOnly(harness);
+        expect(faults, [isA<StateError>()]);
+      });
+
+      test('a validator that fails after the deadline won is observed, not an uncaught error (pin)', () async {
+        final late = Completer<CredentialValidation>();
+        final faults = <Object>[];
+        final harness = SessionHarness.startReady(
+          transport: transport,
+          validator: _CallbackValidator((token, now) {
+            if (token == 'member') {
+              return FixtureValidator().validate(token, now);
+            }
+            return late.future;
+          }),
+          onHostFault: (error, _) => faults.add(error),
+        );
+        addTearDown(harness.dispose);
+        await harness.handshake();
+        harness.time.advance(const Duration(seconds: 150));
+        await harness.writeRefresh('member-renewed');
+        await pump();
+        harness.time.advance(const Duration(seconds: 10));
+        await _expectInternalErrorOnly(harness);
+        late.completeError(StateError('late'));
+        await pump();
+        expect(faults, isEmpty, reason: 'the race was already decided');
+      });
+
       for (final sync in [true, false]) {
         final how = sync ? 'throws' : 'fails with';
         test('a validator that $how SessionCancelled at handshake', () async {
@@ -382,7 +532,7 @@ void main() {
         });
       }
 
-      test('the session closing during a stalled validation', () async {
+      test('the session closing during a stalled validation (pin)', () async {
         final validator = StallingValidator('member');
         final harness = SessionHarness.startReady(
           transport: transport,
@@ -401,7 +551,7 @@ void main() {
         expect(await harness.readControl(), isNull);
       });
 
-      test('a drain during a stalled refresh validation', () async {
+      test('a drain during a stalled refresh validation (pin)', () async {
         final validator = StallingValidator('member-renewed');
         final harness = SessionHarness.startReady(
           transport: transport,
@@ -419,7 +569,7 @@ void main() {
         expect(harness.server.closeCode, SessionCloseCode.goingAway);
       });
 
-      test('the peer closing during a stalled validation', () async {
+      test('the peer closing during a stalled validation (pin)', () async {
         final validator = StallingValidator('member');
         final harness = SessionHarness.startReady(
           transport: transport,
@@ -439,28 +589,25 @@ void main() {
     });
   }
 
-  test(
-    'refreshValidationDeadline above 30 seconds is refused at construction',
-    () {
-      expect(
-        () => SessionServer(
-          transport: MemoryDuplexPair().server,
-          options: SessionOptions(
-            refreshValidationDeadline: const Duration(milliseconds: 30001),
-          ),
-          validator: FixtureValidator(),
-          catalog: DeskCatalog(),
+  test('refreshValidationDeadline above 30 seconds is refused at construction (pin)', () {
+    expect(
+      () => SessionServer(
+        transport: MemoryDuplexPair().server,
+        options: SessionOptions(
+          refreshValidationDeadline: const Duration(milliseconds: 30001),
         ),
-        throwsA(
-          isA<ArgumentError>().having(
-            (e) => e.name,
-            'name',
-            'refreshValidationDeadline',
-          ),
+        validator: FixtureValidator(),
+        catalog: DeskCatalog(),
+      ),
+      throwsA(
+        isA<ArgumentError>().having(
+          (e) => e.name,
+          'name',
+          'refreshValidationDeadline',
         ),
-      );
-    },
-  );
+      ),
+    );
+  });
 
   test('OT-SES-259 refresh-demote-deadline-expires', () async {
     final handler = _RecordOpenHandler(
@@ -507,6 +654,49 @@ void main() {
     expect(body.title, 'forbidden');
     expect(body.detail, isNull);
     expect(harness.server.closeCode, isNull, reason: 'session closed');
+  });
+
+  test('OT-SES-259 the demote PROBLEM is unread until the cancelled handler returns', () async {
+    final hold = Completer<void>();
+    final handler = _RecordOpenHandler(
+      boardId: _laterBoardId,
+      boardTitle: 'Later',
+    )..holdReturn = hold;
+    final harness = SessionHarness.startReady(handler: handler);
+    addTearDown(() {
+      if (!hold.isCompleted) {
+        hold.complete();
+      }
+    });
+    addTearDown(harness.dispose);
+    await harness.handshake();
+    final live = await harness.openOperation('v1/boards/open/{id}', [
+      OpenParameter('id', UuidSlotValue(_laterBoardId)),
+    ]);
+    expect((await harness.readStream(live))?.type, FrameType.message);
+    harness.time.advance(const Duration(seconds: 150));
+    await harness.writeRefresh('member-demoted');
+    expect((await harness.readControl())?.type, FrameType.refreshed);
+    var arrived = false;
+    final pending = live.read()..then<void>((_) => arrived = true);
+    await handler.cancelled.future.timeout(const Duration(seconds: 2));
+    await _spinUntil(() => harness.time.pendingTimers >= 1);
+    for (var i = 0; i < 10; i++) {
+      await pump();
+    }
+    expect(arrived, isFalse, reason: 'a frame before the handler returned');
+    hold.complete();
+    final raw = await pending.timeout(const Duration(seconds: 2));
+    final frame = FrameCodec.tryRead(
+      raw!,
+      harness.duplex.client.transport,
+      SessionLimits.messagePayload,
+    ).frame!;
+    expect(frame.type, FrameType.problem);
+    final body = harness.readProblem(frame);
+    expect(body.status, 403);
+    expect(body.title, 'forbidden');
+    expect(await live.read(), isNull, reason: 'one PROBLEM, then FIN');
   });
 
   test('OT-SES-260 refresh-hook-throw-closes', () async {
@@ -624,6 +814,17 @@ final class _CallbackPolicy implements RefreshPolicy {
   bool accept(SessionPrincipal previous, SessionPrincipal incoming) => _judge();
 }
 
+/// A refresh policy whose answer is the future [_judge] returns.
+final class _AsyncPolicy implements RefreshPolicy {
+  _AsyncPolicy(this._judge);
+
+  final Future<bool> Function() _judge;
+
+  @override
+  Future<bool> accept(SessionPrincipal previous, SessionPrincipal incoming) =>
+      _judge();
+}
+
 /// A refresh policy that throws.
 final class _ThrowingPolicy implements RefreshPolicy {
   @override
@@ -655,6 +856,12 @@ final class _RecordOpenHandler implements OperationHandler {
   final String boardTitle;
   Completer<void> started = Completer<void>();
   final Completer<void> returned = Completer<void>();
+
+  /// Completes when a call is cancelled.
+  final Completer<void> cancelled = Completer<void>();
+
+  /// When set, a cancelled call returns only after it completes.
+  Completer<void>? holdReturn;
   final Completer<void> _stallHold = Completer<void>();
 
   void resetStarted() => started = Completer<void>();
@@ -689,6 +896,10 @@ final class _RecordOpenHandler implements OperationHandler {
       started.complete();
     }
     await operation.cancellation;
+    if (!cancelled.isCompleted) {
+      cancelled.complete();
+    }
+    await holdReturn?.future;
     if (!returned.isCompleted) {
       returned.complete();
     }

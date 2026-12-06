@@ -28,7 +28,11 @@ const List<String> _vectorFiles = [
 ];
 
 /// The out-of-scope cases a numeric file may hold, with the reason that makes them so.
-const Map<String, int> _declaredOutOfScope = {'decimal-arith.json': 12};
+///
+/// `decimal-arith.json`: the fixed96 conversions, the C# `System.Decimal` shape, which has no Dart type: 12
+/// before spec ac15fd8, which adds three more for the second C# type of a decimal128 slot (P81). The test
+/// below still requires every out-of-scope reason to be a fixed96 one.
+const Map<String, int> _declaredOutOfScope = {'decimal-arith.json': 15};
 
 void main() {
   late SpecSource source;

@@ -60,10 +60,16 @@ final class AuthenticationRefreshFailed implements Exception {
 /// appendix A.
 final class SessionClient {
   /// Builds a client for one duplex session. [options] are validated first.
+  ///
+  /// A null [tokens] opens an anonymous session (OT-SES-226): `AUTHENTICATE` carries a null token,
+  /// no refresh is ever scheduled, and [refreshAuthentication] throws [StateError] without writing a
+  /// frame (a `REFRESH` would close the session `protocol-violation`, OT-SES-250). The server must
+  /// allow anonymous sessions; every `OPEN` in one is 401 `unauthenticated` until the catalog can mark
+  /// an operation anonymous.
   factory SessionClient({
     required DuplexSession transport,
     required SessionClientOptions options,
-    required AccessTokenProvider tokens,
+    required AccessTokenProvider? tokens,
   }) {
     options.validate();
     return SessionClient._(transport, options, tokens);
@@ -73,7 +79,7 @@ final class SessionClient {
 
   final DuplexSession _transport;
   final SessionClientOptions _options;
-  final AccessTokenProvider _tokens;
+  final AccessTokenProvider? _tokens;
   final _controlWrite = _Mutex();
   final _refreshGate = _Mutex();
   final Completer<void> _abort = Completer<void>();
@@ -128,7 +134,8 @@ final class SessionClient {
       ),
     );
     await _writeControl(hello);
-    final token = await _tokens(false);
+    final tokens = _tokens;
+    final token = tokens == null ? null : await tokens(false);
     _lastToken = token;
     final authenticate = FrameBytes.encodePayload(
       FrameType.authenticate,
@@ -185,7 +192,13 @@ final class SessionClient {
   /// Throws [AuthenticationRefreshFailed] when the server refuses the refresh or the token provider
   /// returns the same token twice, and [SessionCancelled] when the session has ended or ends
   /// before `REFRESHED` arrives (a close by the server, a close by this client, or [dispose]).
+  /// Throws [StateError] in an anonymous session (no token provider), without writing a frame.
   Future<Duration> refreshAuthentication() => _refreshGate.run(() async {
+    if (_tokens == null) {
+      throw StateError(
+        'An anonymous session cannot be refreshed (OT-SES-250): there is no token provider.',
+      );
+    }
     if (_controlEnded || _stopping || _abort.isCompleted) {
       throw const SessionCancelled();
     }
@@ -216,7 +229,8 @@ final class SessionClient {
     return stream;
   }
 
-  /// Opens `<hub>/client`, writes `END`, and reads the server's pushes (OT-SES-610).
+  /// Opens `<hub>/client`, writes `END`, finishes the client direction (OT-SES-330), and reads the
+  /// server's pushes (OT-SES-610).
   ///
   /// [pushOperations] are the `push` keys of that hub. Any other `PUSH` resets `frame-error`.
   Future<SessionClientChannel> openClientChannel(
@@ -225,6 +239,7 @@ final class SessionClient {
   ) async {
     final stream = await openCall(Open(operationKey, const []));
     await stream.write(FrameBytes.encode(SessionFrame.end));
+    await stream.finish();
     return SessionClientChannel(
       stream: stream,
       codec: _transport.codec,
@@ -331,7 +346,7 @@ final class SessionClient {
     }
     if (value.title != 'subject-changed') {
       _refusalCount++;
-      if (_options.enableAutoRefresh) {
+      if (_options.enableAutoRefresh && _tokens != null) {
         _schedule(RefreshSchedule.backoff(_refusalCount));
       }
     }
@@ -346,7 +361,7 @@ final class SessionClient {
 
   void _applyLifetime(int microseconds) {
     lifetime = Duration(microseconds: microseconds);
-    if (_options.enableAutoRefresh) {
+    if (_options.enableAutoRefresh && _tokens != null) {
       _schedule(
         RefreshSchedule.delay(lifetime!, _options.refreshBeforeExpiration),
       );
@@ -372,9 +387,10 @@ final class SessionClient {
   }
 
   Future<void> _sendRefresh() async {
-    var token = await _tokens(_forceNext);
+    final tokens = _tokens!;
+    var token = await tokens(_forceNext);
     if (token == _lastToken) {
-      token = await _tokens(true);
+      token = await tokens(true);
     }
     if (token == _lastToken) {
       throw const AuthenticationRefreshFailed.duplicateToken();

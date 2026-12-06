@@ -213,6 +213,28 @@ void main() {
     expect(authenticated?.type, FrameType.authenticated);
   });
 
+  test('OT-SES-223 the read made while authentication is held is the next control read', () async {
+    final hold = Completer<void>();
+    late final _ReadCountingSession counting;
+    final harness = SessionHarness.create(
+      holdAuthentication: hold.future,
+      wrapServer: (server) => counting = _ReadCountingSession(server),
+    );
+    addTearDown(harness.dispose);
+    harness.server.start();
+    await harness.writeHello();
+    await harness.writeAuthenticate('member');
+    expect((await harness.readControl())?.type, FrameType.hello);
+    await pump();
+    hold.complete();
+    expect((await harness.readControl())?.type, FrameType.authenticated);
+    await pump();
+    harness.time.advance(const Duration(seconds: 150));
+    await harness.writeRefresh('member-renewed');
+    expect((await harness.readControl())?.type, FrameType.refreshed);
+    expect(counting.mostPendingReads, 1);
+  });
+
   test('OT-SES-020 datagram closes protocol-violation', () async {
     final harness = SessionHarness.startReady();
     addTearDown(harness.dispose);
@@ -317,4 +339,89 @@ void main() {
     expect(harness.readProblem(problem!).status, 401);
     await harness.waitClosed(SessionCloseCode.unauthenticated);
   });
+}
+
+/// A server session whose control stream counts the reads that have not completed.
+final class _ReadCountingSession implements DuplexSession {
+  _ReadCountingSession(this._inner)
+    : _control = _ReadCountingStream(_inner.control);
+
+  final DuplexSession _inner;
+  final _ReadCountingStream _control;
+
+  /// The most control reads that were pending at once.
+  int get mostPendingReads => _control.most;
+
+  @override
+  SessionTransportKind get transport => _inner.transport;
+
+  @override
+  SessionCodecKind get codec => _inner.codec;
+
+  @override
+  DuplexStream get control => _control;
+
+  @override
+  Future<DuplexStream> openStream() => _inner.openStream();
+
+  @override
+  Stream<DuplexStream> acceptStreams() => _inner.acceptStreams();
+
+  @override
+  Future<void> sendDatagram(Uint8List payload) => _inner.sendDatagram(payload);
+
+  @override
+  Stream<Uint8List> get datagrams => _inner.datagrams;
+
+  @override
+  Future<void> close(SessionCloseCode code) => _inner.close(code);
+
+  @override
+  SessionCloseCode? get closeCode => _inner.closeCode;
+
+  @override
+  Future<void> get whenClosed => _inner.whenClosed;
+
+  @override
+  void cancelPending() => _inner.cancelPending();
+}
+
+final class _ReadCountingStream implements DuplexStream {
+  _ReadCountingStream(this._inner);
+
+  final DuplexStream _inner;
+  int _pending = 0;
+  int most = 0;
+
+  @override
+  Future<Uint8List?> read() async {
+    _pending++;
+    if (_pending > most) {
+      most = _pending;
+    }
+    try {
+      return await _inner.read();
+    } finally {
+      _pending--;
+    }
+  }
+
+  @override
+  Future<void> write(
+    Uint8List frame, {
+    bool terminal = false,
+    Future<void>? abandon,
+  }) => _inner.write(frame, terminal: terminal, abandon: abandon);
+
+  @override
+  void cancelRead() => _inner.cancelRead();
+
+  @override
+  Future<void> finish() => _inner.finish();
+
+  @override
+  Future<void> reset(StreamResetCode code) => _inner.reset(code);
+
+  @override
+  StreamResetCode? get peerReset => _inner.peerReset;
 }

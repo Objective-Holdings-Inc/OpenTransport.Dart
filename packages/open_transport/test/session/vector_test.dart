@@ -383,7 +383,19 @@ SlotValue _readSlot(SlotKind kind, Object? member) {
       return DateSlotValue(LocalDate.parse(member! as String));
     case SlotKind.string:
       return StringSlotValue(member! as String);
-    case _:
+    // Listed one by one, so a new kind is a compile error here, not a failure at run time (issue 54).
+    case SlotKind.boolean ||
+        SlotKind.int8 ||
+        SlotKind.int16 ||
+        SlotKind.int64 ||
+        SlotKind.int128 ||
+        SlotKind.uint8 ||
+        SlotKind.uint16 ||
+        SlotKind.uint32 ||
+        SlotKind.uint64 ||
+        SlotKind.uint128 ||
+        SlotKind.time ||
+        SlotKind.dateTime:
       throw StateError('no OPEN vector has a ${kind.name} parameter');
   }
 }

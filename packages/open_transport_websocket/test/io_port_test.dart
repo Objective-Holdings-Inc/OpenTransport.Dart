@@ -78,6 +78,8 @@ Future<List<Object>> _uncaught(Future<void> Function() body) async {
 }
 
 void main() {
+  _connectFailures();
+
   test('a ping flood from a peer that stops reading holds one pong, then the latest is answered', () async {
     final channel = FakeChannel();
     final port = IoWebSocketPort(channel, Random(1));
@@ -103,6 +105,36 @@ void main() {
     expect(_unmask(last), [(pings - 1) >> 8 & 0xFF, (pings - 1) & 0xFF]);
     await port.close(null, '');
     await events.cancel();
+  });
+
+  group('the answer to a peer close echoes only a code that may be sent (RFC 6455 7.4.1)', () {
+    for (final (code, echoed) in [
+      (4003, 4003),
+      (1000, 1000),
+      (3000, 3000),
+      (1005, null),
+      (1006, null),
+      (1015, null),
+      (999, null),
+      (1016, null),
+      (5000, null),
+    ]) {
+      test('$code is answered with ${echoed ?? 'no status code'}', () async {
+        final channel = FakeChannel();
+        final port = IoWebSocketPort(channel, Random(1));
+        final events = port.events.listen((_) {});
+        channel.receive(_close(code, 'x'));
+        await _pump();
+        final answer = _unmask(channel.added.single);
+        expect(channel.added.single[0], 0x88);
+        if (echoed == null) {
+          expect(answer, isEmpty);
+        } else {
+          expect((answer[0] << 8) | answer[1], echoed);
+        }
+        await events.cancel();
+      });
+    }
   });
 
   group('a write the session makes itself never fails unobserved', () {
@@ -159,5 +191,24 @@ void main() {
       expect(errors, isEmpty);
       expect(duplex.closeCode, SessionCloseCode.done);
     });
+  });
+}
+
+void _connectFailures() {
+  test('a connection that fails is WebSocketConnectException with no status, not a SocketException', () async {
+    await expectLater(
+      connectWebSocketSession(
+        url: Uri.parse('wss://no-such-host.invalid/desk-ws'),
+        codec: SessionCodecKind.messagePack,
+        connectTimeout: const Duration(seconds: 10),
+      ),
+      throwsA(
+        isA<WebSocketConnectException>().having(
+          (e) => e.status,
+          'status',
+          isNull,
+        ),
+      ),
+    );
   });
 }

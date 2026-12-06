@@ -22,6 +22,9 @@ final class MemoryPort implements WebSocketPort {
   /// The close frames the client sent: the code (null for no status code) and the reason.
   final List<(int?, String)> closes = [];
 
+  /// When set, a send waits for it: a socket the peer has stopped reading.
+  Completer<void>? stall;
+
   @override
   Stream<WebSocketEvent> get events => _events.stream;
 
@@ -29,6 +32,10 @@ final class MemoryPort implements WebSocketPort {
   Future<void> send(Uint8List message) async {
     if (closes.isNotEmpty || _events.isClosed) {
       throw const WebSocketSendFailed('the connection is closed');
+    }
+    final stall = this.stall;
+    if (stall != null) {
+      await stall.future;
     }
     _sent.add(Uint8List.fromList(message));
     final arrived = _arrived;

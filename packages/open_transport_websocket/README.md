@@ -59,12 +59,12 @@ The receive buffers are capped (OT-SES-930). A stream may hold at most the messa
 
 The server pings at least every 15 s. The client answers pings with pongs and sends no ping itself (OT-SES-940). At
 most one pong waits for the transport: pings that arrive meanwhile are answered once, with the payload of the
-most recent (RFC 6455 section 5.5.3), so a peer that floods pings and stops reading holds one pong. Anything received counts as activity: a message, a ping or a pong. A session that has received
-nothing for 30 s closes the connection with a close frame that carries no status code, and reports
-`going-away`. The `clock` argument times that silence, so a test can advance it.
+most recent (RFC 6455 section 5.5.3), so a peer that floods pings and stops reading holds one pong. Anything
+received counts as activity: a message, a ping or a pong. A session that has received nothing for 30 s closes
+the connection with a close frame that carries no status code, and reports `going-away`. The `clock` argument times that silence, so a test can advance it.
 
 A session close sends 1000 `done`, or 4001 to 4009 with the code's name as the reason (section 4.7). A peer
-close is mapped by `mapWebSocketClose`:
+close is mapped onto a session close code:
 
 - a close with no status code, or a connection that ends with no close frame, is `going-away`;
 - a table code whose reason is that code's name is that code;
@@ -72,16 +72,17 @@ close is mapped by `mapWebSocketClose`:
 
 ## Browser limits
 
-`connectWebSocketSession` needs `dart:io`. A page binds a session with `bindWebSocketSession` over a
-`WebSocketPort` that wraps the browser `WebSocket`. That port is issue #66. The browser API imposes these
-limits:
+In a page `connectWebSocketSession` opens the browser `WebSocket` (`package:web`, `binaryType` `arraybuffer`)
+and binds it through `BrowserWebSocketPort`, the same session binding as the native client. The browser API
+imposes these limits:
 
 | Need | Browser `WebSocket` API | Consequence |
 | --- | --- | --- |
 | Request headers | None can be set; the browser sends its own `Origin` | Only the protocol tokens go into the upgrade. The server checks the browser's `Origin` against its allow list (OT-SES-012). |
 | Ping and pong (OT-SES-940) | The browser answers pings itself and never shows a ping or a pong to the page; there is no ping API | `observesControlFrames` is false, so the 30 s silence close is not armed: a page cannot tell an idle session that the server's pings keep alive from a silent peer. The server's own silence close and TCP still end a dead connection. |
 | A close with no status code | `close()` with no arguments sends one. The page reads 1005 for a received close with no status and 1006 for a connection that ended without one | The port reports both as "no status", which is `going-away`; neither is read as a code the table does not hold. |
-| The status of a refused upgrade | Hidden: the page gets `error` and a close with 1006 | A refusal has no `status` in the browser. |
+| The status of a refused upgrade | Hidden: the page gets `error` and a close with 1006 | `connectWebSocketSession` throws `WebSocketConnectException` with a null `status`. |
+| Backpressure | Only `bufferedAmount`; `send` never waits | `send` returns once the browser queued the bytes. The port does not judge `bufferedAmount`, so what a page queues to send is not bounded by the session budget. |
 
 ## Tests
 

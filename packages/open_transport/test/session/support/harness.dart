@@ -132,6 +132,8 @@ final class SessionHarness {
     SessionTransportKind transport = SessionTransportKind.webTransport,
     SessionCodecKind codec = SessionCodecKind.messagePack,
     void Function(SessionPrincipal principal)? onCredentialRefreshed,
+    void Function(Object error, StackTrace stackTrace)? onHostFault,
+    bool allowAnonymous = false,
     CredentialValidator? validator,
     OperationHandler? handler,
     OperationCatalog? catalog,
@@ -148,6 +150,8 @@ final class SessionHarness {
       transport: transport,
       codec: codec,
       onCredentialRefreshed: onCredentialRefreshed,
+      onHostFault: onHostFault,
+      allowAnonymous: allowAnonymous,
       validator: validator,
       handler: handler,
       catalog: catalog,
@@ -159,12 +163,18 @@ final class SessionHarness {
   }
 
   /// Builds a harness without starting [SessionServer.run].
+  ///
+  /// [wrapServer] wraps the server side of the pair, for a test that observes what the server does
+  /// with its transport.
   static SessionHarness create({
+    DuplexSession Function(DuplexSession server)? wrapServer,
     RefreshPolicy? policy,
     Future<void>? holdAuthentication,
     SessionTransportKind transport = SessionTransportKind.webTransport,
     SessionCodecKind codec = SessionCodecKind.messagePack,
     void Function(SessionPrincipal principal)? onCredentialRefreshed,
+    void Function(Object error, StackTrace stackTrace)? onHostFault,
+    bool allowAnonymous = false,
     CredentialValidator? validator,
     OperationHandler? handler,
     OperationCatalog? catalog,
@@ -183,11 +193,13 @@ final class SessionHarness {
       refreshPolicy: policy ?? DefaultRefreshPolicy.instance,
       holdAuthentication: holdAuthentication,
       onCredentialRefreshed: onCredentialRefreshed,
+      onHostFault: onHostFault,
+      allowAnonymous: allowAnonymous,
       idleTimeout: idleTimeout,
       keepAliveInterval: keepAliveInterval,
     );
     final server = SessionServer(
-      transport: duplex.server,
+      transport: wrapServer == null ? duplex.server : wrapServer(duplex.server),
       options: options,
       validator: validator ?? FixtureValidator(),
       catalog: catalog ?? DeskCatalog(),
@@ -220,8 +232,8 @@ final class SessionHarness {
         ProtocolCodec.writeRefresh(duplex.client.codec, Refresh(token), take),
   );
 
-  /// Completes the handshake and returns `AUTHENTICATED`.
-  Future<SessionFrame> handshake({String token = 'member'}) async {
+  /// Completes the handshake and returns `AUTHENTICATED`. A null [token] is an anonymous session.
+  Future<SessionFrame> handshake({String? token = 'member'}) async {
     await writeHello();
     await writeAuthenticate(token);
     final hello = await readControl();

@@ -74,9 +74,11 @@ final class SessionServer {
   SessionTimer? _handshakeTimer;
   SessionTimer? _expiryTimer;
   Future<void>? _run;
+  Future<Uint8List?>? _pendingControlRead;
   bool _stopping = false;
 
-  /// The principal after a successful `AUTHENTICATE` or `REFRESH`.
+  /// The principal after a successful `AUTHENTICATE` or `REFRESH`; null before readiness and in an
+  /// anonymous session (OT-SES-226).
   SessionPrincipal? get principal => _principal;
 
   /// The capped credential expiry, or null before readiness.
@@ -242,22 +244,28 @@ final class SessionServer {
         return;
       }
       final now = _options.clock.utcNow;
-      final validation = await _validate(
-        token,
-        now,
-        deadlineAt: _handshakeDeadlineAt,
-        handshake: true,
-      );
-      if (validation == null) {
+      // OT-SES-226: a null token is never validated, so nothing a validator returns can become the
+      // principal of a session without a token. The anonymous session has no principal and lasts the
+      // credential cap.
+      final CredentialValidation? validation = token == null
+          ? null
+          : await _validate(
+              token,
+              now,
+              deadlineAt: _handshakeDeadlineAt,
+              handshake: true,
+            );
+      if (token != null && (validation == null || _closing || _stopping)) {
         return;
       }
-      if (!validation.accepted || validation.principal == null) {
+      if (validation != null &&
+          (!validation.accepted || validation.principal == null)) {
         await _refuseAuthenticate();
         return;
       }
       final expiry = CredentialExpiry.cap(
         now,
-        validation.expiry,
+        validation?.expiry,
         _options.maximumCredentialLifetime,
       );
       if (!CredentialExpiry.isLaterThan(expiry, now)) {
@@ -308,7 +316,7 @@ final class SessionServer {
         await _refuseAuthenticate();
         return;
       }
-      _principal = validation.principal;
+      _principal = validation?.principal;
       _expiry = expiry;
       _anonymous = token == null;
       _ready = true;
@@ -421,20 +429,12 @@ final class SessionServer {
       await _writeProblem(ProblemCodes.staleCredential);
       return;
     }
-    final bool policyOk;
-    try {
-      policyOk = _options.refreshPolicy.accept(current, incoming);
-    } on Object {
-      // OT-SES-261: a throwing policy is the same close as a throwing validator, with no `PROBLEM`.
-      if (!_closing && !_stopping) {
-        await _close(SessionCloseCode.internalError);
-      }
-      return;
-    }
-    // The policy is synchronous: a policy that blocks cannot be interrupted on one isolate, but
-    // its answer is discarded when the deadline passed while it ran (OT-SES-261).
-    if (!_closing && !_stopping && _isPast(deadlineAt)) {
-      await _close(SessionCloseCode.internalError);
+    final policyOk = await _bounded(
+      () => _options.refreshPolicy.accept(current, incoming),
+      deadlineAt: deadlineAt,
+      handshake: false,
+    );
+    if (policyOk == null) {
       return;
     }
     if (!policyOk) {
@@ -547,7 +547,31 @@ final class SessionServer {
   Future<void> _runOperation(DuplexStream stream) async {
     _LiveStream? live;
     try {
-      final raw = await stream.read();
+      // Section 12: `OPEN` within 10 s of the stream opening, else reset `timeout`, which releases
+      // the slot of the concurrent cap.
+      final late = Completer<void>();
+      final timer = _options.clock.schedule(
+        const Duration(seconds: SessionLimits.openDeadlineSeconds),
+        () {
+          if (!late.isCompleted) {
+            late.complete();
+          }
+        },
+      );
+      final Object? first;
+      try {
+        first = await Future.any<Object?>([
+          stream.read(),
+          late.future.then<Object?>((_) => const _TimeoutMark()),
+        ]);
+      } finally {
+        timer.cancel();
+      }
+      if (first is _TimeoutMark) {
+        await stream.reset(StreamResetCode.timeout);
+        return;
+      }
+      final raw = first as Uint8List?;
       if (raw == null || raw.isEmpty) {
         await stream.reset(StreamResetCode.frameError);
         return;
@@ -630,7 +654,18 @@ final class SessionServer {
         await call.writeEnd();
         return;
       }
-      await handler.handle(call);
+      try {
+        await handler.handle(call);
+      } on SessionCancelled {
+        rethrow;
+      } on Object catch (error, stackTrace) {
+        // OT-SES-410: a failed handler ends the call with 500 `internal-error` and the code name only;
+        // what it threw goes to the host's log, never to the wire.
+        _options.onHostFault?.call(error, stackTrace);
+        if (stream.peerReset == null && !_closing && !_stopping) {
+          await call.writeProblem(ProblemCodes.internalError);
+        }
+      }
     } on SessionCancelled {
       // The session is closing or the call was demoted.
     } on StateError {
@@ -665,52 +700,63 @@ final class SessionServer {
     await stream.finish();
   }
 
-  /// Validates a token inside its deadline: the end of the handshake budget for `AUTHENTICATE`
-  /// (OT-SES-227, the handshake timer of OT-SES-222, not a second timer), `refreshValidationDeadline`
-  /// from the start of the validation for `REFRESH` (OT-SES-261). Returns null when the session
-  /// closed here or is already closing: the deadline passed or the validator failed, so the session
-  /// closes `internal-error` with no `PROBLEM`, and a result that completes later is dropped (the
-  /// validator future is still listened to, so a late error is observed).
+  /// Validates a token inside its deadline: see [_bounded].
+  Future<CredentialValidation?> _validate(
+    String token,
+    DateTime now, {
+    required DateTime deadlineAt,
+    required bool handshake,
+  }) => _bounded(
+    () => _validator.validate(token, now),
+    deadlineAt: deadlineAt,
+    handshake: handshake,
+  );
+
+  /// Runs one host hook of a credential check (the validator, or the refresh policy) inside its
+  /// deadline: the end of the handshake budget for `AUTHENTICATE` (OT-SES-227, the handshake timer
+  /// of OT-SES-222, not a second timer), and for `REFRESH` the one deadline of OT-SES-261 counted
+  /// from the start of the validation, which the validator and the policy share. Returns null when
+  /// the session closed here or is already closing: the deadline passed or the hook failed, so the
+  /// session closes `internal-error` with no `PROBLEM`, and a result that completes later is dropped
+  /// (the hook's future is still listened to, so a late error is observed, not left unhandled). A
+  /// fault is reported to [SessionOptions.onHostFault]; nothing of it reaches the wire.
   ///
-  /// A validator that blocks its caller cannot be interrupted on one isolate, and its result then
+  /// A hook that blocks its caller cannot be interrupted on one isolate, and its result then
   /// arrives before any timer can run. The result is judged against [deadlineAt] on the clock, so
   /// a result that arrives at or after the deadline is discarded all the same.
-  Future<CredentialValidation?> _validate(
-    String? token,
-    DateTime now, {
+  Future<T?> _bounded<T extends Object>(
+    FutureOr<T> Function() hook, {
     required DateTime deadlineAt,
     required bool handshake,
   }) async {
     final timeout = Completer<void>();
+    final remaining = deadlineAt.difference(_options.clock.utcNow);
     final timer = handshake
         ? null
-        : _options.clock.schedule(_options.refreshValidationDeadline, () {
-            if (!timeout.isCompleted) {
-              timeout.complete();
-            }
-          });
+        : _options.clock.schedule(
+            remaining > Duration.zero ? remaining : Duration.zero,
+            () {
+              if (!timeout.isCompleted) {
+                timeout.complete();
+              }
+            },
+          );
     try {
-      // Any failure of the validator, a `SessionCancelled` of its own included, is a fault of the
-      // validation, not a stop of this session.
-      Future<Object?> validating;
-      try {
-        validating = _validator
-            .validate(token, now)
-            .then<Object?>(
-              (validation) => validation,
-              onError: (Object _) => const _ValidatorFault(),
-            );
-      } on Object {
-        validating = Future<Object?>.value(const _ValidatorFault());
-      }
+      // Any failure of the hook, a `SessionCancelled` of its own included, is a fault of the
+      // check, not a stop of this session. `Future.sync` turns a synchronous throw into the same.
+      final judging = Future<T>.sync(hook)
+          .then<Object?>((value) => value, onError: _HostFault.new);
       final futures = <Future<Object?>>[
-        validating,
+        judging,
         _abort.future.then<Object?>((_) => const _AbortMark()),
       ];
       if (!handshake) {
         futures.add(timeout.future.then<Object?>((_) => const _TimeoutMark()));
       }
       final winner = await Future.any(futures);
+      if (winner is _HostFault) {
+        _options.onHostFault?.call(winner.error, winner.stackTrace);
+      }
       if (_closing || _stopping) {
         return null;
       }
@@ -718,14 +764,14 @@ final class SessionServer {
           winner is _TimeoutMark ||
           _isPast(deadlineAt) ||
           (handshake && _handshakeTimedOut);
-      if (expired || winner is _ValidatorFault) {
+      if (expired || winner is _HostFault) {
         await _close(SessionCloseCode.internalError);
         return null;
       }
       if (winner is _AbortMark) {
         throw const SessionCancelled();
       }
-      return winner as CredentialValidation;
+      return winner as T;
     } finally {
       timer?.cancel();
     }
@@ -755,8 +801,30 @@ final class SessionServer {
     return _controlWrite.run(() => _transport.control.write(frame));
   }
 
-  Future<SessionFrame?> _readControl() async {
+  /// The control read in flight. A read that a race abandoned (the peek of a held authentication) is
+  /// the next reader's read, so at most one control read is pending and no frame goes to a reader
+  /// nobody awaits (issue 15).
+  Future<Uint8List?> _controlBytes() {
+    final pending = _pendingControlRead;
+    if (pending != null) {
+      return pending;
+    }
     final read = _transport.control.read();
+    _pendingControlRead = read;
+    void done() {
+      if (identical(_pendingControlRead, read)) {
+        _pendingControlRead = null;
+      }
+    }
+
+    // Registered before any reader, so the slot is clear when a reader sees the result. The error
+    // itself reaches the reader that awaits [read].
+    read.then<void>((_) => done(), onError: (Object _) => done());
+    return read;
+  }
+
+  Future<SessionFrame?> _readControl() async {
+    final read = _controlBytes();
     final winner = await Future.any<Object?>([
       _abort.future.then<Object?>((_) => const _AbortMark()),
       read.then<Object?>((value) => value ?? const _EmptyControl()),
@@ -771,7 +839,7 @@ final class SessionServer {
   }
 
   Future<SessionFrame?> _readControlForPeek(Completer<void> peekAbort) async {
-    final read = _transport.control.read();
+    final read = _controlBytes();
     final winner = await Future.any<Object?>([
       peekAbort.future.then<Object?>((_) => const _AbortMark()),
       _abort.future.then<Object?>((_) => const _AbortMark()),
@@ -875,9 +943,12 @@ final class _TimeoutMark {
   const _TimeoutMark();
 }
 
-/// The validator threw or failed, with any error.
-final class _ValidatorFault {
-  const _ValidatorFault();
+/// A host hook threw or failed.
+final class _HostFault {
+  const _HostFault(this.error, this.stackTrace);
+
+  final Object error;
+  final StackTrace stackTrace;
 }
 
 final class _ServerMutex {

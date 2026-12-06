@@ -175,8 +175,8 @@ void main() {
   );
 
   test('a map with uuid keys is written in the order of the 16 bytes, not of the text', () {
-    // `B0...` sorts before `a0...` as text and after it by its bytes.
-    final upper = UuidValue.fromString('b0000000-0000-0000-0000-000000000000');
+    // `B0...` sorts before `a0...` as text and after it by its bytes (issue 3): the key is held upper case.
+    const upper = UuidValue.raw('B0000000-0000-0000-0000-000000000000');
     final lower = UuidValue.fromString('a0000000-0000-0000-0000-000000000000');
     final value = Containers(
       blobs: {},
@@ -195,8 +195,14 @@ void main() {
     expect(ContainersCodec.writeJson(writer, value), WireReason.none);
     final text = writer.toText();
     expect(text.indexOf('a0000000'), lessThan(text.indexOf('b0000000')));
+    // A read gives the canonical lower-case key, so the round trip is of the canonical value.
     roundTrip(
-      value,
+      value.copyWith(
+        owners: {
+          UuidValue.fromString('b0000000-0000-0000-0000-000000000000'): 'upper',
+          lower: 'lower',
+        },
+      ),
       writeJson: ContainersCodec.writeJson,
       readJson: ContainersCodec.readJson,
       writeMessagePack: ContainersCodec.writeMessagePack,
@@ -448,6 +454,42 @@ void main() {
       expect(copy.labels, containers.labels);
       expect(() => copy.names.add('x'), throwsUnsupportedError);
     });
+  });
+
+  test('a decimal128 member, a nullable one and a list keep the cohort on both wires: 1.50 is not 1.5', () {
+    final wide = Decimal128.parse('1.50');
+    final narrow = Decimal128.parse('1.5');
+    final value = Money(
+      amount: wide,
+      amounts: [narrow, wide, Decimal128.parse('1E+3')],
+      fee: Decimal32.parse('0.10'),
+      maybeAmount: wide,
+      rate: Decimal64.parse('2.500'),
+      ratio: 0.5,
+    );
+    final json = JsonWriter();
+    expect(MoneyCodec.writeJson(json, value), WireReason.none);
+    expect(json.toText(), contains('1.50'));
+    final fromJson = MoneyCodec.readJson(JsonReader(json.toBytes()))!;
+    final msgPack = MessagePackWriter();
+    expect(MoneyCodec.writeMessagePack(msgPack, value), WireReason.none);
+    final fromMsgPack = MoneyCodec.readMessagePack(
+      MessagePackReader(msgPack.toBytes()),
+    )!;
+    for (final read in [fromJson, fromMsgPack]) {
+      expect(read.amount.sameDatum(wide), isTrue);
+      expect(read.maybeAmount!.sameDatum(wide), isTrue);
+      expect(read.amounts[0].sameDatum(narrow), isTrue);
+      expect(read.amounts[1].sameDatum(wide), isTrue);
+      expect(read.amounts[2].toString(), '1E+3');
+    }
+    final absent = value.copyWith(maybeAmount: null);
+    final nullJson = JsonWriter();
+    expect(MoneyCodec.writeJson(nullJson, absent), WireReason.none);
+    expect(
+      MoneyCodec.readJson(JsonReader(nullJson.toBytes()))!.maybeAmount,
+      isNull,
+    );
   });
 
   test('equality compares members, collections by their items, and hashCode follows', () {

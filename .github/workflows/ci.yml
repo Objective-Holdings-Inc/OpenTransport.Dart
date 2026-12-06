@@ -73,3 +73,16 @@ jobs:
       - name: Documentation of the WebSocket package
         working-directory: packages/open_transport_websocket
         run: dart doc --validate-links
+      # The offline tests of the native package: the fake layer, and the real library's handle and token
+      # accounting, which builds the Rust core through hook/build.dart. The live test needs the Notes host
+      # of the private OpenTransport.NET repository and runs locally (AGENTS.md, Commands).
+      - name: Test the native package offline
+        if: ${{ matrix.os == 'ubuntu-latest' }}
+        working-directory: packages/open_transport_native
+        run: |
+          dart test test/native_duplex_test.dart test/base_address_test.dart
+          dart test test/handle_accounting_test.dart
+      - name: Test the native crate
+        if: ${{ matrix.os == 'ubuntu-latest' }}
+        working-directory: packages/open_transport_native/native
+        run: cargo test

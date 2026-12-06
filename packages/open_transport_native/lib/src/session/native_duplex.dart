@@ -705,7 +705,9 @@ final class _NativeStream implements DuplexStream, Finalizable {
     _session._transport.finish(_handle);
   }
 
-  /// Resets and frees the stream once. A later call returns the first call's outcome.
+  /// Resets and frees the stream once. A later call returns the first call's outcome, whatever its
+  /// [code]: only the first code goes on the wire, and a failed first reset fails every later call with
+  /// the same error, with no second native call.
   ///
   /// A stream its session already released is gone in the core: no native call is made for it.
   @override

@@ -1159,11 +1159,17 @@ final class SerializationRefused extends MappingHook {
               : 'Creates a `${d.name}`; every member is required.',
         ),
       );
-    final params = [
+    // Every required parameter before every defaulted one (`always_put_required_named_parameters_first`),
+    // each group in wire order: inherited members, then own members by position (issue 28).
+    final ordered = [
       for (final m in inherited)
         _ctorParam(m.decl, inherited: true, memberType: memberType),
       for (final m in own)
         _ctorParam(m, inherited: false, memberType: memberType),
+    ];
+    final params = [
+      ...ordered.where((p) => p.startsWith('required ')),
+      ...ordered.where((p) => !p.startsWith('required ')),
     ];
     final initializers = [
       for (final m in own)

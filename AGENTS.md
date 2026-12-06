@@ -3,6 +3,8 @@
 This is the binding contract for everyone working in this repository, human or agent. Closer files
 win on detail; nothing here is weakened by a child file.
 
+YOU MUST follow Karpathy guidelines. It is not negotiable.
+
 ## NO HACKS (binding, not negotiable)
 
 Hacks are never allowed. If you cannot fix the actual problem, stop and report the full story to
@@ -52,7 +54,9 @@ repository must reproduce.
    on dart2wasm.
 8. **Naming and style.** Dart effective style: `UpperCamelCase` types, `lowerCamelCase` members,
    locals and constants, `snake_case` file names. `dart format` formats. Every public member is
-   documented. Warnings and infos are errors (`dart analyze --fatal-infos`).
+   documented. Warnings and infos are errors (`dart analyze --fatal-infos`). The lint set is
+   `package:lints/recommended.yaml` with `strict-casts`, not `flutter_lints`: these packages are
+   plain Dart libraries, not a Flutter app (a recorded exception to the app lint set).
 9. **No product, tenant or personal names** in files, tests or commit messages
    (`dotnet Scripts/BannedTerms.cs`; the pattern comes from `OT_BANNED_TERMS`).
 10. **No secrets** in the repository, ever. Registry keys live in repository secrets that the owner
@@ -106,9 +110,9 @@ to read the private OpenTransport.NET repository.
 (`test/conformance_test.dart`) need the Notes sample of OpenTransport.NET, built and named by
 `OT_NOTES_HOST`, and `OT_NATIVE_CONFORMANCE=1`. They are the only proof that a session dropped without
 `close` is released by its finalizer against a real session. Without the variables they report skipped,
-and a run that skipped them is not a pass for this package. CI runs none of the `open_transport_native`
-tests and does not build its Rust core, so every proof for that package is a local run; the crate's own
-tests are `cargo test` in `packages/open_transport_native/native`.
+and a run that skipped them is not a pass for this package. CI (on Linux, when Actions are on) runs the
+offline tests of `open_transport_native`, which build its Rust core, and `cargo test` in
+`packages/open_transport_native/native`; the live test stays a local run.
 
 Heavy jobs (a `dart2wasm` or `dart compile` build, a browser test) run one at a time per agent and
 go through the machine's slot runner where there is one. Build outputs never go to `/tmp`.
@@ -117,8 +121,9 @@ go through the machine's slot runner where there is one. Build outputs never go 
 
 Internal and agent-driven: a quality review (`ot-review-quality`) and a security review
 (`ot-review-security`, on a different and stronger model) per PR; ledgers are posted as COMMENT
-reviews. No GitHub review bot, no Copilot review. A change merges after green local gates and an
-APPROVE ledger.
+reviews. No GitHub review bot, no Copilot review. Round 1 is a full review, round 2 re-checks the
+fixes, after that only blockers hold a merge and everything else becomes an issue. A change merges
+after green local gates and an APPROVE ledger.
 
 ## Process hygiene
 

@@ -27,6 +27,7 @@ final class DeskClient {
       ),
     );
     await stream.write(FrameBytes.encode(SessionFrame.end));
+    await stream.finish();
     return _readUnary(session, stream, _readJson);
   }
 }

@@ -2,6 +2,27 @@
 
 ## 0.1.0
 
+- The browser port (issue 66): in a page `connectWebSocketSession` opens the browser `WebSocket` (`package:web`)
+  and binds it through `BrowserWebSocketPort`, the same session binding as the native client. The page never sees a
+  ping, so the 30 s silence close is not armed; a close the page reads as 1005 or 1006 is a close with no status
+  code (`going-away`); `close` with no code calls `close()` with no arguments; a refused upgrade throws
+  `WebSocketConnectException` with no status. `send` does not wait on `bufferedAmount` (documented in the README).
+
+- Hardening from the PR 67 reviews (issues 68, 69, 70). A peer `RESET` on a stream whose peer direction had not ended gives the bytes the stream held back to
+  the session budget; when the peer's terminal frame is already queued (a `PROBLEM` before `RESET` `cancel`,
+  OT-SES-332, or before `RESET` `too-large`, OT-SES-340), the queue is kept and reads drain it, so the `PROBLEM` is
+  read first. A server-to-client frame above the message limit resets its operation stream `too-large` (section
+  12) instead of closing the session. The answer to a peer close echoes only a code an endpoint may send (RFC 6455
+  section 7.4): 1005, 1006, 1015 and codes outside 1000 to 1003, 1007 to 1014 and 3000 to 4999 are answered with no
+  status code. Bytes queued to send now count toward `SessionLimits.sessionBufferedBytes` until the port took them,
+  so the budget matches its documentation (received and queued to send); past it the session closes `overloaded`.
+  `connectWebSocketSession` throws `WebSocketConnectException` (no status) for a connection, TLS or HTTP failure
+  instead of letting `SocketException` or `HandshakeException` escape; `connectTimeout` bounds the whole upgrade,
+  taking over the socket included; the HTTP client is closed on every path. The library exports only its API
+  (`connectWebSocketSession`, `bindWebSocketSession`, the port seam, `WebSocketConnectException`,
+  `WebSocketRefusal`); the RFC 6455 reader and writer and the upgrade judgement are internal.
+  `WebSocketPort.send` documents that it also completes when the port itself ended the connection while it waited.
+
 - The WebSocket fallback of the session (issue 38), the binding of OT-SES-900 to OT-SES-941.
   - `connectWebSocketSession` upgrades over `dart:io` to an injected `ws` or `wss` URL. Its upgrade carries
     no credential and no `Origin`. An answer other than 101 throws `WebSocketConnectException` with the status

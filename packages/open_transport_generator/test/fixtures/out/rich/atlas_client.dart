@@ -34,6 +34,7 @@ final class AtlasClient {
       ),
     );
     await stream.write(FrameBytes.encode(SessionFrame.end));
+    await stream.finish();
     return _readUnary(session, stream, _readJson);
   }
 
@@ -48,24 +49,8 @@ final class AtlasClient {
       ),
     );
     await stream.write(FrameBytes.encode(SessionFrame.end));
+    await stream.finish();
     return _readUnary(session, stream, _readEverything);
-  }
-
-  Future<UuidValue> nextId() async {
-    final stream = await session.openCall(const Open('api/next-id', []));
-    await stream.write(FrameBytes.encode(SessionFrame.end));
-    return _readUnary(session, stream, _readUuid);
-  }
-
-  Future<Moments> measure(Money request) async {
-    final stream = await session.openCall(const Open('api/measure', []));
-    await stream.write(
-      FrameBytes.encode(
-        SessionFrame(FrameType.message, _writeMoney(session.codec, request)),
-      ),
-    );
-    await stream.write(FrameBytes.encode(SessionFrame.end));
-    return _readUnary(session, stream, _readMoments);
   }
 
   Future<Ids> lookup(Ids request) async {
@@ -76,7 +61,27 @@ final class AtlasClient {
       ),
     );
     await stream.write(FrameBytes.encode(SessionFrame.end));
+    await stream.finish();
     return _readUnary(session, stream, _readIds);
+  }
+
+  Future<Moments> measure(Money request) async {
+    final stream = await session.openCall(const Open('api/measure', []));
+    await stream.write(
+      FrameBytes.encode(
+        SessionFrame(FrameType.message, _writeMoney(session.codec, request)),
+      ),
+    );
+    await stream.write(FrameBytes.encode(SessionFrame.end));
+    await stream.finish();
+    return _readUnary(session, stream, _readMoments);
+  }
+
+  Future<UuidValue> nextId() async {
+    final stream = await session.openCall(const Open('api/next-id', []));
+    await stream.write(FrameBytes.encode(SessionFrame.end));
+    await stream.finish();
+    return _readUnary(session, stream, _readUuid);
   }
 
   Future<Sample> tree(Shape request) async {
@@ -87,6 +92,7 @@ final class AtlasClient {
       ),
     );
     await stream.write(FrameBytes.encode(SessionFrame.end));
+    await stream.finish();
     return _readUnary(session, stream, _readSample);
   }
 }

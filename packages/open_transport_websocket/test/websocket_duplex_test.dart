@@ -420,6 +420,210 @@ void main() {
     });
   });
 
+  group('issue 68 and 69: budgets and refusals', () {
+    test('a MESSAGE above the message limit resets that stream too-large; the session stays', () async {
+      await _handshake(port, duplex);
+      final stream = await duplex.openStream();
+      await stream.write(_openBytes());
+      await port.next();
+      port.deliver(
+        WebSocketBinary(
+          WebsocketMessage.write(
+            1,
+            SessionFrame(
+              FrameType.message,
+              Uint8List(SessionLimits.messagePayload + 1),
+            ),
+          ),
+        ),
+      );
+      final reset = await port.next();
+      expect(reset.streamId, 1);
+      expect(reset.frame!.resetCode, StreamResetCode.tooLarge.wire);
+      expect(await stream.read(), isNull);
+      expect(stream.peerReset, isNull);
+      expect(duplex.closeCode, isNull);
+    });
+
+    for (final (status, code) in [
+      (401, StreamResetCode.cancel),
+      (413, StreamResetCode.tooLarge),
+    ]) {
+      test(
+        'a PROBLEM $status then a RESET ${code.reason} before the read: the PROBLEM is read first (OT-SES-332, OT-SES-340)',
+        () async {
+          final stream = await duplex.openStream();
+          await stream.write(_openBytes());
+          await port.next();
+          port
+            ..deliverFrame(
+              1,
+              _payloadFrame(
+                FrameType.problem,
+                (take) => ProtocolCodec.writeProblem(
+                  _codec,
+                  Problem(
+                    status: status,
+                    title: status == 401
+                        ? 'unauthenticated'
+                        : 'payload-too-large',
+                    type: 'https://opentransport.dev/problems/x',
+                  ),
+                  take,
+                ),
+              ),
+            )
+            ..deliverFrame(1, SessionFrame.reset(code));
+          await _pump();
+          final problem = await _read(stream);
+          expect(problem.type, FrameType.problem);
+          expect(
+            ProtocolCodec.readProblem(_codec, problem.payload).value!.status,
+            status,
+          );
+          expect(await stream.read(), isNull);
+          expect(stream.peerReset, code);
+          expect(duplex.closeCode, isNull);
+        },
+      );
+    }
+
+    // Four near-4 MiB streams the client gives up on, then one 4 MiB message: the budget must be whole again.
+    Future<void> expectBudgetReturned(
+      Future<void> Function(int id, DuplexStream stream, Uint8List big) giveUp,
+    ) async {
+      // Below the stream cap with the frames after it, so only the session budget is in play.
+      final big = Uint8List(SessionLimits.messagePayload - 1024);
+      for (var id = 1; id <= 4; id++) {
+        final stream = await duplex.openStream();
+        await stream.write(_openBytes());
+        await port.next();
+        await giveUp(id, stream, big);
+      }
+      final stream = await duplex.openStream();
+      await stream.write(_openBytes());
+      await port.next();
+      port.deliverFrame(5, _frame(FrameType.message, big));
+      await _pump();
+      expect(duplex.closeCode, isNull, reason: 'budget leaked');
+      expect((await _read(stream)).payload.length, big.length);
+    }
+
+    test(
+      'a PROBLEM then RESET that the client resets unread gives its bytes back (round 3)',
+      () => expectBudgetReturned((id, stream, big) async {
+        port
+          ..deliverFrame(id, _frame(FrameType.message, big))
+          ..deliverFrame(
+            id,
+            _payloadFrame(
+              FrameType.problem,
+              (take) => ProtocolCodec.writeProblem(
+                _codec,
+                const Problem(
+                  status: 404,
+                  title: 'not-found',
+                  type: 'https://opentransport.dev/problems/not-found',
+                ),
+                take,
+              ),
+            ),
+          )
+          ..deliverFrame(id, SessionFrame.reset(StreamResetCode.cancel));
+        await _pump();
+        await stream.reset(StreamResetCode.cancel);
+      }),
+    );
+
+    test(
+      'a channel that refuses a frame queued before END and RESET gives the bytes back (round 3)',
+      () => expectBudgetReturned((id, stream, big) async {
+        final channel = SessionClientChannel(
+          stream: stream,
+          codec: _codec,
+          transport: SessionTransportKind.webSocket,
+          pushOperations: const {'v1/items/notify'},
+        );
+        port
+          ..deliverFrame(id, _frame(FrameType.message, Uint8List(1)))
+          ..deliverFrame(id, _frame(FrameType.message, big))
+          ..deliverFrame(id, SessionFrame.end)
+          ..deliverFrame(id, SessionFrame.reset(StreamResetCode.cancel));
+        await _pump();
+        expect((await channel.read()).refused, isTrue);
+      }),
+    );
+
+    test('a peer RESET gives back the bytes its stream held', () async {
+      await _handshake(port, duplex);
+      final big = Uint8List(SessionLimits.messagePayload - 64);
+      for (var id = 1; id <= 4; id++) {
+        final stream = await duplex.openStream();
+        await stream.write(_openBytes());
+        await port.next();
+        port
+          ..deliverFrame(id, _frame(FrameType.message, big))
+          ..deliverFrame(id, SessionFrame.reset(StreamResetCode.cancel));
+        // The client answers RESET cancel: its own direction had not ended (OT-SES-920).
+        expect((await port.next()).frame!.type, FrameType.reset);
+      }
+      final stream = await duplex.openStream();
+      await stream.write(_openBytes());
+      await port.next();
+      port.deliverFrame(5, _frame(FrameType.message, big));
+      await _pump();
+      expect(duplex.closeCode, isNull);
+      expect((await _read(stream)).payload.length, big.length);
+    });
+
+    test('bytes queued to send count toward the session budget', () async {
+      await _handshake(port, duplex);
+      port.stall = Completer<void>();
+      final big = Uint8List(SessionLimits.messagePayload - 64);
+      final writes = <Future<void>>[];
+      for (var i = 0; i < 5; i++) {
+        final stream = await duplex.openStream();
+        writes.add(
+          stream.write(FrameBytes.encode(SessionFrame(FrameType.message, big))),
+        );
+      }
+      final refused = expectLater(writes.removeLast(), throwsStateError);
+      await _pump();
+      expect(duplex.closeCode, SessionCloseCode.overloaded);
+      await refused;
+      port.stall!.complete();
+      await Future.wait(writes);
+    });
+
+    test('a datagram closes the session protocol-violation', () async {
+      await _handshake(port, duplex);
+      await duplex.sendDatagram(Uint8List(1));
+      expect(duplex.closeCode, SessionCloseCode.protocolViolation);
+      expect(port.closes, [(4001, 'protocol-violation')]);
+    });
+
+    test(
+      'cancelPending ends a pending read with null and sets no close code',
+      () async {
+        final stream = await duplex.openStream();
+        await stream.write(_openBytes());
+        await port.next();
+        final read = stream.read();
+        duplex.cancelPending();
+        expect(await read, isNull);
+        expect(duplex.closeCode, isNull);
+      },
+    );
+
+    test('a write after the session closed throws StateError', () async {
+      await _handshake(port, duplex);
+      final stream = await duplex.openStream();
+      await duplex.close(SessionCloseCode.done);
+      await expectLater(stream.write(_openBytes()), throwsStateError);
+      await expectLater(duplex.openStream(), throwsStateError);
+    });
+  });
+
   group('section 4.7 and OT-SES-941: close', () {
     test(
       'a session close sends 1000 done, or 4000 plus the code with its name',

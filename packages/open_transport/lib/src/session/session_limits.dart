@@ -30,6 +30,10 @@ abstract final class SessionLimits {
   /// Handshake: `HELLO` and `AUTHENTICATE` after the session is established, in seconds.
   static const int handshakeTimeoutSeconds = 10;
 
+  /// `OPEN` after an operation stream opened, in seconds; past it the stream is reset `timeout` and
+  /// its slot of [operationStreams] is released (section 12).
+  static const int openDeadlineSeconds = 10;
+
   /// Default WebTransport idle timeout, in seconds (OT-SES-021). The floor is the same value.
   static const int idleTimeoutSeconds = 30;
 

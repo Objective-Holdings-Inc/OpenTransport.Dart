@@ -1,6 +1,9 @@
 import 'package:open_transport/session.dart';
 
-import 'port_stub.dart' if (dart.library.io) 'io_port.dart' as impl;
+import 'port_stub.dart'
+    if (dart.library.io) 'io_port.dart'
+    if (dart.library.js_interop) 'web_port.dart'
+    as impl;
 import 'upgrade.dart';
 import 'websocket_close.dart';
 import 'websocket_duplex.dart';
@@ -22,9 +25,10 @@ import 'websocket_duplex.dart';
 /// receives nothing, not even a ping, for 30 s closes the connection with a close frame that carries no
 /// status code, and reports `going-away`. [clock] times that silence.
 ///
-/// This connector needs `dart:io`. A page has no `dart:io`; the browser binding is
-/// `bindWebSocketSession` over a port that wraps the browser `WebSocket`, which cannot send headers or
-/// see pings (see the package README).
+/// On the VM the upgrade runs over `dart:io`. In a page it is the browser `WebSocket` (issue 66): the
+/// browser sends its own `Origin` and no other header of ours, answers pings itself and hides them, so
+/// the 30 s silence close is not armed, and a refused upgrade throws [WebSocketConnectException] with no
+/// status, because a page cannot see it (see the package README).
 Future<DuplexSession> connectWebSocketSession({
   required Uri url,
   required SessionCodecKind codec,

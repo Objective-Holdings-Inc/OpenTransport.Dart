@@ -1,5 +1,6 @@
 import 'package:open_transport/session.dart';
 import 'package:open_transport_websocket/open_transport_websocket.dart';
+import 'package:open_transport_websocket/src/upgrade.dart';
 import 'package:test/test.dart';
 
 const _key = 'dGhlIHNhbXBsZSBub25jZQ==';

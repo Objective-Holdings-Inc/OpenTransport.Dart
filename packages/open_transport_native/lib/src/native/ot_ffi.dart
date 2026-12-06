@@ -125,7 +125,7 @@ external Pointer<Int64> otTokenNew(int handle);
 @Native<Void Function(Pointer<Int64>)>(symbol: 'ot_token_free')
 external void otTokenFree(Pointer<Int64> token);
 
-/// Live finalizer tokens.
+/// Live finalizer tokens: a diagnostic for tests and leak checks, not a control a binding acts on.
 @Native<Int64 Function()>(symbol: 'ot_token_count')
 external int otTokenCount();
 

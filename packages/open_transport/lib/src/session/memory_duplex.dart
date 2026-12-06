@@ -206,9 +206,10 @@ final class _MemoryStream implements DuplexStream {
   @override
   void cancelRead() => _inbound.close();
 
+  /// Finishes this direction only: the peer reads null after the queued frames. This side's own
+  /// reads go on until the peer finishes or a side resets.
   @override
   Future<void> finish() async {
-    _inbound.close();
     _peer?._inbound.close();
   }
 

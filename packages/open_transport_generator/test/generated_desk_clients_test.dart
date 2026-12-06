@@ -12,6 +12,7 @@ import 'package:test/test.dart';
 import 'package:uuid/uuid_value.dart';
 
 import '../../open_transport/test/session/support/harness.dart';
+import '../../open_transport/test/session/support/recording_session.dart';
 import 'fixtures/out/desk/desk.dart';
 
 final UuidValue missingId = UuidValue.fromString(
@@ -58,6 +59,101 @@ void main() {
     expect(pushes, hasLength(1));
     expect(pushes.single, isA<ItemsHubNotify>());
     expect((pushes.single as ItemsHubNotify).value, const Tick(count: 3));
+  });
+
+  test(
+    'client-stream Upload sends every frame and reads the typed reply',
+    () async {
+      final items = await _start();
+      final sum = await items.upload(
+        Stream.fromIterable(const [Tick(count: 2), Tick(count: 5)]),
+      );
+      expect(sum, const Tick(count: 7));
+    },
+  );
+
+  test('duplex Chat sends, reads the replies, and ends on close', () async {
+    final items = await _start();
+    final chat = await items.chat(itemId);
+    final replies = chat.replies.toList();
+    await chat.send(Item(id: itemId, text: 'a'));
+    await chat.send(Item(id: itemId, text: 'b'));
+    await chat.close();
+    expect((await replies).map((i) => i.text), ['a!', 'b!']);
+  });
+
+  test(
+    'every generated call finishes its direction right after END (OT-SES-330)',
+    () async {
+      late RecordingSession recording;
+      final session = await _sessionWith(
+        _DeskOpsHandler(),
+        wrap: (client) => recording = RecordingSession(client),
+      );
+      final items = ItemsHubClient(session);
+      await items.get(itemId);
+      await items.watch(itemId, const Empty()).toList();
+      await items.upload(Stream.fromIterable(const [Tick(count: 1)]));
+      final chat = await items.chat(itemId);
+      final replies = chat.replies.toList();
+      await chat.send(Item(id: itemId, text: 'a'));
+      await chat.close();
+      await replies;
+      await (await items.openClientChannel()).pushes.toList();
+      expect(recording.streams, const [
+        ['open', 'end', 'finish'],
+        ['open', 'message', 'end', 'finish'],
+        ['open', 'message', 'end', 'finish'],
+        ['open', 'message', 'end', 'finish'],
+        ['open', 'end', 'finish'],
+      ]);
+    },
+  );
+
+  test(
+    'a peer reset of Get surfaces its code through the generated client',
+    () async {
+      final items = await _start(fault: 'reset');
+      await expectLater(
+        items.get(itemId),
+        throwsA(
+          isA<StateError>().having((e) => e.message, 'message', 'refused'),
+        ),
+      );
+    },
+  );
+
+  test(
+    'a refused frame on Get resets frame-error through the generated client',
+    () async {
+      final handler = _DeskOpsHandler(fault: 'garbage');
+      final items = ItemsHubClient(await _sessionWith(handler));
+      await expectLater(
+        items.get(itemId),
+        throwsA(
+          isA<StateError>().having((e) => e.message, 'message', 'frame-error'),
+        ),
+      );
+      expect(
+        await handler.heldStream.future.then((s) => s.peerReset),
+        StreamResetCode.frameError,
+      );
+      handler.release.complete();
+    },
+  );
+
+  test('a second writer\'s snapshot between edit and its result arrives first, in order', () async {
+    final boards = BoardsHubClient(
+      await _sessionWith(_DeskOpsHandler(fault: 'second-writer')),
+    );
+    final handle = await boards.open(id: itemId);
+    addTearDown(handle.dispose);
+    final changes = StreamIterator(handle.changes);
+    await handle.edit(const ItemPatch(text: 'mine'));
+    expect(await changes.moveNext(), isTrue);
+    expect(changes.current.text, 'theirs');
+    expect(await changes.moveNext(), isTrue);
+    expect(changes.current.text, 'mine');
   });
 
   test('a missing Get throws DeskProblem', () async {
@@ -295,7 +391,7 @@ void main() {
         await received.future;
         sub.pause();
         await sub.cancel();
-        expect(await handler.resetSeen.future, StreamResetCode.cancel);
+        await _expectCancelReset(handler);
       });
 
       test('a push channel paused and then cancelled resets cancel', () async {
@@ -311,7 +407,7 @@ void main() {
         await received.future;
         sub.pause();
         await sub.cancel();
-        expect(await handler.resetSeen.future, StreamResetCode.cancel);
+        await _expectCancelReset(handler);
       });
     },
   );
@@ -329,8 +425,13 @@ void main() {
     addTearDown(sub.cancel);
     await received.future;
     await sub.cancel();
-    expect(await handler.resetSeen.future, StreamResetCode.cancel);
+    await _expectCancelReset(handler);
   });
+}
+
+Future<void> _expectCancelReset(_DeskOpsHandler handler) async {
+  expect((await handler.heldStream.future).peerReset, StreamResetCode.cancel);
+  handler.release.complete();
 }
 
 /// Lets the in-memory session run until [progress] stops changing across one turn of the event
@@ -356,14 +457,19 @@ Future<BoardsHubClient> _startBoards({bool emitChange = false}) async {
 Future<SessionClient> _session({bool emitChange = false, String? fault}) =>
     _sessionWith(_DeskOpsHandler(emitChange: emitChange, fault: fault));
 
-Future<SessionClient> _sessionWith(_DeskOpsHandler handler) async {
+Future<SessionClient> _sessionWith(
+  _DeskOpsHandler handler, {
+  DuplexSession Function(DuplexSession client)? wrap,
+}) async {
   final harness = SessionHarness.startReady(
     catalog: _DeskOpsCatalog(),
     handler: handler,
   );
   addTearDown(harness.dispose);
   final session = SessionClient(
-    transport: harness.duplex.client,
+    transport: wrap == null
+        ? harness.duplex.client
+        : wrap(harness.duplex.client),
     options: SessionClientOptions(
       catalogVersion: '1.0',
       clock: harness.time,
@@ -441,6 +547,14 @@ final class _DeskOpsHandler implements OperationHandler {
   int written = 0;
   final Completer<StreamResetCode?> resetSeen = Completer<StreamResetCode?>();
 
+  /// The server stream of a `cancel` Watch or client channel. The client finished its direction
+  /// after `END` (OT-SES-330), so a server read ends at that FIN and cannot see the later reset: a
+  /// test reads this stream's reset code after cancelling.
+  final Completer<DuplexStream> heldStream = Completer<DuplexStream>();
+
+  /// Ends a `cancel` Watch or client channel handler.
+  final Completer<void> release = Completer<void>();
+
   /// Completes with the text of the n-th record patch the server read.
   final List<Completer<String>> patchSeen = [
     for (var i = 0; i < 4; i++) Completer<String>(),
@@ -450,6 +564,12 @@ final class _DeskOpsHandler implements OperationHandler {
   @override
   Future<void> handle(OperationCall operation) async {
     switch (operation.operation.key) {
+      case 'v1/items/get/{id}' when fault == 'reset':
+        await operation.stream.reset(StreamResetCode.refused);
+      case 'v1/items/get/{id}' when fault == 'garbage':
+        heldStream.complete(operation.stream);
+        await operation.stream.write(Uint8List.fromList(const [0xff]));
+        await release.future;
       case 'v1/items/get/{id}':
         final id = (operation.open.parameters[0].value as UuidSlotValue).value;
         if (id == missingId) {
@@ -518,18 +638,13 @@ final class _DeskOpsHandler implements OperationHandler {
           return;
         }
         if (fault == 'cancel') {
-          while (true) {
-            final bytes = await operation.stream.read();
-            if (bytes == null) {
-              if (!resetSeen.isCompleted) {
-                resetSeen.complete(operation.stream.peerReset);
-              }
-              return;
-            }
-          }
+          heldStream.complete(operation.stream);
+          await release.future;
+          return;
         }
         await operation.writeEnd();
       case 'v1/items/client' when fault == 'cancel':
+        heldStream.complete(operation.stream);
         await operation.writePush(
           'v1/items/notify',
           _encode(
@@ -539,15 +654,7 @@ final class _DeskOpsHandler implements OperationHandler {
             TickCodec.writeMessagePack,
           ),
         );
-        while (true) {
-          final bytes = await operation.stream.read();
-          if (bytes == null) {
-            if (!resetSeen.isCompleted) {
-              resetSeen.complete(operation.stream.peerReset);
-            }
-            return;
-          }
-        }
+        await release.future;
       case 'v1/items/client' when flood > 0:
         for (var i = 0; i < flood; i++) {
           await operation.writePush(
@@ -638,6 +745,17 @@ final class _DeskOpsHandler implements OperationHandler {
           );
           text = patch.text ?? text;
           patchSeen[_patches++].complete(text);
+          if (fault == 'second-writer') {
+            // Another writer's change is published before this patch's result (OT-SES-701).
+            await operation.writeMessage(
+              _encode(
+                operation.codec,
+                Item(id: id, text: 'theirs'),
+                ItemCodec.writeJson,
+                ItemCodec.writeMessagePack,
+              ),
+            );
+          }
           await operation.writeMessage(
             _encode(
               operation.codec,
@@ -647,6 +765,59 @@ final class _DeskOpsHandler implements OperationHandler {
             ),
           );
         }
+      case 'v1/items/upload':
+        var sum = 0;
+        while (true) {
+          final read = await SessionFrames.read(
+            operation.stream,
+            operation.transport,
+          );
+          final frame = read.frame!;
+          if (frame.type == FrameType.end) {
+            break;
+          }
+          sum += _decode<Tick>(
+            operation.codec,
+            frame.payload,
+            TickCodec.readJson,
+            TickCodec.readMessagePack,
+          ).count;
+        }
+        await operation.writeMessage(
+          _encode(
+            operation.codec,
+            Tick(count: sum),
+            TickCodec.writeJson,
+            TickCodec.writeMessagePack,
+          ),
+        );
+        await operation.writeEnd();
+      case 'v1/items/chat/{id}':
+        while (true) {
+          final read = await SessionFrames.read(
+            operation.stream,
+            operation.transport,
+          );
+          final frame = read.frame!;
+          if (frame.type == FrameType.end) {
+            break;
+          }
+          final item = _decode<Item>(
+            operation.codec,
+            frame.payload,
+            ItemCodec.readJson,
+            ItemCodec.readMessagePack,
+          );
+          await operation.writeMessage(
+            _encode(
+              operation.codec,
+              Item(id: item.id, text: '${item.text}!'),
+              ItemCodec.writeJson,
+              ItemCodec.writeMessagePack,
+            ),
+          );
+        }
+        await operation.writeEnd();
       default:
         await operation.writeEnd();
     }

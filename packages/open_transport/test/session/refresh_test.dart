@@ -9,6 +9,8 @@ import 'package:test/test.dart';
 import 'support/harness.dart';
 
 void main() {
+  _endedSessionRefreshes();
+
   test('OT-SES-252 accepted REFRESH answers REFRESHED', () async {
     final harness = SessionHarness.startReady();
     addTearDown(harness.dispose);
@@ -263,4 +265,37 @@ void main() {
     expect(harness.readProblem(problem!).title, 'unauthenticated');
     expect(harness.server.closeCode, isNull);
   });
+}
+
+void _endedSessionRefreshes() {
+  for (final how in ['the client transport closed', 'the server closed']) {
+    test(
+      'refreshAuthentication after $how throws SessionCancelled (pin)',
+      () async {
+        final harness = SessionHarness.startReady();
+        addTearDown(harness.dispose);
+        final client = SessionClient(
+          transport: harness.duplex.client,
+          options: SessionClientOptions(
+            catalogVersion: '2.1',
+            clock: harness.time,
+            enableAutoRefresh: false,
+          ),
+          tokens: (_) async => 'member-renewed',
+        );
+        addTearDown(client.dispose);
+        await client.handshake();
+        harness.time.advance(const Duration(seconds: 150));
+        if (how == 'the server closed') {
+          await harness.duplex.server.close(SessionCloseCode.done);
+        } else {
+          await harness.duplex.client.close(SessionCloseCode.done);
+        }
+        await expectLater(
+          client.refreshAuthentication(),
+          throwsA(isA<SessionCancelled>()),
+        );
+      },
+    );
+  }
 }

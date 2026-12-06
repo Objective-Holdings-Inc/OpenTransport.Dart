@@ -2,6 +2,14 @@
 
 ## 0.1.0
 
+- Leftovers of the issue 71 reviews (issue 74). `reset` documents and tests that a later call returns the first
+  call's outcome whatever its code (only the first code goes on the wire) and that a failed first reset fails every
+  later call with the same error and no second native call. `ot_token_count` is documented as a diagnostic. The
+  tests' garbage collection leaves a VM service it did not start running, and collects until the asserted state is
+  reached (at most five full collections) instead of assuming finalizers ran by the time one returns; the finalizer
+  test keeps its owners reachable until it has read the token count. CI gains a Linux step for the offline tests and
+  `cargo test`.
+
 - A session dropped without `close` can be collected, so its `NativeFinalizer` releases the native session and its
   streams; the peer-close watcher no longer holds it (issue 37). A stream's `reset` frees it once, and does nothing
   after its session closed. New tests pass `0x1` to every pointer the core reads, show a released finalizer token is

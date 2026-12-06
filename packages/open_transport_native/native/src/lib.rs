@@ -40,7 +40,7 @@
 //! frees the caller's memory. A token is freed exactly once: by a finalizer entry point
 //! (`ot_finalize_session`, `ot_finalize_stream`), which also releases the handle and does not call
 //! Dart, or by `ot_token_free`, after an explicit close has detached the finalizer.
-//! `ot_token_count` is the number of live tokens.
+//! `ot_token_count` is the number of live tokens, a diagnostic for tests and leak checks.
 
 mod h3;
 mod huffman;
@@ -907,7 +907,8 @@ pub extern "C" fn ot_token_free(token: *mut i64) {
     let _ = catch_unwind(|| take_token(token));
 }
 
-/// Live tokens. A token bound to an object that was collected is freed by its finalizer.
+/// Live tokens. A token bound to an object that was collected is freed by its finalizer. A diagnostic
+/// for tests and leak checks: a binding never acts on it.
 #[no_mangle]
 pub extern "C" fn ot_token_count() -> i64 {
     TOKENS.load(Ordering::Relaxed)

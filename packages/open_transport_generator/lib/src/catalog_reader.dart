@@ -852,21 +852,6 @@ final class _Reader {
       final obsolete = _string(map, 'obsolete', memberPath, nonEmpty: true);
       final hasClientDefault = map.containsKey('clientDefault');
       final clientDefault = map['clientDefault'];
-      if (hasClientDefault && clientDefault is String) {
-        final bad = invalidText(
-          clientDefault,
-          maxUnits: _maxTitleUnits,
-          singleLine: true,
-          allowTab: false,
-        );
-        if (bad != null) {
-          _add(
-            'invalid-text',
-            pointer(memberPath, 'clientDefault'),
-            'the text of clientDefault is refused: $bad (OT-CAT-011)',
-          );
-        }
-      }
       if (name != null && type != null && position != null) {
         members.add(
           _RawMember(
@@ -1816,6 +1801,10 @@ final class _Reader {
           _clientDefaultKind(label, path, value, 'a boolean');
         }
       case _IntSlot(:final kind):
+        if (value is NonIntegerNumber) {
+          _nonCanonicalNumber(path);
+          return;
+        }
         if (value is! BigInt) {
           _clientDefaultKind(label, path, value, '${_article(kind)} $kind');
           return;
@@ -1831,8 +1820,27 @@ final class _Reader {
       case _StringSlot():
         if (value is! String) {
           _clientDefaultKind(label, path, value, 'a string');
+          return;
+        }
+        // OT-CAT-110: only an eligible string slot has its text judged (OT-CAT-011).
+        final bad = invalidText(
+          value,
+          maxUnits: _maxTitleUnits,
+          singleLine: true,
+          allowTab: false,
+        );
+        if (bad != null) {
+          _add(
+            'invalid-text',
+            path,
+            'the text of clientDefault is refused: $bad (OT-CAT-011)',
+          );
         }
       case _EnumSlot(:final decl):
+        if (value is NonIntegerNumber) {
+          _nonCanonicalNumber(path);
+          return;
+        }
         if (value is! BigInt) {
           _clientDefaultKind(label, path, value, 'an integer of ${decl.name}');
           return;
@@ -1873,6 +1881,12 @@ final class _Reader {
       default:
         return null;
     }
+  }
+
+  /// catalog.md section 1: a number that is not a canonical integer (a fraction, an exponent, `-0`) is
+  /// `schema`, as `_integer` reports it for `position` and an enum `value` (issue 26).
+  void _nonCanonicalNumber(String path) {
+    _add('schema', path, 'an integer in canonical text was expected');
   }
 
   void _clientDefaultKind(

@@ -18,13 +18,20 @@ String hubClientName(String id) => '${pascal(id)}HubClient';
 /// The snake-case file of a generated client class.
 String clientFileName(String className) => '${snakeCase(className)}.dart';
 
-/// Session operations of a service or hub (REST-only operations are omitted).
+/// Session operations of a service or hub (REST-only operations are omitted), by composed path then name, so
+/// the output does not depend on the order of the catalog (issue 46).
 Iterable<OperationDecl> sessionOperations(Iterable<OperationDecl> operations) =>
-    operations.where((o) => o.isSession && o.shape != 'push');
+    _ordered(operations.where((o) => o.isSession && o.shape != 'push'));
 
-/// Push operations of a hub.
+/// Push operations of a hub, by composed path then name.
 Iterable<OperationDecl> pushOperations(Iterable<OperationDecl> operations) =>
-    operations.where((o) => o.isSession && o.shape == 'push');
+    _ordered(operations.where((o) => o.isSession && o.shape == 'push'));
+
+List<OperationDecl> _ordered(Iterable<OperationDecl> operations) =>
+    operations.toList()..sort((a, b) {
+      final byPath = a.composedPath.compareTo(b.composedPath);
+      return byPath != 0 ? byPath : a.name.compareTo(b.name);
+    });
 
 /// Whether the catalog has any session client to emit.
 bool hasSessionClients(Catalog catalog) => catalog.services.any(
@@ -393,8 +400,10 @@ String _clientFile(
         ..writeln()
         ..write(_recordHandle(hub));
     }
+    // The `Open` of a record hub returns the record handle; any other duplex operation, an `Open` of a hub
+    // without a record included, returns its own call handle.
     for (final op in operations.where(
-      (o) => o.shape == 'duplex' && o.name != 'Open',
+      (o) => o.shape == 'duplex' && !(hub.record != null && o.name == 'Open'),
     )) {
       out
         ..writeln()
@@ -513,6 +522,7 @@ $doc  Future<$handle> $method({UuidValue? id}) async {
 $doc  Future<${dartTypeOf(op.response)}> $method($params) async {
     final stream = await session.openCall($open);
 $requestWrite    await stream.write(FrameBytes.encode(SessionFrame.end));
+    await stream.finish();
     return _readUnary(session, stream, _read${mangleType(op.response)});
   }
 ''';
@@ -526,6 +536,7 @@ $requestWrite    await stream.write(FrameBytes.encode(SessionFrame.end));
 $doc  Stream<${dartTypeOf(op.response)}> $method($params) async* {
     final stream = await session.openCall($open);
 $requestWrite    await stream.write(FrameBytes.encode(SessionFrame.end));
+    await stream.finish();
     yield* _readStream(session, stream, _read${mangleType(op.response)});
   }
 ''';
@@ -540,6 +551,7 @@ $doc  Future<${dartTypeOf(op.response)}> $method($streamFirst) async {
       await stream.write(FrameBytes.encode(SessionFrame(FrameType.message, _write${mangleType(op.request!)}(session.codec, frame))));
     }
     await stream.write(FrameBytes.encode(SessionFrame.end));
+    await stream.finish();
     return _readUnary(session, stream, _read${mangleType(op.response)});
   }
 ''';
@@ -561,7 +573,7 @@ String _opDoc(OperationDecl op) {
   if (text == null) {
     return '';
   }
-  return '  /// ${visible(text).split(RegExp(r'\r\n|[\r\n]')).join('\n  /// ')}\n';
+  return '  /// ${docEscape(visible(text)).split(RegExp(r'\r\n|[\r\n]')).join('\n  /// ')}\n';
 }
 
 String _methodParams(OperationDecl op, HubDecl? hub) {
@@ -879,8 +891,11 @@ final class $handle {
   Stream<${dartTypeOf(op.response)}> get replies =>
       _readStream(session, stream, _read${mangleType(op.response)});
 
-  /// Writes `END` on this direction.
-  Future<void> close() => stream.write(FrameBytes.encode(SessionFrame.end));
+  /// Writes `END` and finishes this direction (OT-SES-330).
+  Future<void> close() async {
+    await stream.write(FrameBytes.encode(SessionFrame.end));
+    await stream.finish();
+  }
 }
 ''';
 }

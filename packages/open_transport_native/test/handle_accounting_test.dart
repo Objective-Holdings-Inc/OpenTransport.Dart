@@ -106,7 +106,8 @@ void main() {
         _bindAndRelease(session: session);
       }
       expect(otTokenCount(), tokens);
-      await collectGarbage();
+      // One full collection: nothing is left for a finalizer to free.
+      await collectGarbageUntil(() => true);
       expect(otTokenCount(), tokens);
       expect(transport.handleCount(), baseline);
     },
@@ -116,11 +117,8 @@ void main() {
     final transport = FfiNativeTransport.instance;
     final baseline = transport.handleCount();
     final tokens = otTokenCount();
-    for (final session in [true, false]) {
-      _bindAndDrop(session: session);
-    }
-    expect(otTokenCount(), tokens + 2);
-    await collectGarbage();
+    expect(_bindTwoAndCount(), tokens + 2);
+    await collectGarbageUntil(() => otTokenCount() == tokens);
     expect(otTokenCount(), tokens);
     expect(transport.handleCount(), baseline);
   });
@@ -143,8 +141,25 @@ void _bindAndRelease({required bool session}) {
     ..release(owner);
 }
 
-void _bindAndDrop({required bool session}) {
-  FfiNativeTransport.lifetime.bind(_Owner(), _neverIssued, session: session);
+/// Binds two tokens, a session and a stream, to new owners and returns the token count read while both
+/// owners are still reachable, so no collection can finalize them before the count. The owners die
+/// with this frame and leave their tokens to the finalizer.
+int _bindTwoAndCount() {
+  final owners = [
+    for (final session in [true, false]) _bind(session: session),
+  ];
+  final count = otTokenCount();
+  if (owners.length != 2) {
+    throw StateError('two owners were bound');
+  }
+  return count;
+}
+
+/// Binds a token to a new owner and returns the owner.
+_Owner _bind({required bool session}) {
+  final owner = _Owner();
+  FfiNativeTransport.lifetime.bind(owner, _neverIssued, session: session);
+  return owner;
 }
 
 /// Calls `ot_connect` with valid arguments, after [corrupt] has replaced one of the four pointers,

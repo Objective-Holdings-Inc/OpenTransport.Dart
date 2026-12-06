@@ -35,4 +35,21 @@ void main() {
     );
     expect(() => Decimal128.fromBits(0, 0), throwsUnsupportedError);
   });
+
+  test('the 128-bit factories and toBigInt refuse to start; the const fromParts cannot (issue 29)', () {
+    expect(() => Int128.fromBigInt(BigInt.one), throwsUnsupportedError);
+    expect(() => Int128.fromInt(1), throwsUnsupportedError);
+    expect(() => Int128.parse('1'), throwsUnsupportedError);
+    expect(
+      () => const Int128.fromParts(0, 1).toBigInt(),
+      throwsUnsupportedError,
+    );
+    expect(() => Uint128.fromBigInt(BigInt.one), throwsUnsupportedError);
+    expect(() => Uint128.fromInt(1), throwsUnsupportedError);
+    expect(() => Uint128.parse('1'), throwsUnsupportedError);
+    expect(
+      () => const Uint128.fromParts(0, 1).toBigInt(),
+      throwsUnsupportedError,
+    );
+  });
 }

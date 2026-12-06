@@ -137,11 +137,22 @@ final class _WebSocketDuplex implements DuplexSession {
 
   void _release(int bytes) => _held -= bytes;
 
-  Future<void> _send(int id, Uint8List frame) {
+  /// Sends one message. Its bytes count toward [SessionLimits.sessionBufferedBytes] until the port
+  /// took them; past the budget the session closes `overloaded` (OT-SES-930) and the send fails.
+  Future<void> _send(int id, Uint8List frame) async {
     final message = BytesBuilder(copy: false);
     SessionVarint.write(message, id);
     message.add(frame);
-    return _port.send(message.takeBytes());
+    final bytes = message.takeBytes();
+    if (!_hold(bytes.length)) {
+      await close(SessionCloseCode.overloaded);
+      throw const WebSocketSendFailed('the session buffer is full');
+    }
+    try {
+      await _port.send(bytes);
+    } finally {
+      _release(bytes.length);
+    }
   }
 
   /// A frame the session writes itself (a `RESET`). A failed send means the connection is gone: the
@@ -203,6 +214,16 @@ final class _WebSocketDuplex implements DuplexSession {
     }
     final read = WebsocketMessage.tryRead(bytes, SessionLimits.messagePayload);
     final frame = read.frame;
+    if (read.reason == FrameReason.frameTooLarge) {
+      // A server-to-client frame above the message limit resets its operation stream `too-large`
+      // (section 12); on the control stream or an unknown id it is a protocol violation.
+      final id = SessionVarint.tryRead(bytes, 0);
+      final stream = id.reason == FrameReason.none ? _streams[id.value] : null;
+      if (stream != null && !stream._isControl) {
+        unawaited(stream.reset(StreamResetCode.tooLarge));
+        return;
+      }
+    }
     if (read.reason != FrameReason.none || frame == null) {
       unawaited(close(SessionCloseCode.protocolViolation));
       return;
@@ -335,15 +356,18 @@ final class _MuxStream implements DuplexStream {
 
   @override
   Future<void> reset(StreamResetCode code) async {
+    // A stream the client gives up on delivers nothing more: what it still holds goes back to the session
+    // budget, a PROBLEM or END kept after a peer RESET included. `_drop` zeroes the count, so a later
+    // reset releases nothing twice.
+    _drop();
+    _wake(null);
     if (_resetSent || _abandoned || _peerReset != null) {
       return;
     }
-    _drop();
     final id = _id;
     final over = _localEnded && _peerEnded;
     _resetSent = true;
     _localEnded = true;
-    _wake(null);
     if (id == null) {
       // Nothing of this stream is on the wire: there is no stream to reset.
       _duplex._live.remove(this);
@@ -370,6 +394,13 @@ final class _MuxStream implements DuplexStream {
       return;
     }
     if (isReset) {
+      // When the peer's terminal frame is already queued (a PROBLEM before RESET cancel, OT-SES-332, or
+      // before RESET too-large, OT-SES-340), the queue is kept and reads drain it. Otherwise the stream
+      // delivers nothing more, so what it held goes back to the session budget.
+      final terminalQueued = _peerEnded;
+      if (!terminalQueued) {
+        _drop();
+      }
       _peerReset = StreamResetCode.fromByte(frame.resetCode!);
       _peerEnded = true;
       _duplex._forget(id);

@@ -2,6 +2,51 @@
 
 ## 0.1.0
 
+- `package:open_transport/decimal.dart` (issues 33 and 77, owner answer "The lock wins: Decimal128"): `toDecimal()` on
+  `Decimal128` and `toDecimal128()` on the `Decimal` of `package:decimal` (3.2.7, Apache-2.0, pinned exactly). The
+  conversion is exact both ways for the value; `toDecimal128` gives the datum of the plain text (the smallest
+  exponent that holds an integer of more than 34 digits) and refuses a value no decimal128 holds with `range`
+  (OT-WIRE-307), and `toDecimal` refuses NaN and the infinities with `non-finite`. A nonzero multiple of 10^6145
+  (`1e1000000`) is refused at once, and trailing zeros move into the exponent in one step. A value with many
+  fraction digits is not refused cheaply: `package:decimal` builds 10^scale to read its scale (`1e-1000000` takes
+  about a second, `1e-10000000` over a minute), so `toDecimal128` is the slow path for untrusted values. The safe
+  path for untrusted text is the new `parseDecimalText(String)`: it reads the text itself in time linear in its
+  length, builds no `Decimal`, refuses `range` before any large integer is built (`1e-1000000000` in
+  milliseconds) and `syntax` for text that is not a decimal literal, and gives the same datum as `toDecimal128`. A test scans `lib` so that only `lib/decimal.dart`
+  names `package:decimal` and nothing names `jsonDecode`, `msgpack_dart` or `pro_mpack` (AGENTS.md rule 2). The slot type of a generated DTO
+  stays `Decimal128`: `Decimal`'s public text, `scale` and `==` are those of the value, so it cannot carry the datum a
+  reader must return (OT-WIRE-303: `1.50` and `1.5` are distinct data). No reader or writer imports `package:decimal`.
+
+- `Int128` and `Uint128`: `fromBigInt`, `fromInt`, `parse` and `toBigInt` (and with it `toString`) call
+  `ensureExactIntegers` again (issue 29); only the const `fromParts` cannot, so a dart2js build refuses at the first
+  use of a 128-bit value outside a const default, as design lock D15 requires.
+
+- Anonymous sessions (OT-SES-226, issue 40, as OpenTransport.NET PR 170). `SessionOptions.allowAnonymous` (default
+  false) is the server's opt-in: a null `AUTHENTICATE` token then opens a session with no principal that lasts the
+  credential cap; every `OPEN` in it is 401 `unauthenticated` (catalog format 1.0 has no anonymous marker, open point
+  P58), a `REFRESH` closes it `protocol-violation`, and it closes `auth-expired` at the cap plus the grace. The
+  validator is never called for a null token, with or without the opt-in (breaking:
+  `CredentialValidator.validate` takes a non-null `String`). `SessionClient(tokens: null)` sends a null token,
+  schedules no refresh, and `refreshAuthentication()` throws `StateError` without writing a frame. The conformance
+  gate now counts `anonymous-session` in slice.
+
+- `RefreshPolicy.accept` returns `FutureOr<bool>` (interface change, issue 62). The server waits for the answer
+  inside the one refresh deadline it shares with the credential validation (`refreshValidationDeadline`,
+  OT-SES-261); past it, or when the policy throws or fails, the session closes `internal-error` and a late answer
+  is discarded. New `SessionOptions.onHostFault(error, stackTrace)`: what the validator, the refresh policy or an
+  operation handler threw, for the host's log only; nothing of it reaches the wire.
+- A handler that throws ends its call with `PROBLEM` 500 `internal-error` and no detail, unless its direction has
+  already ended or the peer reset the stream (OT-SES-410, issue 14). It used to leave the direction unended and the
+  error uncaught.
+- An operation stream that has not sent `OPEN` 10 s after it opened is reset `timeout` and gives its slot of the
+  concurrent cap back (section 12, `SessionLimits.openDeadlineSeconds`, issue 16).
+- The control read made while `holdAuthentication` holds the handshake is the control loop's next read: at most one
+  control read is pending, so no frame can go to a read nobody awaits (issue 15).
+
+- `SessionClient.openClientChannel` finishes the client direction (WebTransport FIN) right after its `END`
+  (OT-SES-330, issue 75). `MemoryDuplexPair`: `finish` ends this direction only; the finishing side still reads
+  the peer until the peer finishes or a side resets (issue 18). It used to end both directions.
+
 - `SessionLimits.sessionBufferedBytes` (16 MiB, OT-SES-930 and OT-SES-950) and
   `SessionLimits.webSocketSilenceSeconds` (30 s, OT-SES-940), for the WebSocket binding
   (`package:open_transport_websocket`, issue 38).

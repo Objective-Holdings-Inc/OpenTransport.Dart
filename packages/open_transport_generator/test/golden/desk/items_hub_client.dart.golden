@@ -24,15 +24,6 @@ final class ItemsHubClient {
   /// The session.
   final SessionClient session;
 
-  /// One item by id.
-  Future<Item> get(UuidValue id) async {
-    final stream = await session.openCall(
-      Open('v1/items/get/{id}', [OpenParameter('id', UuidSlotValue(id))]),
-    );
-    await stream.write(FrameBytes.encode(SessionFrame.end));
-    return _readUnary(session, stream, _readItem);
-  }
-
   Future<Item> put(Item request) async {
     final stream = await session.openCall(const Open('v1/items', []));
     await stream.write(
@@ -41,20 +32,25 @@ final class ItemsHubClient {
       ),
     );
     await stream.write(FrameBytes.encode(SessionFrame.end));
+    await stream.finish();
     return _readUnary(session, stream, _readItem);
   }
 
-  Stream<Tick> watch(UuidValue id, Empty request) async* {
+  Future<ChatCall> chat(UuidValue id) async {
     final stream = await session.openCall(
-      Open('v1/items/watch/{id}', [OpenParameter('id', UuidSlotValue(id))]),
+      Open('v1/items/chat/{id}', [OpenParameter('id', UuidSlotValue(id))]),
     );
-    await stream.write(
-      FrameBytes.encode(
-        SessionFrame(FrameType.message, _writeEmpty(session.codec, request)),
-      ),
+    return ChatCall(session, stream);
+  }
+
+  /// One item by id.
+  Future<Item> get(UuidValue id) async {
+    final stream = await session.openCall(
+      Open('v1/items/get/{id}', [OpenParameter('id', UuidSlotValue(id))]),
     );
     await stream.write(FrameBytes.encode(SessionFrame.end));
-    yield* _readStream(session, stream, _readTick);
+    await stream.finish();
+    return _readUnary(session, stream, _readItem);
   }
 
   Future<Tick> upload(Stream<Tick> request) async {
@@ -67,14 +63,22 @@ final class ItemsHubClient {
       );
     }
     await stream.write(FrameBytes.encode(SessionFrame.end));
+    await stream.finish();
     return _readUnary(session, stream, _readTick);
   }
 
-  Future<ChatCall> chat(UuidValue id) async {
+  Stream<Tick> watch(UuidValue id, Empty request) async* {
     final stream = await session.openCall(
-      Open('v1/items/chat/{id}', [OpenParameter('id', UuidSlotValue(id))]),
+      Open('v1/items/watch/{id}', [OpenParameter('id', UuidSlotValue(id))]),
     );
-    return ChatCall(session, stream);
+    await stream.write(
+      FrameBytes.encode(
+        SessionFrame(FrameType.message, _writeEmpty(session.codec, request)),
+      ),
+    );
+    await stream.write(FrameBytes.encode(SessionFrame.end));
+    await stream.finish();
+    yield* _readStream(session, stream, _readTick);
   }
 
   /// Opens the client channel of this hub and writes `END` (OT-SES-610).
@@ -216,8 +220,11 @@ final class ChatCall {
   /// Response frames until `END`.
   Stream<Item> get replies => _readStream(session, stream, _readItem);
 
-  /// Writes `END` on this direction.
-  Future<void> close() => stream.write(FrameBytes.encode(SessionFrame.end));
+  /// Writes `END` and finishes this direction (OT-SES-330).
+  Future<void> close() async {
+    await stream.write(FrameBytes.encode(SessionFrame.end));
+    await stream.finish();
+  }
 }
 
 Uint8List _writeEmpty(SessionCodecKind codec, Empty value) {

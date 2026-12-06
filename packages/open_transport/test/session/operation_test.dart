@@ -1,12 +1,64 @@
 @TestOn('vm || wasm')
 library;
 
+import 'dart:typed_data';
+
 import 'package:open_transport/session.dart';
 import 'package:test/test.dart';
 
 import 'support/harness.dart';
 
 void main() {
+  test('a stream with no OPEN is reset timeout at 10 s and gives its cap slot back', () async {
+    final harness = SessionHarness.startReady();
+    addTearDown(harness.dispose);
+    await harness.handshake();
+    final silent = [
+      for (var i = 0; i < SessionLimits.operationStreams; i++)
+        await harness.duplex.client.openStream(),
+    ];
+    await pump();
+    final refused = await harness.duplex.client.openStream();
+    await harness.waitPeerReset(refused, StreamResetCode.refused);
+    harness.time.advance(const Duration(milliseconds: 9999));
+    await pump();
+    expect(silent.first.peerReset, isNull, reason: 'reset before 10 s');
+    harness.time.advance(const Duration(milliseconds: 1));
+    for (final stream in silent) {
+      await harness.waitPeerReset(stream, StreamResetCode.timeout);
+    }
+    final stream = await harness.openGet();
+    expect((await harness.readStream(stream))?.type, FrameType.message);
+  });
+
+  for (final wroteFirst in [false, true]) {
+    test(
+      'OT-SES-410 a handler that throws${wroteFirst ? ' after a MESSAGE' : ''} ends the call with PROBLEM 500 and no text',
+      () async {
+        final faults = <Object>[];
+        final harness = SessionHarness.startReady(
+          handler: _ThrowingHandler(writeFirst: wroteFirst),
+          onHostFault: (error, _) => faults.add(error),
+        );
+        addTearDown(harness.dispose);
+        await harness.handshake();
+        final stream = await harness.openGet();
+        if (wroteFirst) {
+          expect((await harness.readStream(stream))?.type, FrameType.message);
+        }
+        final problem = await harness.readStream(stream);
+        expect(problem?.type, FrameType.problem);
+        final body = harness.readProblem(problem!);
+        expect(body.status, 500);
+        expect(body.title, 'internal-error');
+        expect(body.detail, isNull);
+        expect(await harness.readStream(stream), isNull, reason: 'FIN');
+        expect(faults, [isA<ArgumentError>()]);
+        expect(harness.server.closeCode, isNull);
+      },
+    );
+  }
+
   test('OT-SES-310 unknown operation is 404', () async {
     final harness = SessionHarness.startReady();
     addTearDown(harness.dispose);
@@ -87,4 +139,19 @@ void main() {
     final message = await harness.readStream(stream);
     expect(message?.type, FrameType.message);
   });
+}
+
+/// A handler that throws, with text that must not reach the wire.
+final class _ThrowingHandler implements OperationHandler {
+  _ThrowingHandler({required this.writeFirst});
+
+  final bool writeFirst;
+
+  @override
+  Future<void> handle(OperationCall operation) async {
+    if (writeFirst) {
+      await operation.writeMessage(Uint8List.fromList([0xc0]));
+    }
+    throw ArgumentError('handler secret');
+  }
 }

@@ -93,9 +93,8 @@ a dropped token was finalized and a released one was not freed twice. These
 tokens hold no live handle: only the live test shows a finalizer releasing a
 real session.
 
-CI runs none of this package's tests (`.github/workflows/ci.yml` has no step
-for it), and does not build the Rust core. Every proof here is a local run. The fake adapter tests do
-not load the core:
+CI (Linux, when Actions are on) runs the offline tests below and `cargo test`; it builds the Rust core
+for them. The live test is a local run only. The fake adapter tests do not load the core:
 
 ```text
 dart test test/native_duplex_test.dart

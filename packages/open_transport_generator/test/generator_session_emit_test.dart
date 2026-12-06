@@ -151,7 +151,7 @@ void main() {
     },
   );
 
-  test('emitter locals on path parameters and operations are refused before write', () {
+  test('an emitter local as a path parameter name, and Session as an operation name, are refused before write', () {
     for (final name in ['session', 'stream', 'request', 'frame', 'channel']) {
       expect(
         _refusedAtGenerate(
@@ -217,6 +217,87 @@ void main() {
     }
   });
 
+  for (final withPush in [false, true]) {
+    test(
+      'a duplex operation named Open on a hub without a record has its call handle${withPush ? ' (with a push)' : ''}',
+      () {
+        final push = withPush
+            ? ''',{"name":"Notify","pattern":"notify","shape":"push","method":"GET",
+                "transports":["websocket","webtransport"],"parameters":[],
+                "request":"Ack","response":"Ack","problems":[]}'''
+            : '';
+        final client = generateCatalog(
+          readCatalog(
+            catalogOf(
+              object('Ack', ''),
+              services: sessionHubService('''
+              [{"name":"Open","pattern":"open","shape":"duplex","method":"GET",
+                "transports":["websocket","webtransport"],"parameters":[],
+                "request":"Ack","response":"Ack","problems":[]}$push]'''),
+            ),
+          ),
+          library: 'api',
+        )['notes_hub_client.dart']!;
+        expect(client, contains('Future<OpenCall> open() async'));
+        expect(client, contains('final class OpenCall {'));
+      },
+    );
+  }
+
+  test(
+    'an operation summary is escaped for dartdoc: no reference, no directive',
+    () {
+      final client = generateCatalog(
+        readCatalog(
+          catalogOf(
+            object('Ack', ''),
+            services: sessionHubService('''
+              [{"name":"Call","pattern":"call","shape":"duplex","method":"GET",
+                "transports":["websocket","webtransport"],"parameters":[],
+                "summary":"Sends [Ack] to <b>it</b>; {@template x}",
+                "request":"Ack","response":"Ack","problems":[]}]'''),
+          ),
+        ),
+        library: 'api',
+      )['notes_hub_client.dart']!;
+      expect(
+        client,
+        contains(r'/// Sends \[Ack\] to \<b\>it\</b\>; {&#64;template x}'),
+      );
+    },
+  );
+
+  test('two catalogs that differ only in operation order emit the same client files', () {
+    const ops = [
+      '''{"name":"Watch","pattern":"watch","shape":"duplex","method":"GET",
+          "transports":["websocket","webtransport"],"parameters":[],"request":"Ack","response":"Ack","problems":[]}''',
+      '''{"name":"Chat","pattern":"chat","shape":"duplex","method":"GET",
+          "transports":["websocket","webtransport"],"parameters":[],"request":"Ack","response":"Ack","problems":[]}''',
+      '''{"name":"Alert","pattern":"alert","shape":"push","method":"GET",
+          "transports":["websocket","webtransport"],"parameters":[],"request":"Ack","response":"Ack","problems":[]}''',
+      '''{"name":"Beep","pattern":"beep","shape":"push","method":"GET",
+          "transports":["websocket","webtransport"],"parameters":[],"request":"Ack","response":"Ack","problems":[]}''',
+    ];
+    Map<String, String> emit(List<String> order) => generateCatalog(
+      readCatalog(
+        catalogOf(
+          object('Ack', ''),
+          services: sessionHubService('[${order.join(',')}]'),
+        ),
+      ),
+      library: 'api',
+    );
+    final forward = emit(ops);
+    final backward = emit(ops.reversed.toList());
+    expect(backward, forward);
+    final client = forward['notes_hub_client.dart']!;
+    expect(
+      client.indexOf('Future<ChatCall> chat()'),
+      lessThan(client.indexOf('Future<WatchCall> watch()')),
+      reason: 'by composed path',
+    );
+  });
+
   test('a client file declares no helper that nothing calls', () {
     // dart analyze reports an unused private helper as a warning, so a hub with only duplex or server-stream
     // operations must not carry the helpers of the unary shape.
@@ -234,17 +315,26 @@ void main() {
       ),
       'unary': hub('[${op('unary', 'u')}]'),
       'client-stream': hub('[${op('client-stream', 'c')}]'),
+      'unary and a push': hub(
+        '[${op('unary', 'u')},${op('push', 'p').replaceAll('"POST"', '"GET"').replaceAll('["rest","websocket","webtransport"]', '["websocket","webtransport"]')}]',
+      ),
     };
     for (final MapEntry(key: name, value: text) in catalogs.entries) {
       final client = generateCatalog(
         readCatalog(text),
         library: 'api',
       )['notes_hub_client.dart']!;
+      // A top-level declaration: a return type (digits included, `Uint8List`) and a private name.
       final helpers = RegExp(
-        r'^[A-Za-z<>?, ]+ (_[A-Za-z0-9]+)(?:<T>)?\(',
+        r'^[A-Za-z0-9<>?, ]+ (_[A-Za-z0-9]+)(?:<T>)?\(',
         multiLine: true,
-      ).allMatches(client).map((m) => m[1]!);
+      ).allMatches(client).map((m) => m[1]!).toSet();
       expect(helpers, isNotEmpty, reason: name);
+      expect(
+        helpers.where((h) => h.startsWith('_write')),
+        isNotEmpty,
+        reason: '$name: the _write helpers are checked too',
+      );
       for (final helper in helpers) {
         expect(
           RegExp('\\b$helper\\b').allMatches(client).length,
@@ -252,6 +342,16 @@ void main() {
           reason: '$name: $helper is declared and never called',
         );
       }
+      // The converse: every private function the file calls is declared in it.
+      final called = RegExp(r'(?<![.\w])(_[a-z][A-Za-z0-9]*)(?:<[^>()]*>)?\(')
+          .allMatches(client)
+          .map((m) => m[1]!)
+          .toSet();
+      expect(
+        called.difference(helpers),
+        isEmpty,
+        reason: '$name: called and not declared',
+      );
     }
   });
 

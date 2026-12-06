@@ -25,6 +25,18 @@ final class SurveysHubClient {
   /// The session.
   final SessionClient session;
 
+  Future<Page<Survey>> list(Empty request) async {
+    final stream = await session.openCall(const Open('api/surveys/list', []));
+    await stream.write(
+      FrameBytes.encode(
+        SessionFrame(FrameType.message, _writeEmpty(session.codec, request)),
+      ),
+    );
+    await stream.write(FrameBytes.encode(SessionFrame.end));
+    await stream.finish();
+    return _readUnary(session, stream, _readPageOfSurvey);
+  }
+
   /// Open, update and delete a record.
   Future<SurveyHandle> open({UuidValue? id}) async {
     final stream = await session.openCall(
@@ -37,17 +49,6 @@ final class SurveysHubClient {
     );
     final snapshot = await _readMessage(session, stream, _readSurveyOutput);
     return SurveyHandle(session, stream, snapshot);
-  }
-
-  Future<Page<Survey>> list(Empty request) async {
-    final stream = await session.openCall(const Open('api/surveys/list', []));
-    await stream.write(
-      FrameBytes.encode(
-        SessionFrame(FrameType.message, _writeEmpty(session.codec, request)),
-      ),
-    );
-    await stream.write(FrameBytes.encode(SessionFrame.end));
-    return _readUnary(session, stream, _readPageOfSurvey);
   }
 }
 

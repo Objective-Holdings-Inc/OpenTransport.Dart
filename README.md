@@ -69,7 +69,10 @@ dart test -p chrome --compiler dart2wasm test/vector_runner_test.dart
 `CHROME_EXECUTABLE` names the browser when it is not on the path. The runner reports, per file, how many
 cases passed, are pending-owner, are out-of-scope and failed; failed must be 0.
 
-A debug build compiled with dart2js is not a correctness target: its `int` is a double and cannot hold the
-64-bit and wider kinds, so `ensureExactIntegers()` (called by every reader and writer) refuses to start there.
+The browser target is dart2wasm. dart2js is not supported: its `int` is a double and cannot hold the 64-bit
+and wider kinds. The serialization library alone compiles with dart2js, and there `ensureExactIntegers()`
+(called by every reader and writer) throws at first use. The session layer does not compile with dart2js at
+all today (`refresh_schedule.dart` holds a 64-bit literal). The clear start-up refusal that design lock D15
+asks of a dart2js build is not implemented.
 
 GitHub Actions are disabled by the owner for now; every gate runs locally. Licence: MIT.

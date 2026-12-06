@@ -54,8 +54,11 @@ final class StreamCall {
   Stream<AccountStreamMessage> get replies =>
       _readStream(session, stream, _readAccountStreamMessage);
 
-  /// Writes `END` on this direction.
-  Future<void> close() => stream.write(FrameBytes.encode(SessionFrame.end));
+  /// Writes `END` and finishes this direction (OT-SES-330).
+  Future<void> close() async {
+    await stream.write(FrameBytes.encode(SessionFrame.end));
+    await stream.finish();
+  }
 }
 
 Uint8List _writeAccountStreamMessage(

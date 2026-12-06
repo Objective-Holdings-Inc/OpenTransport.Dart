@@ -1,7 +1,8 @@
 # Contributing to OpenTransport.Dart
 
 1. Read `AGENTS.md` (the binding contract), `CONTEXT.md` (vocabulary) and `DESIGN-LOCK.md`
-   (decisions that change only with the owner's say-so).
+   (decisions that change only with the owner's say-so). Before your first commit in a clone or worktree, run
+   `git config user.email noreply@objective.holdings` (keep your configured name).
 2. Build and test: `dart pub get`, `dart format --set-exit-if-changed .`, `dart analyze --fatal-infos .`,
    then `dart test` in `packages/open_transport` (and the dart2wasm run of the vector runner, see `README.md`).
 3. Every public member is documented; `dart doc` is part of the gate.

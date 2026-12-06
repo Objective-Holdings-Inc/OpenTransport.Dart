@@ -1,7 +1,8 @@
-# The Dart generator, phase 1: types and codecs (slice S5)
+# The Dart generator: types, codecs and typed session clients
 
-Status: design note, written before the code (slice S5, branch `wp/s5-dart-generator`). Open questions are `S5-Qn` in
-`docs/design/open-points.md` of the repository, each with a recommended default that is built in.
+Status: describes the generator as built (types and codecs of slice S5, typed session clients of S5e and their later
+fixes). Open questions are `S5-Qn` in `docs/design/open-points.md` of the repository, each with a recommended default
+that is built in.
 
 ## What it does
 
@@ -77,7 +78,7 @@ final text.
 | --- | --- |
 | `object` | `final class` (`abstract class` when `abstract`), `@MappableClass`, `final` fields, constructor with `required` named parameters for every member including the nullable ones, except a member with `clientDefault` (OT-CAT-110) whose parameter is named and has that constant as its default; `const` when no member needs a copy |
 | `object` with `parameters` | a generic class `Page<T>` |
-| `object` with `parent` | `extends` the parent (the closed parent for a generic one: `extends Envelope<String>`); `super.x` for the parent's members |
+| `object` with `parent` | `extends` the parent (the closed parent for a generic one: `extends Envelope<String>`); `required super.x` for the parent's members, `super.x = <literal>` for an inherited member with a `clientDefault` |
 | `union` | `sealed class`; its `members` are the fields of the base; each case is a `final class` that extends it (in the same file) |
 | `enum` | `enum`, constants named as the members (first letter lowered); the integer of each constant lives in the codec |
 | `enum` with `flags` | an extension type over `int` (the `flags` row of `slots.json`): the named constants, `none`, `all`, `bits`, `isEmpty`, `isNotEmpty`, `contains`, `containsAny`, `values`, `describe()`, and the operators `\|`, `&`, `^`, `-` (`without`), `~` within the declared mask |
@@ -93,7 +94,9 @@ and the text grows with the depth, not with its square. A `json` member is a `Js
 use takes no list, map or bytes as a type argument (`generic-argument-is-collection`, a rule of the catalog), so a value of a
 type parameter is a scalar or a DTO, and a DTO freezes its own collections: a generic class never has to reach into a
 type argument.
-Members have no default value (OT-WIRE-552): every constructor parameter is `required`.
+A constructor parameter is `required` unless the member has a `clientDefault` (OT-CAT-110): then it is named and has that
+constant as its default. The default is a Dart-side convenience only: the writer still writes the member and the reader still
+requires it (OT-WIRE-552). Every `required` parameter comes before every defaulted one, each group in wire order.
 
 A member type of more than 80 characters that mentions no type parameter is named by a public alias `<Type><Member>` over a
 chain of private aliases (S5-Q14), so the field, the constructor and the copy do not repeat the text, and a class with more
@@ -212,8 +215,27 @@ to text: that is what the golden tests assert and what the CLI writes.
 - `client_emitter.dart` writes one file per service and hub client, plus `{library}_problem.dart`. Codecs are
   `PageOfInt32Codec.writeJson(w, page)` over the session codec kind. The generated code imports
   `package:open_transport/session.dart` and does not bind QUIC or WebTransport.
-- REST-only operations are omitted. Record `Open` uses `NullSlotValue` / `UuidSlotValue`. An enum path parameter is an
-  `Int32SlotValue` of the wire integer. Empty `OPEN` parameter lists are `const Open(path, [])`.
+- REST-only operations are omitted. Record `Open` uses `NullSlotValue` / `UuidSlotValue`. Empty `OPEN` parameter lists
+  are `const Open(path, [])`.
+- **Path kinds.** A path parameter takes the slot of its kind (OT-CAT-062): `int8` to `int64`, `int128`, `uint8` to
+  `uint64`, `uint128`, `boolean`, `string`, `uuid`, `date`, `time` and `datetime`, each as its own `*SlotValue`; an enum is
+  its integer in the slot of its `underlying` kind (a `uint64` value above the int64 range as its bits); a flags type is the
+  integer of its bits in the slot of its underlying kind. Any other kind is refused by the catalog check before the emitter
+  runs.
+- **Generated classes.** `<Service>Client` and `<Hub>HubClient` with one method per session operation, in composed-path
+  then name order, so the output does not depend on the catalog's order; `<Op>Call` per duplex operation (`send`,
+  `replies`, `close`); `<Record>Handle` for the `Open` of a record hub (the first snapshot, `changes`, `edit`, `dispose`);
+  `<Hub>HubChannel` with the sealed `<Hub>HubPush` and one case per push, only for a hub that has a push (a hub without a
+  push does not grow `openClientChannel`); and `<Library>Problem`, the typed problem every call throws for a `PROBLEM`.
+  An `Open` of a hub without a record is an ordinary duplex operation with its own `OpenCall`.
+- **Frames.** A unary, server-stream or client-stream call, and the `close()` of a duplex call, write `END` and finish
+  the client direction right after it (OT-SES-330). One reader owns each stream: a record handle's `changes` and `edit`
+  share the stream, `edit` only writes, and the reader runs only while `changes` has a listener that is not paused
+  (OT-SES-351). `dispose` resets `cancel` (OT-SES-705).
+- **Names and docs.** An operation named `Session`, or `OpenClientChannel` on a hub with a push, would collide with a
+  member of the client and is refused as `generated-name-collision`; a name that is only a local of the emitted method
+  (`Stream`, `Request`, `Frame`, `Channel`) is allowed. Operation summaries and descriptions go through `docEscape`, so
+  catalog text is never a Dartdoc reference, HTML or directive.
 
 ## Proof (what the tests do)
 

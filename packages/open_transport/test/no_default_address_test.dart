@@ -27,8 +27,8 @@ const Map<String, ({String reason, Set<String>? kinds})> _allowed = {
     kinds: null,
   ),
   'packages/open_transport/lib/src/session/base_address.dart': (
-    reason: 'the rule that `ws` is accepted only for a loopback host names `localhost`',
-    kinds: {'a localhost name'},
+    reason: 'the rule that `ws` is accepted only for a loopback host names `localhost` and `127.0.0.0/8`',
+    kinds: {'a localhost name', 'an IPv4 loopback or wildcard address'},
   ),
   'packages/open_transport/test/session/base_address_test.dart': (
     reason: 'the samples of the loopback rule: ws to a loopback host, and ws to hosts that only look like one',
@@ -49,10 +49,14 @@ final Map<String, RegExp> _forbidden = {
   'InternetAddress.loopback or .any': RegExp(
     r'InternetAddress\s*\.\s*(loopback|any)',
   ),
+  // The authority: optional userinfo, then a bracketed IPv6 literal (its colons are not a port) or a
+  // host with no colon, then the port.
   'a fixed port in a URL': RegExp(
-    r'://[^\s/'
+    r'://(?:[^\s/'
     "'"
-    r'"`<>]*:(?!0+(?!\d))\d+',
+    r'"`<>@]*@)?(?:\[[^\]\s]*\]|[^\s/'
+    "'"
+    r'"`<>\[\]:]*):(?!0+(?!\d))\d+',
   ),
   'a fixed port assignment': RegExp(
     r'\bport\s*[:=]\s*(?!0+(?!\d))\d+',
@@ -83,6 +87,8 @@ void main() {
         'a fixed port in a URL': [
           'https://example.test:4433/hub',
           'wss://example.test:443',
+          'https://[2001:db8::1]:4433/hub',
+          'https://user@example.test:4433/hub',
         ],
         'a fixed port assignment': ['port: 4433', 'port = 8080', 'port: 01'],
       };
@@ -108,6 +114,8 @@ void main() {
         'idleMs: 30000',
         'Uri.parse(Platform.environment[name]!)',
         '10.99.0.99',
+        'https://[2001:db8::1]/hub',
+        'https://[2001:db8::1]:0/hub',
       ];
       for (final sample in samples) {
         expect(defaultAddressFindings(sample), isEmpty, reason: sample);
@@ -123,13 +131,18 @@ void main() {
       var scanned = 0;
       for (final file in _files(root)) {
         final relative = file.path.substring(root.path.length + 1);
-        if (_allowed.containsKey(relative)) {
+        // An allowed file may name only the kinds of its entry; null allows every kind.
+        final allowed = _allowed[relative];
+        if (allowed != null && allowed.kinds == null) {
           continue;
         }
         scanned++;
         final lines = file.readAsLinesSync();
         for (var i = 0; i < lines.length; i++) {
           for (final finding in defaultAddressFindings(lines[i])) {
+            if (allowed != null && allowed.kinds!.contains(finding)) {
+              continue;
+            }
             problems.add('$relative:${i + 1}: $finding: ${lines[i].trim()}');
           }
         }

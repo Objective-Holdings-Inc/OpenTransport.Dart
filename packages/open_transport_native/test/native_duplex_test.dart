@@ -330,6 +330,46 @@ void main() {
       },
     );
 
+    test('a failed reset fails every later reset with the same error and no second native call', () async {
+      final session = await _open(fake, lifetime: lifetime);
+      final stream = await _openStream(session, fake, 21);
+      final first = stream.reset(StreamResetCode.refused);
+      await _flush();
+      fake.completeReset(
+        NativeReply(
+          NativeStatus.error,
+          0,
+          Uint8List.fromList('gone'.codeUnits),
+        ),
+      );
+      Object? firstError;
+      try {
+        await first;
+      } on StateError catch (e) {
+        firstError = e;
+      }
+      expect(firstError, isA<StateError>());
+      await expectLater(
+        stream.reset(StreamResetCode.cancel),
+        throwsA(same(firstError)),
+      );
+      expect(fake.resetArgs, [(21, StreamResetCode.refused.wire)]);
+      expect(fake.freed, isEmpty);
+    });
+
+    test('two resets with different codes send the first code only', () async {
+      final session = await _open(fake, lifetime: lifetime);
+      final stream = await _openStream(session, fake, 21);
+      final first = stream.reset(StreamResetCode.refused);
+      final second = stream.reset(StreamResetCode.cancel);
+      await _flush();
+      fake.completeReset(const NativeReply(NativeStatus.ok, 0, null));
+      await first;
+      await second;
+      expect(fake.resetArgs, [(21, StreamResetCode.refused.wire)]);
+      expect(fake.freed, [21]);
+    });
+
     test('a child reset twice frees the native stream once', () async {
       final session = await _open(fake, lifetime: lifetime);
       final stream = await _openStream(session, fake, 21);
@@ -387,7 +427,7 @@ void main() {
 
     test('a session dropped without close can be collected', () async {
       final weak = await _dropped(fake, lifetime);
-      await collectGarbage();
+      await collectGarbageUntil(() => weak.target == null);
       expect(weak.target, isNull);
       expect(fake.closes, isEmpty);
       expect(lifetime.released, isEmpty);
@@ -395,7 +435,7 @@ void main() {
 
     test('a peer close after the session was collected is ignored', () async {
       final weak = await _dropped(fake, lifetime);
-      await collectGarbage();
+      await collectGarbageUntil(() => weak.target == null);
       expect(weak.target, isNull);
       fake.completeClose(
         NativeReply(NativeStatus.peerClose, 0, _doneCapsule()),

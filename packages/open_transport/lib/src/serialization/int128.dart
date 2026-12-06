@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'bits.dart';
+import 'exact_integers.dart';
 import 'json_number_reader.dart';
 import 'wire_exception.dart';
 import 'wire_reason.dart';
@@ -16,12 +17,14 @@ final BigInt _maxValue = (BigInt.one << 127) - BigInt.one;
 final class Int128 {
   /// The value with these 64-bit patterns: [hi] is the signed high half, [lo] the low half.
   ///
-  /// Const so a generated constructor default can name it (OT-CAT-110). Readers and writers still
-  /// refuse to start under dart2js.
+  /// Const so a generated constructor default can name it (OT-CAT-110), so it cannot call
+  /// `ensureExactIntegers`; every other factory and [toBigInt] (and with it [toString]) refuse to start
+  /// under dart2js, as readers and writers do (design lock D15).
   const Int128.fromParts(this.hi, this.lo);
 
   /// The value of [value]; throws a [WireException] (`range`) outside -2^127 to 2^127 - 1.
   factory Int128.fromBigInt(BigInt value) {
+    ensureExactIntegers();
     if (value < _minValue || value > _maxValue) {
       throw WireException(WireReason.range, '$value is not an int128');
     }
@@ -29,12 +32,15 @@ final class Int128 {
   }
 
   /// The value of [value].
-  factory Int128.fromInt(int value) =>
-      Int128.fromParts(value < 0 ? -1 : 0, value);
+  factory Int128.fromInt(int value) {
+    ensureExactIntegers();
+    return Int128.fromParts(value < 0 ? -1 : 0, value);
+  }
 
   /// Reads the canonical JSON integer text of an int128 and refuses every other text with a
   /// [WireException] that carries the reason.
   factory Int128.parse(String text) {
+    ensureExactIntegers();
     final reader = JsonNumberReader();
     final value = reader.parseInt128(utf8.encode(text));
     if (value == null) {
@@ -50,7 +56,10 @@ final class Int128 {
   final int lo;
 
   /// The exact value as a [BigInt].
-  BigInt toBigInt() => signed128(hi, lo);
+  BigInt toBigInt() {
+    ensureExactIntegers();
+    return signed128(hi, lo);
+  }
 
   /// Orders by value: negative, zero or positive.
   int compareTo(Int128 other) => toBigInt().compareTo(other.toBigInt());

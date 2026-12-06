@@ -58,6 +58,14 @@ String _randomCase(String text, Random random) => text.splitMapJoin(
 );
 
 void main() {
+  test('JSON: key order is judged before the colon (OT-WIRE-007, issue 2)', () {
+    // The second key is below the first and has no colon after it: the order refusal wins.
+    expect(_json('{"$_one":1,"$_nil"2}'), WireReason.unsortedKey);
+    expect(_json('{"$_one":1,"$_one"2}'), WireReason.duplicateKey);
+    // In order, the missing colon is what is refused.
+    expect(_json('{"$_nil":1,"$_one"2}'), isNot(WireReason.unsortedKey));
+  });
+
   test('writer: keys ascend by their bytes; a repeat is duplicate-key, a lower key unsorted-key', () {
     for (final isJson in [false, true]) {
       final msgPack = MessagePackWriter();

@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:open_transport_websocket/open_transport_websocket.dart';
+import 'package:open_transport_websocket/src/rfc6455.dart';
 import 'package:test/test.dart';
 
 final Uint8List _mask = Uint8List.fromList([0x11, 0x22, 0x33, 0x44]);

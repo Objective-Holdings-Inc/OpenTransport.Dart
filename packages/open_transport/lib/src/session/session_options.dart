@@ -33,6 +33,7 @@ final class SessionOptions {
     this.refreshPolicy = DefaultRefreshPolicy.instance,
     this.allowAnonymous = false,
     this.onCredentialRefreshed,
+    this.onHostFault,
     this.holdAuthentication,
   });
 
@@ -75,22 +76,34 @@ final class SessionOptions {
   /// the library does not cap it silently. When the deadline passes, or the validator or the policy
   /// throws, the session closes `internal-error` and writes no `PROBLEM`.
   ///
-  /// A validator that yields is cut off at the deadline. A validator or a policy that blocks its
-  /// caller synchronously cannot be interrupted on one isolate (the policy is synchronous, see
-  /// OpenTransport.Dart issue 62), so the session is held until it returns; its answer is then
-  /// discarded because the deadline has passed, and the session closes `internal-error`.
+  /// The deadline covers the validator and the refresh policy together. A validator or a policy that
+  /// yields is cut off at the deadline. One that blocks its caller synchronously cannot be
+  /// interrupted on one isolate (OpenTransport issue 67), so the session is held until it returns;
+  /// its answer is then discarded because the deadline has passed, and the session closes
+  /// `internal-error`.
   final Duration refreshValidationDeadline;
 
   /// Check 5 of OT-SES-252.
   final RefreshPolicy refreshPolicy;
 
-  /// When true, a null `AUTHENTICATE` token is accepted as anonymous (OT-SES-226).
+  /// When true, a null `AUTHENTICATE` token opens an anonymous session (OT-SES-226): no principal,
+  /// the validator is not called, and the session lasts [maximumCredentialLifetime]. Every `OPEN` in
+  /// it is 401 `unauthenticated` (OT-SES-316: catalog format 1.0 has no anonymous operation, open
+  /// point P58), a `REFRESH` closes it `protocol-violation` (OT-SES-250), and it closes
+  /// `auth-expired` at the cap plus [expiryGrace] (OT-SES-225).
   ///
-  /// This slice defaults to false and refuses a null token as a bad token.
+  /// Default false: a null token is refused as a bad token, `PROBLEM` 401 then the close
+  /// `unauthenticated` (OT-SES-221), and the validator is not called either.
   final bool allowAnonymous;
 
   /// Raised after an accepted `REFRESH` (informative `onCredentialRefreshed`).
   final void Function(SessionPrincipal principal)? onCredentialRefreshed;
+
+  /// Raised with what a host hook threw or failed with: the credential validator, the refresh policy,
+  /// or an operation handler. It is for the host's log only; nothing of it reaches the wire, where
+  /// the session closes `internal-error` or the call ends with `PROBLEM` 500 carrying the code name
+  /// only (OT-SES-227, OT-SES-261, OT-SES-410).
+  final void Function(Object error, StackTrace stackTrace)? onHostFault;
 
   /// When set, the server waits for this future after it has judged `AUTHENTICATE` and before it
   /// writes `AUTHENTICATED`. Tests use it for OT-SES-223.
