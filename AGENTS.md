@@ -65,6 +65,9 @@ repository must reproduce.
    plain Dart libraries, not a Flutter app (a recorded exception to the app lint set).
 9. **No product, tenant or personal names** in files, tests or commit messages
    (`dotnet Scripts/BannedTerms.cs`; the pattern comes from `OT_BANNED_TERMS`).
+   **No banned NuGet packages**: `FluentAssertions`, `JsonSchema.Net`, `JsonPointer.Net` and
+   `Json.More.Net` (owner decision of 2026-12-06, spec issue #87) are never referenced, by any id that
+   starts with one either; `dotnet Scripts/BannedTerms.cs --packages` enforces it and needs no pattern.
 10. **No secrets** in the repository, ever. Registry keys live in repository secrets that the owner
     adds; agents never create registry accounts or keys.
 
@@ -97,6 +100,8 @@ dart test test/native_duplex_test.dart test/base_address_test.dart
 dart test test/handle_accounting_test.dart            # its own process: it loads the Rust core
 OT_NATIVE_CONFORMANCE=1 OT_NOTES_HOST=<OpenTransport.Samples.Notes.dll> dart test test/conformance_test.dart
 cd ../..
+dotnet Scripts/BannedTerms.cs --self-test
+dotnet Scripts/BannedTerms.cs --packages
 OT_BANNED_TERMS='<pattern>' dotnet Scripts/BannedTerms.cs
 markdownlint '**/*.md'
 ```

@@ -11,6 +11,15 @@
    A change merges after the local gates are green and the review ledger approves it.
 6. Licence: MIT. By contributing you agree your contribution is MIT-licensed.
 
+Banned packages: `dotnet Scripts/BannedTerms.cs --packages` fails (exit 1, with file:line) on a NuGet package id that
+equals or starts with a banned one, in any tracked `*.csproj`, `*.props`, `*.targets`, `*.fsproj`, `*.vbproj`,
+`packages.lock.json` or `#:package` directive, whatever the layout. Banned: `FluentAssertions` (no commercial or
+community-licensed test dependencies in any Objective-Holdings repository) and, by the owner's decision of 2026-12-06
+(spec issue #87), `JsonSchema.Net`, `JsonPointer.Net` and `Json.More.Net`. It needs no secret.
+`dotnet Scripts/BannedTerms.cs --self-test` checks the matcher. Pub packages are not NuGet ids and are not scanned;
+the only .NET project here is the loopback test host under `packages/open_transport_websocket/test/host`.
+
 Banned terms: `Scripts/BannedTerms.cs` fails when a tracked file mentions a term that must never ship
 here. The pattern is not stored in the repository: set `OT_BANNED_TERMS` to a regular expression in your
-own environment before you run it.
+own environment before you run it. Without `--packages` the script runs the package check first and then the term
+scan (exit 2 when the pattern is not set and no package was found).
