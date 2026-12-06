@@ -1,7 +1,7 @@
 // OT-WIRE-410 to 415: LocalDate, LocalTime and OffsetDateTime are our own value types over integer
 // calendar arithmetic. `DateTime` is used here only as an independent oracle, never by the types.
-/// The VM and dart2wasm are the correctness targets (design lock D15); under dart2js the
-/// readers refuse to start, which `dart2js_refusal_test.dart` proves.
+/// The VM and dart2wasm are the supported targets (design lock D4); dart2js is unsupported for 1.0.
+/// Chrome proves the wrong-value guard `ensureExactIntegers` in `dart2js_refusal_test.dart`.
 @TestOn('vm || wasm')
 library;
 

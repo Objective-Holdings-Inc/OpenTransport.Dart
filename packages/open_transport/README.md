@@ -59,7 +59,9 @@ final writer = MessagePackWriter()
   ..writeDateTime(OffsetDateTime.parse('2026-11-15T14:30:00.000000Z'));
 ```
 
-The browser target is dart2wasm. dart2js is not supported: its `int` is a double. The serialization library
-compiles with dart2js and `ensureExactIntegers()` throws there (call it from `main` to fail early; every reader
-and writer calls it too). The session layer (`package:open_transport/session.dart`) does not compile with
-dart2js today, and the start-up refusal that design lock D15 asks of a dart2js build is not implemented.
+The browser target is dart2wasm only. **dart2js is unsupported for 1.0** (owner decision, 2026-12-06): its `int`
+is a double, and no dart2js build is a supported mode. The session layer (`package:open_transport/session.dart`)
+does not compile with dart2js. The `ensureExactIntegers()` guard is how this package meets OT-WIRE-701: every
+reader and writer calls it when it is created (an application may also call it from `main`), and where `int` is not
+exact it throws a clear `UnsupportedError` before any value is read or written.
+`dart test -p chrome test/dart2js_refusal_test.dart` checks it.

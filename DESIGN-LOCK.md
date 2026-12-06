@@ -52,8 +52,11 @@ guard exists yet.
 
 ### D4. Dart targets native and dart2wasm
 
-- Decision: the package targets the Dart VM and dart2wasm. A debug dart2js path is not a correctness
-  target: it refuses the 64-bit and wider kinds at start-up with a clear error (`ensureExactIntegers`).
+- Decision: the package targets the Dart VM and dart2wasm; the browser target is dart2wasm only. dart2js is
+  UNSUPPORTED for 1.0 (amended by C8): no dart2js build is a supported mode.
+  The `ensureExactIntegers` guard of the serialization library is how this package meets OT-WIRE-701: where `int` is
+  not exact it refuses with a clear error when a reader or writer is created, so no value is read or written
+  inexactly; the two Chrome tests `dart2js_refusal_test.dart` and `generated_dart2js_refusal_test.dart` check it.
 - Owner words: "all apps compile to wasm, just debug not. Functionally not an issue, but for correctness production will get you the real deal." (relayed by the Orchestrator, 2026-11-30, `OpenTransport` D15)
 - Date: 2026-12-01
 - Ports: `OpenTransport` DESIGN-LOCK D15
@@ -143,7 +146,7 @@ guard exists yet.
 - Owner instruction: the four sentences quoted under D7 (`OpenTransport` lock 11, change record C11; relayed by the Orchestrator, 2026-12-01).
 - Change: adds D7. `WireUuid` and `packages/open_transport_uuid_value` are removed; the objects count in the D6 guard is 192.
 - Evidence: `wire.json` 314 of 314, `objects.json` 192 of 192, the other files unchanged, 0 pending-owner, 0 failed, on the Dart VM and on dart2wasm;
-  `generator-diagnostics.json` 30 of 30; the dart2js refusal test 2 of 2.
+  `generator-diagnostics.json` 30 of 30; the Chrome guard test `dart2js_refusal_test.dart` 2 of 2.
 
 ### C4. The generator
 
@@ -172,3 +175,10 @@ guard exists yet.
 - Owner instruction: the final verification of the generator (relayed by the Orchestrator, 2026-12-02): a member alias must not shadow a name the generated file uses, and the time for a whole catalog is bounded.
 - Change: S5-Q14 (the alias rule `Type`, `Type2`, ...; the running output budget; `catalog-too-complex`). D8 is unchanged.
 - Evidence: `test/generator_aliases_test.dart`, `test/cli_end_to_end_test.dart` (the failing inputs built and analysed clean), `test/generator_limits_test.dart` and `test/generator_slow_test.dart` (100 classes and 1,800 classes).
+
+### C8. dart2js is unsupported for 1.0
+
+- Date: 2026-12-06
+- Owner instruction: owner decision, 2026-12-06 (issue #80): the browser target is dart2wasm only and dart2js is UNSUPPORTED for 1.0.
+- Change: D4 text, as the spec amended D15 (spec commit `4e2fc8f`, D15 and C15; OT-WIRE-701 keeps its MUST and gains a non-normative note that a Dart library's own guard is its way of meeting it). The guard `ensureExactIntegers` is how this package meets OT-WIRE-701; no dart2js build is a supported mode. The earlier wording of D4 (a start-up refusal of 64-bit kinds on a debug dart2js path) is replaced. No code changes; the guard and its two Chrome tests (`dart2js_refusal_test.dart`, `generated_dart2js_refusal_test.dart`) stay.
+- Evidence: README.md, `packages/open_transport/README.md`, AGENTS.md rule 4, `docs/design/api-shape.md` and the browser packages say the same.

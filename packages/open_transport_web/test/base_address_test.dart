@@ -14,7 +14,7 @@ import 'support/fake_browser.dart';
 /// tests run on the VM and in the browser (dart2wasm): the platform-independent part, and the
 /// connector with a test double. No lane of `dart test` can run the case of a run with a define: a
 /// define reaches neither a VM test isolate nor a dart2wasm suite (`package:test` passes no compiler
-/// arguments to dart2wasm), and the library does not compile with dart2js (design lock D15). That case
+/// arguments to dart2wasm), and the library does not compile with dart2js (unsupported for 1.0, design lock D4). That case
 /// stays skipped here (OpenTransport.Dart issue 65, item 3).
 /// The define of this test run, empty unless the suite was started with `--define=OT_BASE_ADDRESS`.
 const _definedByTheRun = String.fromEnvironment('OT_BASE_ADDRESS');

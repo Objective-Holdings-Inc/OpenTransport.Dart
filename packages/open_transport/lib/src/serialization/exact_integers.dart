@@ -13,11 +13,14 @@ bool _probeExactIntegers() {
 
 /// Throws an [UnsupportedError] unless the `int` of this platform is a signed 64-bit integer.
 ///
-/// OpenTransport targets Dart native and dart2wasm (design lock D15). A debug build compiled with
-/// dart2js is not a correctness target: its `int` is a double and cannot hold the 64-bit and
-/// wider kinds, so the readers, writers and the 64-bit and wider value types refuse to start there
-/// with this error instead of returning a wrong value. Every reader and writer calls this when it
-/// is created; an application may call it from `main` to fail before it does any work.
+/// This is how the package meets OT-WIRE-701: an implementation that cannot hold the 64-bit and wider
+/// kinds exactly must refuse, with a clear error, before it reads or writes a value of them. Every
+/// reader and writer calls this when it is created, and so do the factories and conversions of the
+/// 64-bit and wider value types (a const `fromParts` constructor cannot); an application may call it
+/// from `main` to fail before it does any work.
+///
+/// OpenTransport targets Dart native and dart2wasm (design lock D4). dart2js is such a platform: its
+/// `int` is a double. It is unsupported for 1.0, and the browser target is dart2wasm only.
 void ensureExactIntegers() {
   if (!_intsAreExact) {
     throw UnsupportedError(

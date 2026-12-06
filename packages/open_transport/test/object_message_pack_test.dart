@@ -1,7 +1,7 @@
 // The MessagePack object and union primitives (OT-WIRE-520, 521, 530, 531, 600 to 604, design lock D19),
 // driven by code written by hand in the shape the generator will emit. Every refusal asserts its exact
 // reason; the vectors of `objects.json` prove the same rules through the catalog interpreter.
-/// The VM and dart2wasm are the correctness targets (design lock D15).
+/// The VM and dart2wasm are the supported targets (design lock D4); dart2js is unsupported for 1.0.
 @TestOn('vm || wasm')
 library;
 

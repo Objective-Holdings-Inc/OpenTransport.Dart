@@ -1,8 +1,8 @@
-// The shared conformance vectors (design lock D2, D15): every case of every vector file is run
+// The shared conformance vectors (design lock D2, D4): every case of every vector file is run
 // against the codecs, on the Dart VM and on dart2wasm. A case this package cannot run is counted as
 // out-of-scope (or marked pending-owner by the file) and printed, never passed.
-/// The VM and dart2wasm are the correctness targets (design lock D15); under dart2js the
-/// readers refuse to start, which `dart2js_refusal_test.dart` proves.
+/// The VM and dart2wasm are the supported targets (design lock D4); dart2js is unsupported for 1.0.
+/// Chrome proves the wrong-value guard `ensureExactIntegers` in `dart2js_refusal_test.dart`.
 @TestOn('vm || wasm')
 library;
 

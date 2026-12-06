@@ -1,7 +1,7 @@
 // OT-WIRE-014, 022, 024: strings are strict UTF-8 on MessagePack and strict canonical JSON, with no
 // replacement character anywhere. `dart:convert` is used here only as an independent oracle.
-/// The VM and dart2wasm are the correctness targets (design lock D15); under dart2js the
-/// readers refuse to start, which `dart2js_refusal_test.dart` proves.
+/// The VM and dart2wasm are the supported targets (design lock D4); dart2js is unsupported for 1.0.
+/// Chrome proves the wrong-value guard `ensureExactIntegers` in `dart2js_refusal_test.dart`.
 @TestOn('vm || wasm')
 library;
 

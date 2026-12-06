@@ -251,7 +251,7 @@ to text: that is what the golden tests assert and what the CLI writes.
    be built as a generated value; the interpreter's refusal reason stands for them and a test pins the two. The generated code of
    `rich.catalog.json` round-trips values of every kind, collection, closed generic and union it holds, and a value of it cannot
    be changed through any route.
-3. dart2js still refuses at start-up (the runtime's guard); `dart format` and `dart analyze --fatal-infos` are clean on the
+3. The runtime's `ensureExactIntegers` guard is unchanged (dart2js is unsupported for 1.0; two Chrome tests check the guard); `dart format` and `dart analyze --fatal-infos` are clean on the
    generator, its tests and the committed generated fixtures.
 4. The CLI end to end: a temporary app inside the worktree with a config and a catalog, the CLI as a process, `build_runner`, the
    generated code compiled, analysed with the repository's rules and used by a program, and a second run that changes nothing,

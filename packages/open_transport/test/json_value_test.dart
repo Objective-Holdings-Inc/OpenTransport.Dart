@@ -1,6 +1,6 @@
 // The `json` kind on JSON (OT-WIRE-540, OT-WIRE-541, OT-WIRE-600, OT-WIRE-604): an immutable tree, keys
 // in ascending order of their UTF-8 bytes, an integer or a binary64 number, the depth limit of 64.
-/// The VM and dart2wasm are the correctness targets (design lock D15).
+/// The VM and dart2wasm are the supported targets (design lock D4); dart2js is unsupported for 1.0.
 @TestOn('vm || wasm')
 library;
 

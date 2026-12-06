@@ -1,6 +1,6 @@
 // OT-WIRE-011, 510, 511, 550, 600, 601: lists, maps, nullables and the limits, on both wires.
-/// The VM and dart2wasm are the correctness targets (design lock D15); under dart2js the
-/// readers refuse to start, which `dart2js_refusal_test.dart` proves.
+/// The VM and dart2wasm are the supported targets (design lock D4); dart2js is unsupported for 1.0.
+/// Chrome proves the wrong-value guard `ensureExactIntegers` in `dart2js_refusal_test.dart`.
 @TestOn('vm || wasm')
 library;
 

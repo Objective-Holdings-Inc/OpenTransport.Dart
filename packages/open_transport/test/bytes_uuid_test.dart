@@ -1,7 +1,7 @@
 // OT-WIRE-402 to 405: bytes are `bin` and padded base64, uuids are fixext 16 code 0x11 and lowercase
 // canonical text. `dart:convert` is used here only as an independent oracle.
-/// The VM and dart2wasm are the correctness targets (design lock D15); under dart2js the
-/// readers refuse to start, which `dart2js_refusal_test.dart` proves.
+/// The VM and dart2wasm are the supported targets (design lock D4); dart2js is unsupported for 1.0.
+/// Chrome proves the wrong-value guard `ensureExactIntegers` in `dart2js_refusal_test.dart`.
 @TestOn('vm || wasm')
 library;
 

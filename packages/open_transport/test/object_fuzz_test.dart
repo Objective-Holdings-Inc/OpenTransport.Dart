@@ -2,7 +2,7 @@
 // writes back to exactly the same bytes, and a read never throws. Every single-byte replacement,
 // deletion and truncation of a golden goes into the readers; whatever they accept must round trip byte
 // for byte.
-/// The VM and dart2wasm are the correctness targets (design lock D15).
+/// The VM and dart2wasm are the supported targets (design lock D4); dart2js is unsupported for 1.0.
 @TestOn('vm || wasm')
 library;
 

@@ -1,7 +1,7 @@
-/// Under dart2js (a debug browser build) an `int` is a double, so the readers and writers of `open_transport` refuse to
-/// start (design lock D15). Generated code only calls them, so every generated codec refuses at its first use with the
-/// runtime's clear error, and a generated type has no way around it. This file runs only there:
-/// `dart test -p chrome test/generated_dart2js_refusal_test.dart`.
+/// dart2js is unsupported for 1.0 (design lock D4). Where the `int` is a double, the readers and writers of
+/// `open_transport` throw instead of returning a wrong value (`ensureExactIntegers`). Generated code only calls
+/// them, so every generated codec throws at its first use with the runtime's error. This file checks that guard in
+/// Chrome: `dart test -p chrome test/generated_dart2js_refusal_test.dart`.
 @TestOn('js')
 library;
 

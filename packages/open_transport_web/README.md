@@ -8,6 +8,9 @@ streams are refused (OT-SES-020). The native FFI binding is
 Certificate hashes pin the leaf. The browser cannot skip name and chain checks,
 cannot set CONNECT headers, and cannot choose SNI apart from the URL host.
 
+The browser target is dart2wasm only; dart2js is unsupported for 1.0 (see
+`package:open_transport`).
+
 ## Connect
 
 ```dart

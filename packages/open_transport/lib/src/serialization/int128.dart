@@ -19,7 +19,7 @@ final class Int128 {
   ///
   /// Const so a generated constructor default can name it (OT-CAT-110), so it cannot call
   /// `ensureExactIntegers`; every other factory and [toBigInt] (and with it [toString]) refuse to start
-  /// under dart2js, as readers and writers do (design lock D15).
+  /// under dart2js, as readers and writers do (a wrong-value guard; dart2js is unsupported for 1.0).
   const Int128.fromParts(this.hi, this.lo);
 
   /// The value of [value]; throws a [WireException] (`range`) outside -2^127 to 2^127 - 1.

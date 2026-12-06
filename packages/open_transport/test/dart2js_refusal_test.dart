@@ -1,6 +1,7 @@
-/// Under dart2js (a debug browser build) an `int` is a double and cannot hold the 64-bit and wider
-/// kinds, so every entry point refuses to start with a clear error (design lock D15). This file runs
-/// only there: `dart test -p chrome test/dart2js_refusal_test.dart`.
+/// dart2js is unsupported for 1.0 (design lock D4). Its `int` is a double and cannot hold the 64-bit
+/// and wider kinds, so every entry point throws a clear error instead of returning a wrong value
+/// (`ensureExactIntegers`). This file checks that guard in Chrome:
+/// `dart test -p chrome test/dart2js_refusal_test.dart`.
 @TestOn('js')
 library;
 

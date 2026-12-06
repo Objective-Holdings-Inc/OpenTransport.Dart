@@ -8,8 +8,8 @@
 /// times, lists, maps and nullables. Every type has exactly one wire form; a reader refuses every
 /// other form with a named `WireReason`, and nothing is configurable (design lock D10).
 ///
-/// The package targets the Dart VM and dart2wasm. A debug build compiled with dart2js is not a
-/// correctness target: `ensureExactIntegers` refuses to start there.
+/// The package targets the Dart VM and dart2wasm. dart2js is unsupported for 1.0: its `int` is a
+/// double, and `ensureExactIntegers` refuses there (OT-WIRE-701) when a reader or writer is created.
 library;
 
 export 'src/serialization/dart_date_time_adapter.dart'

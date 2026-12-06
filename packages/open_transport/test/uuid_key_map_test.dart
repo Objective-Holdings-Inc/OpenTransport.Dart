@@ -1,8 +1,8 @@
 // OT-WIRE-513 and 514: a map whose keys are uuids. MessagePack keys are fixext 16 code 0x11, JSON keys
 // the canonical lowercase text, entries ascend by the 16 bytes (which is the order of the texts), and
 // a key is a `UuidValue` of `package:uuid`.
-/// The VM and dart2wasm are the correctness targets (design lock D15); under dart2js the
-/// readers refuse to start, which `dart2js_refusal_test.dart` proves.
+/// The VM and dart2wasm are the supported targets (design lock D4); dart2js is unsupported for 1.0.
+/// Chrome proves the wrong-value guard `ensureExactIntegers` in `dart2js_refusal_test.dart`.
 @TestOn('vm || wasm')
 library;
 

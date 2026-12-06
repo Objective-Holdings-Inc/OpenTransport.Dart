@@ -180,8 +180,10 @@ a type named like the runtime or `dart_mappable` (`WireReason`, `Field`) as `res
 ## Platforms
 
 The generator writes LF line ends and `--check` compares bytes, so a checkout of the output folder must keep LF
-(`*.dart text eol=lf` in `.gitattributes`, as this repository does for its fixtures). The Dart VM and dart2wasm are the correctness targets. Under dart2js (a debug browser build) every generated codec refuses to
-start with the runtime's clear error, because `package:open_transport` does.
+(`*.dart text eol=lf` in `.gitattributes`, as this repository does for its fixtures). The Dart VM and dart2wasm are the targets;
+dart2js is unsupported for 1.0. Where the `int` is not exact (dart2js) every generated codec throws the runtime's error
+when its reader or writer is created, because `package:open_transport` does (the way this package meets OT-WIRE-701);
+the test listed below checks it in Chrome.
 
 ## Replacing swagger_parser
 

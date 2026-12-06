@@ -1,8 +1,8 @@
 // OT-WIRE-001: every accepted input writes back to exactly the same bytes, so a reader accepts one
 // form per value and nothing else. Random and mutated inputs go into every numeric reader; a read
 // never throws, and whatever it accepts must round trip byte for byte.
-/// The VM and dart2wasm are the correctness targets (design lock D15); under dart2js the
-/// readers refuse to start, which `dart2js_refusal_test.dart` proves.
+/// The VM and dart2wasm are the supported targets (design lock D4); dart2js is unsupported for 1.0.
+/// Chrome proves the wrong-value guard `ensureExactIntegers` in `dart2js_refusal_test.dart`.
 @TestOn('vm || wasm')
 library;
 

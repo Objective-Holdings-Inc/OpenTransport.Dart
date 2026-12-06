@@ -39,7 +39,7 @@ the width of its wrapper) throws a `RangeError`.
 | Kind | Dart type | Representation |
 | --- | --- | --- |
 | `int8` to `int32`, `uint8` to `uint32` | `int` | range-checked by the reader and the writer |
-| `int64`, `duration` | `int`, `Duration` | 64-bit on the VM and dart2wasm; refused at start-up on dart2js |
+| `int64`, `duration` | `int`, `Duration` | 64-bit on the VM and dart2wasm; dart2js is unsupported for 1.0 |
 | `uint64` | `Uint64` | the 64 bits as an `int`; orders by the unsigned value |
 | `int128`, `uint128` | `Int128`, `Uint128` | two 64-bit patterns; `toBigInt()` and `fromBigInt` |
 | `binary16`, `binary32` | `Float16`, `Float32` | the raw IEEE bits; `toDouble()` is exact |
@@ -61,9 +61,13 @@ analyzer and fails on any such name, callback parameter or setter, and on any ch
 
 ## Platforms
 
-The Dart VM and dart2wasm are the correctness targets (design lock D15). `ensureExactIntegers()` probes the `int`
-once; every reader, writer and 128-bit type calls it when it is created. Under dart2js it throws an
-`UnsupportedError` with a clear message (`test/dart2js_refusal_test.dart` runs that in Chrome).
+The Dart VM and dart2wasm are the targets (design lock D4; spec D15); the browser target is dart2wasm only, and dart2js
+is unsupported for 1.0 (owner decision, 2026-12-06, issue #80): no dart2js build is a supported mode. `ensureExactIntegers()`
+probes the `int` once and is how this package meets OT-WIRE-701: every reader, writer and 128-bit factory or conversion
+calls it when it is created, and where the `int` is not exact it throws an `UnsupportedError` with a clear message,
+before any value is read or written. The const `fromParts` constructors of `Int128` and `Uint128` cannot call it; a value
+built there is refused when it is converted or when a reader or writer is created for it. `test/dart2js_refusal_test.dart`
+checks the guard in Chrome, and `generated_dart2js_refusal_test.dart` does the same for generated codecs.
 
 No reflection, no `dart:mirrors`, no `dart:convert` on the wire path (the tests use it to read the vector files),
 no `package:decimal`, `msgpack_dart`, `pro_mpack` or `dart_mappable`.

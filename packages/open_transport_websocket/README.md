@@ -72,6 +72,8 @@ close is mapped onto a session close code:
 
 ## Browser limits
 
+The browser target is dart2wasm only; dart2js is unsupported for 1.0 (see `package:open_transport`).
+
 In a page `connectWebSocketSession` opens the browser `WebSocket` (`package:web`, `binaryType` `arraybuffer`)
 and binds it through `BrowserWebSocketPort`, the same session binding as the native client. The browser API
 imposes these limits:

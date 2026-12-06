@@ -69,10 +69,12 @@ dart test -p chrome --compiler dart2wasm test/vector_runner_test.dart
 `CHROME_EXECUTABLE` names the browser when it is not on the path. The runner reports, per file, how many
 cases passed, are pending-owner, are out-of-scope and failed; failed must be 0.
 
-The browser target is dart2wasm. dart2js is not supported: its `int` is a double and cannot hold the 64-bit
-and wider kinds. The serialization library alone compiles with dart2js, and there `ensureExactIntegers()`
-(called by every reader and writer) throws at first use. The session layer does not compile with dart2js at
-all today (`refresh_schedule.dart` holds a 64-bit literal). The clear start-up refusal that design lock D15
-asks of a dart2js build is not implemented.
+The browser target is dart2wasm only. **dart2js is unsupported for 1.0** (owner decision, 2026-12-06): its `int`
+is a double and cannot hold the 64-bit and wider kinds, and no dart2js build is a supported mode. The session layer
+does not compile with dart2js (`refresh_schedule.dart` holds a 64-bit literal). The serialization library's
+`ensureExactIntegers()` guard is how this package meets OT-WIRE-701: every reader and writer calls it when it is
+created, and where `int` is not exact it throws a clear `UnsupportedError` before any value is read or written. Two
+Chrome tests check it (`dart test -p chrome test/dart2js_refusal_test.dart` in `packages/open_transport`,
+`test/generated_dart2js_refusal_test.dart` in `packages/open_transport_generator`).
 
 GitHub Actions are disabled by the owner for now; every gate runs locally. Licence: MIT.

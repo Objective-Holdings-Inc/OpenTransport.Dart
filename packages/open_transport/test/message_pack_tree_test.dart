@@ -2,7 +2,7 @@
 // of nil, booleans, the int family, float 64, str, array and map, keys in ascending order of their UTF-8
 // bytes, the depth limit of 64. Every refusal asserts its exact reason; the vectors of `objects.json` prove
 // the same rules through the catalog interpreter.
-/// The VM and dart2wasm are the correctness targets (design lock D15).
+/// The VM and dart2wasm are the supported targets (design lock D4); dart2js is unsupported for 1.0.
 @TestOn('vm || wasm')
 library;
 

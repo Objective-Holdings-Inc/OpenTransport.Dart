@@ -43,9 +43,15 @@ repository must reproduce.
 3. **Exact numbers.** Integers and decimals are never parsed or held through a `double`; a
    conversion to `double` is lossy and its name says so (`toDoubleRounded`). Money is
    `Decimal128`. Floats are rounded and printed with exact big-integer arithmetic.
-4. **Targets (design lock D15).** The Dart VM and dart2wasm are the correctness targets. A debug
-   build compiled with dart2js is not: `ensureExactIntegers()` refuses to start there with a clear
-   error. No reflection and no `dart:mirrors`: the generated code of later slices replaces it.
+4. **Targets (design lock D4; spec D15, OT-WIRE-701).** The Dart VM and dart2wasm are the targets; the
+   browser target is dart2wasm only. dart2js is UNSUPPORTED for 1.0 (owner decision, 2026-12-06, issue
+   #80): no dart2js build is a supported mode. The `ensureExactIntegers()` guard is how this package meets
+   OT-WIRE-701: where `int` is not exact it throws an `UnsupportedError` when a reader or writer is created
+   (and in the 64-bit and wider value factories and conversions), so no value is read or written
+   inexactly. Two repo-local Chrome tests check it
+   (`packages/open_transport/test/dart2js_refusal_test.dart`,
+   `packages/open_transport_generator/test/generated_dart2js_refusal_test.dart`). No reflection and no
+   `dart:mirrors`: the generated code of later slices replaces it.
 5. **Anti-slop.** No filler layers, no helper whose only job is to forward a call with the same
    signature, no speculative abstraction.
 6. **Anti-complexity.** The smallest change that matches the existing pattern.

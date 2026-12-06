@@ -2,6 +2,11 @@
 
 ## 0.1.0
 
+- dart2js is unsupported for 1.0 (owner decision, 2026-12-06, issue 80): the browser target is dart2wasm only. No code
+  change: the `ensureExactIntegers` guard is how this package meets OT-WIRE-701 (it refuses when a reader or writer is
+  created where `int` is not exact), and no dart2js build is a supported mode (design lock D4, change record C8; spec
+  commit 4e2fc8f, D15 and C15).
+
 - `package:open_transport/decimal.dart` (issues 33 and 77, owner answer "The lock wins: Decimal128"): `toDecimal()` on
   `Decimal128` and `toDecimal128()` on the `Decimal` of `package:decimal` (3.2.7, Apache-2.0, pinned exactly). The
   conversion is exact both ways for the value; `toDecimal128` gives the datum of the plain text (the smallest
@@ -18,8 +23,10 @@
   reader must return (OT-WIRE-303: `1.50` and `1.5` are distinct data). No reader or writer imports `package:decimal`.
 
 - `Int128` and `Uint128`: `fromBigInt`, `fromInt`, `parse` and `toBigInt` (and with it `toString`) call
-  `ensureExactIntegers` again (issue 29); only the const `fromParts` cannot, so a dart2js build refuses at the first
-  use of a 128-bit value outside a const default, as design lock D15 requires.
+  `ensureExactIntegers` again (issue 29); only the const `fromParts` cannot. Where `int` is not exact, a
+  value built through `fromParts` (a const default of a generated constructor) is therefore held without a refusal, and
+  is refused when it is converted (`toBigInt`, `toString`) or when a reader or writer is created to read or write it;
+  no value is read or written inexactly (OT-WIRE-701).
 
 - Anonymous sessions (OT-SES-226, issue 40, as OpenTransport.NET PR 170). `SessionOptions.allowAnonymous` (default
   false) is the server's opt-in: a null `AUTHENTICATE` token then opens a session with no principal that lasts the

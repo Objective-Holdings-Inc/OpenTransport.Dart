@@ -19,5 +19,5 @@
   big-endian.
 - **Wrapper type**: a Dart value type over the raw IEEE bits of a kind that Dart has no native type for
   (`Float16`, `Decimal128`, `Int128`, ...).
-- **Exact integers**: a platform whose `int` is a signed 64-bit integer (the VM and dart2wasm, not
-  dart2js); `ensureExactIntegers()` checks it.
+- **Exact integers**: a platform whose `int` is a signed 64-bit integer (the VM and dart2wasm; dart2js is
+  unsupported for 1.0); `ensureExactIntegers()` checks it.
