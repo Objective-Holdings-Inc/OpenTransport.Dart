@@ -1134,7 +1134,9 @@ final class _Reader {
     }
     final rolesValue = map['roles'];
     if (rolesValue is! List<Object?>) {
-      _add('schema', pointer(path, 'roles'), 'roles is an array');
+      if (map.containsKey('roles')) {
+        _add('schema', pointer(path, 'roles'), 'roles is an array');
+      }
       return null;
     }
     final roles = <String>[];
@@ -1157,6 +1159,34 @@ final class _Reader {
     return SecurityDecl(roles: roles);
   }
 
+  /// The one form of the anonymous marker (OT-CAT-120): the `security` of an operation holds the one key
+  /// `anonymous`, and its value is `true`. Returns whether the operation is anonymous; an operation without
+  /// `security` is not.
+  bool _readAnonymous(Map<String, Object?> operation, String path) {
+    if (!operation.containsKey('security')) {
+      return false;
+    }
+    final securityPath = pointer(path, 'security');
+    final map = _object(
+      operation['security'],
+      securityPath,
+      {'anonymous'},
+      {'anonymous'},
+    );
+    if (map == null || !map.containsKey('anonymous')) {
+      return false;
+    }
+    if (map['anonymous'] != true) {
+      _add(
+        'schema',
+        pointer(securityPath, 'anonymous'),
+        'anonymous is true: an operation that is not anonymous has no security (OT-CAT-120)',
+      );
+      return false;
+    }
+    return true;
+  }
+
   RawOperation? _readOperation(Object? value, String path) {
     final map = _object(
       value,
@@ -1171,6 +1201,7 @@ final class _Reader {
         'request',
         'response',
         'problems',
+        'security',
         'summary',
         'description',
         'obsolete',
@@ -1215,6 +1246,7 @@ final class _Reader {
     );
     final response = _typeText(map, 'response', path);
     final problems = _readProblems(map['problems'], pointer(path, 'problems'));
+    final anonymous = _readAnonymous(map, path);
     if (name == null || shape == null || method == null || response == null) {
       return null;
     }
@@ -1231,6 +1263,7 @@ final class _Reader {
       summary: _string(map, 'summary', path, nonEmpty: true),
       description: _string(map, 'description', path, nonEmpty: true),
       obsolete: _string(map, 'obsolete', path, nonEmpty: true),
+      anonymous: anonymous,
       path: path,
     );
   }

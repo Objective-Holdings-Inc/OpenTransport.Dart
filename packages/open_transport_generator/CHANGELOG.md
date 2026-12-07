@@ -2,6 +2,16 @@
 
 ## 0.1.0
 
+- The anonymous-operation marker of the catalog (issue 85, spec commit 4e2fc8f, OT-CAT-120 and 121): the reader accepts
+  `security: { "anonymous": true }` on an operation, refuses every other form as `schema` at the pointer of the
+  offending key (`false`, a string, a number, `null`, an empty `security`, `roles` or an unknown key on an operation,
+  `anonymous` on a hub or a service) and reports `anonymous-on-push`, `anonymous-on-record` and `anonymous-with-roles`.
+  `OperationDecl.anonymous` carries the marker; a generated method says in its doc comment that a session opened with
+  no token may call it, and no signature changes. A hub or service `security` without `roles` is `schema` once, at
+  `/security` (it was also reported at `/security/roles`). The 18 `anonymous-*` cases of `refusals.json` are compared
+  with every code, none left out; the client scenario (a null-token session calls `v1/public/welcome`, any other
+  operation is the server's 401) runs through the generated client of the scenario catalog against a scripted peer.
+
 - Leftovers of PR 23 (issues 26, 27, 28). A `clientDefault` that is not a canonical integer (`1.5`, `1e2`, `-0`) on
   an integer or enum slot is `schema` only, as `position` and enum `value` are, not `client-default-kind`. The text of
   a string `clientDefault` is judged (OT-CAT-011) only once the slot is an eligible string slot; an ineligible slot is

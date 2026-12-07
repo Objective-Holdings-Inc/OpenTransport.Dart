@@ -42,8 +42,11 @@ The input is a catalog JSON file. The reader is the generator's own:
    checks, asserting the same codes at the same pointers. The generator does check OT-CAT-060 to 080 (services, hubs,
    operations, records, mounts), OT-CAT-110 (`client-default-ineligible`, `client-default-not-constant`,
    `client-default-missing`, `client-default-kind`, `client-default-range`, `client-default-undeclared`, and
-   `invalid-text` on a string `clientDefault`), and OT-CAT-111 (`client-default-on-read`, `client-default-not-request`)
-   by walking services.
+   `invalid-text` on a string `clientDefault`), OT-CAT-111 (`client-default-on-read`, `client-default-not-request`)
+   and OT-CAT-120 and 121 (the one form of the `security.anonymous` marker on an operation as `schema`, then
+   `anonymous-on-push`, `anonymous-on-record` and `anonymous-with-roles` at the pointer of the marker) by walking
+   services. The marker changes no signature: the doc comment of a generated method says that a session opened with no
+   token may call the operation, and the client refuses nothing itself (the server answers 401, OT-SES-316).
 
 Dart-specific refusals use the codes the catalog has. A wire member name or enum member name (first letter lowered) that is a
 reserved word of Dart, and the type name `Function`, are `reserved-word` (OT-CAT-093); the generator also refuses the lower-case

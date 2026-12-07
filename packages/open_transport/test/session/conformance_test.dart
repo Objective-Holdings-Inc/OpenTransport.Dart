@@ -67,6 +67,17 @@ void main() {
     'server-keep-alive',
   };
 
+  // The anonymous-operation scenarios of the spec (OT-SES-226, OT-SES-316, OT-SES-830, OT-CAT-120) whose subject is a
+  // server. This library's subject is the client and the generator: the client is proven against a scripted peer in
+  // `open_transport_generator/test/generated_anonymous_client_test.dart`, and the catalog reader against the
+  // `anonymous-*` cases of `refusals.json`. The Dart `SessionServer` hands an operation to a principal only and
+  // has no per-operation marker (issue 89), and the library has no REST client or server (issue 90), so these
+  // scenarios are classified out of scope, never passed by omission.
+  const sessionServerOutOfScope = {
+    'anonymous-operation',
+    'anonymous-operation-on-authenticated-session',
+  };
+
   const refreshInSlice = {
     'refresh-keeps-session-hot',
     'expiry-without-refresh',
@@ -106,7 +117,81 @@ void main() {
   };
 
   test('OT-SES session.json in-slice ids are known', () {
-    _assertFile('session.json', sessionInSlice, sessionLaterSlice);
+    _assertFile('session.json', sessionInSlice, {
+      ...sessionLaterSlice,
+      ...sessionServerOutOfScope,
+    });
+  });
+
+  // Every scenario of the spec that names anonymous is classified: the one this library walks, or a server subject that
+  // is out of scope. A new anonymous scenario, or one whose subject is not a server, fails here until it is classified.
+  test('every anonymous scenario of the spec is walked or a classified server subject', () {
+    const walked = {'session.json': 'anonymous-session'};
+    const serverOutOfScope = {
+      'session.json': sessionServerOutOfScope,
+      'rest.json': {
+        'rest-anonymous-operation',
+        'rest-anonymous-operation-refused-token',
+        'rest-anonymous-operation-malformed-authorization',
+      },
+      'limits.json': {'anonymous-message-over-operation-limit'},
+    };
+    final root = locateSpec(Directory.current);
+    final problems = <String>[];
+    var classified = 0;
+    var scenarioFiles = 0;
+    // Every file of conformance/scenarios that holds scenarios, so a new anonymous scenario in another file cannot go
+    // unclassified. The catalog and the schema of the folder hold no `scenarios` list.
+    final files =
+        Directory('${root.path}/conformance/scenarios')
+            .listSync()
+            .whereType<File>()
+            .where((f) => f.path.endsWith('.json'))
+            .toList()
+          ..sort((a, b) => a.path.compareTo(b.path));
+    for (final f in files) {
+      final document = jsonDecode(f.readAsStringSync()) as Map<String, Object?>;
+      final scenarios = document['scenarios'];
+      if (scenarios is! List<Object?>) {
+        continue;
+      }
+      scenarioFiles++;
+      final file = f.uri.pathSegments.last;
+      final anonymous = {
+        for (final raw in scenarios)
+          if ((raw! as Map<String, Object?>)['id']! as String case final id
+              when id.contains('anonymous'))
+            id: (raw as Map<String, Object?>)['subject'],
+      };
+      final outOfScope = serverOutOfScope[file] ?? const <String>{};
+      for (final entry in anonymous.entries) {
+        if (walked[file] == entry.key) {
+          classified++;
+        } else if (outOfScope.contains(entry.key)) {
+          classified++;
+          if (entry.value != 'server') {
+            problems.add(
+              '$file::${entry.key} is classified out of scope but its subject is ${entry.value}',
+            );
+          }
+        } else {
+          problems.add('$file::${entry.key} is not classified');
+        }
+      }
+      for (final id in outOfScope) {
+        if (!anonymous.containsKey(id)) {
+          problems.add('$file is missing the classified id $id');
+        }
+      }
+    }
+    expect(
+      scenarioFiles,
+      greaterThanOrEqualTo(3),
+      reason: 'the scenario files were not found',
+    );
+    expect(problems, isEmpty);
+    // One walked scenario and six server subjects, the whole of what the spec names anonymous.
+    expect(classified, 7);
   });
 
   test('OT-SES refresh.json in-slice ids are known', () {

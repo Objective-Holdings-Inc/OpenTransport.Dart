@@ -96,6 +96,9 @@ const Set<String> implemented = {
   'push-outside-hub',
   'reserved-pattern',
   'mount-required',
+  'anonymous-on-push',
+  'anonymous-on-record',
+  'anonymous-with-roles',
 };
 
 /// Writes a value of the lossless parser back as JSON text, integers exactly.
@@ -119,10 +122,67 @@ void main() {
       'rich',
       'client-defaults',
       'duplex-hub',
+      'anonymous',
     ]) {
       final catalog = readCatalog(await readSpecFile('$name.catalog.json'));
       expect(catalog.format, '1.0', reason: name);
     }
+  });
+
+  test('every anonymous-* case of refusals.json is reported exactly, all of its codes included', () async {
+    // The generator reports every code of these cases (OT-CAT-120 and 121), so no code is left out of the
+    // comparison: a case that is accepted, or that reports another set, fails here.
+    final cases =
+        (parseLosslessJson(await readSpecFile('refusals.json'))
+                as Map<String, Object?>)['cases']!
+            as List<Object?>;
+    final anonymous = [
+      for (final raw in cases)
+        if ((raw! as Map<String, Object?>)['id']! as String case final id
+            when id.startsWith('anonymous-'))
+          raw as Map<String, Object?>,
+    ];
+    expect(anonymous, hasLength(18));
+    final problems = <String>[];
+    for (final c in anonymous) {
+      final expected = {
+        for (final f
+            in (c['expect']! as List<Object?>).cast<Map<String, Object?>>())
+          '${f['code']} ${f['path']}',
+      };
+      var actual = <String>{};
+      try {
+        readCatalog(c['catalogText'] as String? ?? encode(c['catalog']));
+      } on CatalogRefusal catch (e) {
+        actual = {for (final f in e.findings) '${f.code} ${f.path}'};
+      }
+      if (!(expected.length == actual.length && expected.containsAll(actual))) {
+        problems.add(
+          '${c['id']}: expected ${expected.toList()..sort()} got ${actual.toList()..sort()}',
+        );
+      }
+    }
+    expect(problems, isEmpty, reason: problems.join('\n'));
+  });
+
+  test('anonymous.catalog.json: the marker is read on exactly the marked operations', () async {
+    final catalog = readCatalog(await readSpecFile('anonymous.catalog.json'));
+    final marked = {
+      for (final service in catalog.services)
+        for (final op in [
+          ...service.operations,
+          for (final hub in service.hubs) ...hub.operations,
+        ])
+          if (op.anonymous) '${service.id}/${op.name}',
+    };
+    expect(marked, {
+      'members/Hello',
+      'public/Chat',
+      'public/Upload',
+      'public/Watch',
+      'public/Ping',
+      'public/Register',
+    });
   });
 
   test('refusals.json: the findings within the implemented codes are reported exactly', () async {

@@ -140,8 +140,10 @@ from a DTO; `copyWith`, `==`, `hashCode` and `toString` are not affected (open p
 The generator checks the structure it consumes and every rule whose violation would make the generated code wrong, and reports
 the codes of `catalog.md` section 12 at JSON pointers. `CatalogCheck` (`tools/CatalogCheck` of the specification repository)
 is the conformance validator of the format; the generator is not a second one. It does check the service, hub and
-operation rules whose violation would make a generated client wrong (OT-CAT-060 to 080, 111), and reports the same codes
-at the same pointers as `refusals.json`.
+operation rules whose violation would make a generated client wrong (OT-CAT-060 to 080, 111, and the anonymous marker
+of an operation, OT-CAT-120 and 121), and reports the same codes at the same pointers as `refusals.json`. An operation the
+catalog marks anonymous (`"security": { "anonymous": true }`) has the same generated signature as any other; its doc
+comment says that a session opened with no token may call it.
 
 Catalog text is data: a title, description or obsolete message is written into a comment line by line, whatever line
 terminator it holds (`\r`, `\n`, `\r\n`, U+0085, U+2028, U+2029), and every character that `catalog.md` OT-CAT-011 refuses

@@ -64,8 +64,9 @@ final class SessionClient {
   /// A null [tokens] opens an anonymous session (OT-SES-226): `AUTHENTICATE` carries a null token,
   /// no refresh is ever scheduled, and [refreshAuthentication] throws [StateError] without writing a
   /// frame (a `REFRESH` would close the session `protocol-violation`, OT-SES-250). The server must
-  /// allow anonymous sessions; every `OPEN` in one is 401 `unauthenticated` until the catalog can mark
-  /// an operation anonymous.
+  /// allow anonymous sessions. Such a session can call only the operations the catalog marks anonymous
+  /// (`security.anonymous`, `catalog.md` OT-CAT-120); the server answers every other `OPEN` with 401
+  /// `unauthenticated` (OT-SES-316), and the client does not judge that itself.
   factory SessionClient({
     required DuplexSession transport,
     required SessionClientOptions options,

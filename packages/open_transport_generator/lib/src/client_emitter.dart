@@ -570,10 +570,13 @@ $doc  Future<$handle> $method($params) async {
 
 String _opDoc(OperationDecl op) {
   final text = op.summary ?? op.description;
-  if (text == null) {
-    return '';
-  }
-  return '  /// ${docEscape(visible(text)).split(RegExp(r'\r\n|[\r\n]')).join('\n  /// ')}\n';
+  final lines = [
+    if (text != null)
+      '  /// ${docEscape(visible(text)).split(RegExp(r'\r\n|[\r\n]')).join('\n  /// ')}\n',
+    // The marker is documentation only: no signature changes and no call is refused on the client (OT-CAT-120).
+    if (op.anonymous) '  /// Anonymous: a session opened with no token may call this operation (OT-CAT-120).\n',
+  ];
+  return lines.join('  ///\n');
 }
 
 String _methodParams(OperationDecl op, HubDecl? hub) {

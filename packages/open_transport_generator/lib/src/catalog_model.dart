@@ -492,6 +492,7 @@ final class OperationDecl {
     required this.summary,
     required this.description,
     required this.obsolete,
+    required this.anonymous,
     required this.path,
     required this.composedPath,
   });
@@ -531,6 +532,10 @@ final class OperationDecl {
 
   /// The obsolescence message, or null.
   final String? obsolete;
+
+  /// Whether the catalog marks the operation anonymous (`security.anonymous`, OT-CAT-120): a session or a REST
+  /// request without a principal can call it. The marker never changes a signature.
+  final bool anonymous;
 
   /// The JSON pointer of the operation.
   final String path;

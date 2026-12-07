@@ -73,6 +73,13 @@ final class DeskCatalog implements OperationCatalog {
           const ['member'],
         ),
         'v1/echo': _op('v1/echo', CallShape.unary, const [], const ['member']),
+        // The operations of hub `public`, which the catalog marks anonymous (OT-CAT-120): the hub lifts the role gate.
+        'v1/public/welcome': _op(
+          'v1/public/welcome',
+          CallShape.unary,
+          const [],
+          const [],
+        ),
       };
 
   final Map<String, OperationDescriptor> _operations;

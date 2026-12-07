@@ -2,6 +2,13 @@
 
 ## 0.1.0
 
+- Anonymous operations (issue 85, spec commit 4e2fc8f, OT-CAT-120, OT-SES-226 and 316): `SessionClient` already opens
+  an anonymous session with no token provider; its documentation now says that such a session calls the operations the
+  catalog marks anonymous and that the server answers every other `OPEN` with 401, which the client does not judge. The
+  scenarios that judge a server (`anonymous-operation`, `anonymous-operation-on-authenticated-session`,
+  `rest-anonymous-operation*`, `anonymous-message-over-operation-limit`) are classified out of scope in
+  `conformance_test.dart`, with issues 89 (the session server) and 90 (a REST client); this library has neither.
+
 - dart2js is unsupported for 1.0 (owner decision, 2026-12-06, issue 80): the browser target is dart2wasm only. No code
   change: the `ensureExactIntegers` guard is how this package meets OT-WIRE-701 (it refuses when a reader or writer is
   created where `int` is not exact), and no dart2js build is a supported mode (design lock D4, change record C8; spec
