@@ -15,7 +15,7 @@ Banned packages: `dotnet Scripts/BannedTerms.cs --packages` fails (exit 1, with 
 equals or starts with a banned one, in any tracked `*.csproj`, `*.props`, `*.targets`, `*.fsproj`, `*.vbproj`,
 `packages.lock.json` or `#:package` directive, whatever the layout. Banned: `FluentAssertions` (no commercial or
 community-licensed test dependencies in any Objective-Holdings repository) and, by the owner's decision of 2026-12-06
-(spec issue #87), `JsonSchema.Net`, `JsonPointer.Net` and `Json.More.Net`. It needs no secret.
+(spec issue OpenTransport-archive#87), `JsonSchema.Net`, `JsonPointer.Net` and `Json.More.Net`. It needs no secret.
 `dotnet Scripts/BannedTerms.cs --self-test` checks the matcher. Pub packages are not NuGet ids and are not scanned;
 the only .NET project here is the loopback test host under `packages/open_transport_websocket/test/host`.
 

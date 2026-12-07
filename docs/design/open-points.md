@@ -83,7 +83,7 @@ The numbering follows `OpenTransport.NET` `docs/design/open-points.md` (S1a-n) w
 - **S4a-6, `ensureExactIntegers()` is called by every constructor of a reader, a writer and a 128-bit type**, because a
   library has no start-up hook. An application can call it from `main` to fail before any work. Checked by compiling
   with dart2js and running in Chrome (`test/dart2js_refusal_test.dart`, `generated_dart2js_refusal_test.dart`). dart2js
-  itself is unsupported for 1.0 (owner decision, 2026-12-06, issue #80); the guard is how this package meets OT-WIRE-701.
+  itself is unsupported for 1.0 (owner decision, 2026-12-06, issue OpenTransport.Dart-archive#80); the guard is how this package meets OT-WIRE-701.
 - **S4a-7, one algorithm for every float width.** Text and rounding use exact big integers for binary16, 32, 64 and
   128 alike; the runtime's `double.parse` and `double.toString` are not on the wire path. The tests use
   `double.toString` as an independent oracle for binary64 digits only. A BigInt formatter is slow (about 1.3 us for a

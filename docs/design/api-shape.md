@@ -62,7 +62,7 @@ analyzer and fails on any such name, callback parameter or setter, and on any ch
 ## Platforms
 
 The Dart VM and dart2wasm are the targets (design lock D4; spec D15); the browser target is dart2wasm only, and dart2js
-is unsupported for 1.0 (owner decision, 2026-12-06, issue #80): no dart2js build is a supported mode. `ensureExactIntegers()`
+is unsupported for 1.0 (owner decision, 2026-12-06, issue OpenTransport.Dart-archive#80): no dart2js build is a supported mode. `ensureExactIntegers()`
 probes the `int` once and is how this package meets OT-WIRE-701: every reader, writer and 128-bit factory or conversion
 calls it when it is created, and where the `int` is not exact it throws an `UnsupportedError` with a clear message,
 before any value is read or written. The const `fromParts` constructors of `Int128` and `Uint128` cannot call it; a value

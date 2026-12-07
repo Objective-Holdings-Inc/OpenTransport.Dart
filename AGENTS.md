@@ -45,7 +45,7 @@ repository must reproduce.
    `Decimal128`. Floats are rounded and printed with exact big-integer arithmetic.
 4. **Targets (design lock D4; spec D15, OT-WIRE-701).** The Dart VM and dart2wasm are the targets; the
    browser target is dart2wasm only. dart2js is UNSUPPORTED for 1.0 (owner decision, 2026-12-06, issue
-   #80): no dart2js build is a supported mode. The `ensureExactIntegers()` guard is how this package meets
+   OpenTransport.Dart-archive#80): no dart2js build is a supported mode. The `ensureExactIntegers()` guard is how this package meets
    OT-WIRE-701: where `int` is not exact it throws an `UnsupportedError` when a reader or writer is created
    (and in the 64-bit and wider value factories and conversions), so no value is read or written
    inexactly. Two repo-local Chrome tests check it
@@ -66,7 +66,7 @@ repository must reproduce.
 9. **No product, tenant or personal names** in files, tests or commit messages
    (`dotnet Scripts/BannedTerms.cs`; the pattern comes from `OT_BANNED_TERMS`).
    **No banned NuGet packages**: `FluentAssertions`, `JsonSchema.Net`, `JsonPointer.Net` and
-   `Json.More.Net` (owner decision of 2026-12-06, spec issue #87) are never referenced, by any id that
+   `Json.More.Net` (owner decision of 2026-12-06, spec issue OpenTransport-archive#87) are never referenced, by any id that
    starts with one either; `dotnet Scripts/BannedTerms.cs --packages` enforces it and needs no pattern.
 10. **No secrets** in the repository, ever. Registry keys live in repository secrets that the owner
     adds; agents never create registry accounts or keys.
