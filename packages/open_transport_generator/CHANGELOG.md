@@ -2,7 +2,7 @@
 
 ## 0.1.0
 
-- The anonymous-operation marker of the catalog (issue 85, spec commit 4e2fc8f, OT-CAT-120 and 121): the reader accepts
+- The anonymous-operation marker of the catalog (issue 85, spec commit abfab39, OT-CAT-120 and 121): the reader accepts
   `security: { "anonymous": true }` on an operation, refuses every other form as `schema` at the pointer of the
   offending key (`false`, a string, a number, `null`, an empty `security`, `roles` or an unknown key on an operation,
   `anonymous` on a hub or a service) and reports `anonymous-on-push`, `anonymous-on-record` and `anonymous-with-roles`.
@@ -101,7 +101,7 @@
   9 through hand-written lists, maps and nullables of the test support over generated types, 84 through the runtime's own codecs
   only (79 `json` trees, 5 nullable slots); the generated codecs agree with the catalog-driven interpreter of `open_transport`
   on the vectors and on 10,000 mutations of them.
-- Review round 2: the catalog's own `closedUses` replace the config key `generic_uses` (spec `8d0c55b`); free text is refused as
+- Review round 2: the catalog's own `closedUses` replace the config key `generic_uses` (spec `4a4a000`); free text is refused as
   `invalid-text` by exactly OT-CAT-011; `nullable-type-parameter`, `reserved-type-parameter-name` and `redundant-closed-use` are
   reported; every generated field carries the refusing hook too, so `instantiate`, `Field.encode` and `Field.decode` refuse as
   well as the container routes; an unreadable or non-UTF-8 config, an unreadable, non-UTF-8, oversized or non-file catalog is a
