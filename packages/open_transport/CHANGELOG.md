@@ -2,7 +2,7 @@
 
 ## 0.1.0
 
-- Anonymous operations (issue 85, spec commit 4e2fc8f, OT-CAT-120, OT-SES-226 and 316): `SessionClient` already opens
+- Anonymous operations (issue 85, spec commit abfab39, OT-CAT-120, OT-SES-226 and 316): `SessionClient` already opens
   an anonymous session with no token provider; its documentation now says that such a session calls the operations the
   catalog marks anonymous and that the server answers every other `OPEN` with 401, which the client does not judge. The
   scenarios that judge a server (`anonymous-operation`, `anonymous-operation-on-authenticated-session`,
@@ -12,7 +12,7 @@
 - dart2js is unsupported for 1.0 (owner decision, 2026-12-06, issue 80): the browser target is dart2wasm only. No code
   change: the `ensureExactIntegers` guard is how this package meets OT-WIRE-701 (it refuses when a reader or writer is
   created where `int` is not exact), and no dart2js build is a supported mode (design lock D4, change record C8; spec
-  commit 4e2fc8f, D15 and C15).
+  commit abfab39, D15 and C15).
 
 - `package:open_transport/decimal.dart` (issues 33 and 77, owner answer "The lock wins: Decimal128"): `toDecimal()` on
   `Decimal128` and `toDecimal128()` on the `Decimal` of `package:decimal` (3.2.7, Apache-2.0, pinned exactly). The

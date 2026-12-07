@@ -42,7 +42,7 @@ void main() {
     );
   });
 
-  // 295 cases at spec 5d4fdcb (work package V1: 109 flags cases, three new fixture types); 192 at spec ab49061.
+  // 295 cases at spec 5d4fdcb (work package V1: 109 flags cases, three new fixture types); 192 at spec 2d81d3a.
   test('objects.json: all 295 cases pass on both wires through the generated codecs', () {
     expect(generated.failures, isEmpty, reason: generated.failures.join('\n'));
     expect(generated.total, 295);

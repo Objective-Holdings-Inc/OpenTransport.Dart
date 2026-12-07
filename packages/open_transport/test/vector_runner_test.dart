@@ -30,7 +30,7 @@ const List<String> _vectorFiles = [
 /// The out-of-scope cases a numeric file may hold, with the reason that makes them so.
 ///
 /// `decimal-arith.json`: the fixed96 conversions, the C# `System.Decimal` shape, which has no Dart type: 12
-/// before spec ac15fd8, which adds three more for the second C# type of a decimal128 slot (P81). The test
+/// before spec e01caee, which adds three more for the second C# type of a decimal128 slot (P81). The test
 /// below still requires every out-of-scope reason to be a fixed96 one.
 const Map<String, int> _declaredOutOfScope = {'decimal-arith.json': 15};
 
@@ -130,7 +130,7 @@ void main() {
   );
 
   // 295 at spec 5d4fdcb (work package V1: 109 flags cases, three new fixture types); 192 at spec
-  // ab49061. The manifest test above derives the count; this one pins that nothing is skipped.
+  // 2d81d3a. The manifest test above derives the count; this one pins that nothing is skipped.
   test('objects.json: all 295 cases pass on both wires', () {
     final report = reports['objects.json']!;
     expect(report.failures, isEmpty, reason: report.failures.join('\n'));

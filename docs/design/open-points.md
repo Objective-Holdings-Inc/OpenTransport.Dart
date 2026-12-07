@@ -494,7 +494,7 @@ generate and nothing refuses them. Recommended default: as built.
 
 A template is closed by a type expression such as `Page<Note>`. Phase 1 first had a config key `generic_uses` for the closed uses
 that only an operation names (the services are not read). The specification now carries them in the catalog itself
-(`closedUses`, `catalog.md` OT-CAT-004, spec `8d0c55b`), so the generator reads them there, the config key is gone, and a closed
+(`closedUses`, `catalog.md` OT-CAT-004, spec `4a4a000`), so the generator reads them there, the config key is gone, and a closed
 use that members and parents already reach is refused as `redundant-closed-use`. Two of those cases need the services and are left
 to `CatalogCheck`.
 
@@ -528,18 +528,18 @@ throws an `ArgumentError` for an `Iterable` or a `Map` (a cost on every construc
 7. **`catalog.md` OT-CAT-040's rank rule and the new case-id rule overlap.** Since the case id is the lower-cased case type name
    (`case-id-not-type-name`), the id carries no information the type name does not; the tag is then the rank of the type names
    lower-cased, which is a property worth one sentence.
-8. **Catalog free text has no character rule.** Resolved: `catalog.md` OT-CAT-011 and `invalid-text` (spec `8d0c55b`). The generator
+8. **Catalog free text has no character rule.** Resolved: `catalog.md` OT-CAT-011 and `invalid-text` (spec `4a4a000`). The generator
    applies the same table (controls except line feed and tab, U+2028 and U+2029, bidirectional and other invisible formatting
    characters, private use, noncharacters, unpaired surrogates), at the same pointers, with the same limits (a title of 256
    single-line characters, the other texts of 4,096), and never looser. It also writes every line terminator as a line break and a
    Dartdoc directive (`{@template x}`, a leading `@`) inert.
 9. **OT-CAT-091 covers type names, not type parameters.** `"parameters": ["String", "List", "Duration"]` generates code that
    does not compile. The generator refuses every reserved type name, the runtime's and `dart_mappable`'s names and the core
-   types as a parameter name (`reserved-type-parameter-name`, spec `8d0c55b`; `Function` as `reserved-word`).
+   types as a parameter name (`reserved-type-parameter-name`, spec `4a4a000`; `Function` as `reserved-word`).
 10. **Nesting beyond OT-WIRE-600 is allowed by the catalog.** OT-CAT-052 bounds the text (4,096 characters), not the depth, so
     `list` nested 680 deep is a valid type that no value can have. The generator refuses more than 64 levels of lists, maps and
     generic uses as `type-nesting-too-deep`.
-11. **Closed generics with a collection argument.** Resolved in the spec (`generic-argument-is-collection`, `8d0c55b`): the fixtures
+11. **Closed generics with a collection argument.** Resolved in the spec (`generic-argument-is-collection`, `4a4a000`): the fixtures
     no longer close a template with a list, so the generator reads the specification's own `objects` and `rich` catalogs and
     keeps no copy of them.
 
@@ -571,7 +571,7 @@ class.
 
 ### S5 results
 
-Spec `OpenTransport` main `8d0c55b` (catalog format 1.0). The generated codecs of `objects.catalog.json` (with its `closedUses`):
+Spec `OpenTransport` main `4a4a000` (catalog format 1.0). The generated codecs of `objects.catalog.json` (with its `closedUses`):
 
 | Vector file | Cases | Dart VM | dart2wasm | Failed |
 | --- | ---: | ---: | ---: | ---: |
