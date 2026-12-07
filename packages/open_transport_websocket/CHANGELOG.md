@@ -5,7 +5,11 @@
 - Evidence for issues 21, 23 and 24, no product code changed: an anonymous session, a refresh refused with a
   `PROBLEM` and a `4008 internal-error` close during a refresh are tested on the fallback binding and, with
   `OPENTRANSPORT_NET`, against the OpenTransport.NET host. The MW frame v3 refusal test sends a whole MW frame
-  v3 in its real byte order (`4D 57`, built from the layout of the old mux's writer, not a capture).
+  v3 in its real byte order (`4D 57`; recorded from the old mux's writer by issue 51, below).
+
+- The MW frame v3 refusal test (issue 51) reads a recorded frame, `test/captures/mw-frame-v3-unary-request.hex`: the
+  bytes the previous format's own writer produces, with their provenance and evidence labels in
+  `test/captures/README.md`. No product code changed.
 
 - The browser port (issue 66): in a page `connectWebSocketSession` opens the browser `WebSocket` (`package:web`)
   and binds it through `BrowserWebSocketPort`, the same session binding as the native client. The page never sees a

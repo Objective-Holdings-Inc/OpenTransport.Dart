@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:open_transport/session.dart';
@@ -13,6 +14,16 @@ final _itemId = UuidValue.fromString('0b9e3f2a-4c1d-4e8f-9a7b-1c2d3e4f5a6b');
 
 /// "desk" as a MessagePack fixstr.
 final Uint8List _desk = Uint8List.fromList([0xA4, 0x64, 0x65, 0x73, 0x6B]);
+
+/// The bytes of the recorded frame in test/captures/[name]: one line of hex, two digits a byte.
+Uint8List _capturedBytes(String name) {
+  final hex = File('test/captures/$name').readAsStringSync().trim();
+  expect(hex, matches(RegExp(r'^([0-9a-f]{2})+$')), reason: name);
+  return Uint8List.fromList([
+    for (var i = 0; i < hex.length; i += 2)
+      int.parse(hex.substring(i, i + 2), radix: 16),
+  ]);
+}
 
 Future<void> _pump() => Future<void>.delayed(Duration.zero);
 
@@ -185,25 +196,15 @@ void main() {
     test(
       'an MW-v3 message (magic 0x574D) is refused, not read as a frame',
       () async {
-        // One whole MW frame v3 as the lifted mux writes it. No capture of one is recorded in any
-        // repository this change can read, so the bytes are built from the layout in the source of
-        // that mux's writer, a private repository of the owner (third-party text, not a capture): the
-        // magic as a little-endian u16, the version 3, content type, accept, kind, a u64 correlation,
-        // a u32 stream id, a u16 pattern length and the pattern, an i32 body length and the body.
+        // One whole MW frame v3, the bytes the previous format's own writer produced
+        // (test/captures/mw-frame-v3-unary-request.hex; test/captures/README.md says how they were
+        // recorded and what each claim rests on).
         // Read as OT-SES-900 the magic is the shortest two-byte varint of stream 3415; `03 01 01`
         // after it happens to be a whole three-byte frame (type 3, length 1, one payload byte) and the
         // rest of the message is trailing bytes (`FrameReason.frameLength`). The message is refused
         // at the frame, before any stream lookup, and nothing of it is interpreted.
-        final mwFrameV3 = Uint8List.fromList([
-          ...[0x4D, 0x57, 0x03], // magic 0x574D little-endian, version 3
-          ...[0x01, 0x01, 0x01], // content type, accept, kind
-          ...[0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00], // correlation 1
-          ...[0x00, 0x00, 0x00, 0x00], // stream id 0
-          ...[0x09, 0x00], // pattern length 9
-          ...'items/get'.codeUnits,
-          ...[0x05, 0x00, 0x00, 0x00], // body length 5
-          ..._desk,
-        ]);
+        final mwFrameV3 = _capturedBytes('mw-frame-v3-unary-request.hex');
+        expect(mwFrameV3.sublist(0, 3), [0x4D, 0x57, 0x03]);
         final read = WebsocketMessage.tryRead(
           mwFrameV3,
           SessionLimits.messagePayload,
