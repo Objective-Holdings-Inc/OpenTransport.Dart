@@ -72,15 +72,22 @@ final class LoopbackHost {
   final Uri url;
 
   /// Starts a host that keeps at most [maxSessions] sessions and pings every [pingSeconds].
+  ///
+  /// With [allowAnonymous] the host opens a session whose `AUTHENTICATE` token is null (OT-SES-226).
+  /// [refreshValidationSeconds] is its `refreshValidationDeadline` (OT-SES-261).
   static Future<LoopbackHost> start({
     required int maxSessions,
     required int pingSeconds,
+    bool allowAnonymous = false,
+    int refreshValidationSeconds = 10,
   }) async {
     final dll = await _build();
     final process = await Process.start('dotnet', [
       dll,
       '$maxSessions',
       '$pingSeconds',
+      '$allowAnonymous',
+      '$refreshValidationSeconds',
     ]);
     final errors = StringBuffer();
     final stderr = process.stderr.transform(utf8.decoder).listen(errors.write);

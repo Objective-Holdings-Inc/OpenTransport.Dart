@@ -20,8 +20,25 @@ final _itemId = UuidValue.fromString('0b9e3f2a-4c1d-4e8f-9a7b-1c2d3e4f5a6b');
 /// "desk" as a MessagePack fixstr: what the host's handler answers.
 final Uint8List _desk = Uint8List.fromList([0xA4, 0x64, 0x65, 0x73, 0x6B]);
 
-/// Connects to [url] and completes `HELLO` and `AUTHENTICATE`.
-Future<(DuplexSession, SessionClient)> _connect(Uri url) async {
+Future<String> _member(bool forceRefresh) async => 'member';
+
+/// "welcome" as a MessagePack fixstr: what the host answers to the anonymous operation.
+final Uint8List _welcome = Uint8List.fromList([
+  0xA7,
+  0x77,
+  0x65,
+  0x6C,
+  0x63,
+  0x6F,
+  0x6D,
+  0x65,
+]);
+
+/// Connects to [url] and completes `HELLO` and `AUTHENTICATE`. A null [tokens] is an anonymous session.
+Future<(DuplexSession, SessionClient)> _connect(
+  Uri url, {
+  AccessTokenProvider? tokens = _member,
+}) async {
   final duplex = await connectWebSocketSession(url: url, codec: _codec);
   final client = SessionClient(
     transport: duplex,
@@ -29,7 +46,7 @@ Future<(DuplexSession, SessionClient)> _connect(Uri url) async {
       catalogVersion: '2.1',
       enableAutoRefresh: false,
     ),
-    tokens: (_) async => 'member',
+    tokens: tokens,
   );
   await client.handshake();
   expect(duplex.closeCode, isNull);
@@ -168,4 +185,150 @@ void main() {
     skip: loopbackSkip(),
     timeout: const Timeout(Duration(minutes: 2)),
   );
+
+  test('an anonymous session: a null token, a 401 on one stream, the anonymous operation after it (OT-SES-226)', () async {
+    final host = await LoopbackHost.start(
+      maxSessions: 1,
+      pingSeconds: 15,
+      allowAnonymous: true,
+    );
+    try {
+      final (duplex, client) = await _connect(host.url, tokens: null);
+      // The host reports the remaining time of the one-hour cap, a few microseconds under it.
+      expect(
+        client.lifetime,
+        allOf(
+          greaterThanOrEqualTo(const Duration(minutes: 59, seconds: 59)),
+          lessThanOrEqualTo(const Duration(hours: 1)),
+        ),
+      );
+
+      final refused = await client.openCall(
+        Open('v1/items/get/{id}', [
+          OpenParameter('id', UuidSlotValue(_itemId)),
+        ]),
+      );
+      final problem = await SessionFrames.read(
+        refused,
+        SessionTransportKind.webSocket,
+      );
+      expect(problem.frame?.type, FrameType.problem);
+      final body = ProtocolCodec.readProblem(
+        _codec,
+        problem.frame!.payload,
+      ).value!;
+      expect(body.status, 401);
+      expect(body.title, 'unauthenticated');
+      expect(duplex.closeCode, isNull);
+
+      final allowed = await client.openCall(
+        const Open('v1/public/welcome', []),
+      );
+      final message = await SessionFrames.read(
+        allowed,
+        SessionTransportKind.webSocket,
+      );
+      expect(message.frame?.type, FrameType.message);
+      expect(message.frame!.payload, _welcome);
+      expect(
+        (await SessionFrames.read(
+          allowed,
+          SessionTransportKind.webSocket,
+        )).frame?.type,
+        FrameType.end,
+      );
+
+      await expectLater(client.refreshAuthentication(), throwsStateError);
+      await _close(duplex, client);
+      expect(await host.nextLine(), 'closed done');
+    } finally {
+      await host.stop();
+    }
+  }, skip: loopbackSkip());
+
+  test('a refused refresh is a PROBLEM that keeps the session and its lifetime (OT-SES-255)', () async {
+    final host = await LoopbackHost.start(maxSessions: 1, pingSeconds: 15);
+    try {
+      final tokens = ['member', 'refused'].iterator;
+      final (duplex, client) = await _connect(
+        host.url,
+        tokens: (_) async => tokens.moveNext() ? tokens.current : 'refused',
+      );
+      final lifetime = client.lifetime;
+      final refreshed = <Duration>[];
+      final failed = <Problem>[];
+      client
+        ..onAuthenticationRefreshed(refreshed.add)
+        ..onAuthenticationRefreshFailed(failed.add);
+      await expectLater(
+        client.refreshAuthentication(),
+        throwsA(
+          isA<AuthenticationRefreshFailed>().having(
+            (e) => e.problem?.status,
+            'status',
+            401,
+          ),
+        ),
+      );
+      expect(failed.single.title, 'unauthenticated');
+      expect(refreshed, isEmpty);
+      expect(client.lifetime, lifetime);
+      expect(duplex.closeCode, isNull);
+      await _unary(client);
+      await _close(duplex, client);
+      expect(await host.nextLine(), 'closed done');
+    } finally {
+      await host.stop();
+    }
+  }, skip: loopbackSkip());
+
+  test('a validator that never returns closes internal-error at the refresh deadline and changes nothing (OT-SES-261)', () async {
+    const deadlineSeconds = 1;
+    final host = await LoopbackHost.start(
+      maxSessions: 1,
+      pingSeconds: 15,
+      refreshValidationSeconds: deadlineSeconds,
+    );
+    try {
+      final tokens = ['member', 'stall'].iterator;
+      final (duplex, client) = await _connect(
+        host.url,
+        tokens: (_) async => tokens.moveNext() ? tokens.current : 'stall',
+      );
+      final lifetime = client.lifetime;
+      final refreshed = <Duration>[];
+      final failed = <Problem>[];
+      client
+        ..onAuthenticationRefreshed(refreshed.add)
+        ..onAuthenticationRefreshFailed(failed.add);
+      final elapsed = Stopwatch()..start();
+      await expectLater(
+        client.refreshAuthentication(),
+        throwsA(isA<SessionCancelled>()),
+      );
+      expect(
+        elapsed.elapsed,
+        greaterThanOrEqualTo(const Duration(seconds: deadlineSeconds)),
+        reason: 'the server waits for the deadline before it closes',
+      );
+      expect(
+        elapsed.elapsed,
+        lessThan(const Duration(seconds: 10)),
+        reason: 'the 1 s deadline was applied, not the 10 s default',
+      );
+      expect(duplex.closeCode, SessionCloseCode.internalError);
+      expect(duplex.closeCode?.reason, 'internal-error');
+      expect(client.lifetime, lifetime);
+      expect(refreshed, isEmpty);
+      expect(
+        failed,
+        isEmpty,
+        reason: 'no control PROBLEM follows (OT-SES-261)',
+      );
+      expect(await host.nextLine(), 'closed internal-error');
+      await client.dispose();
+    } finally {
+      await host.stop();
+    }
+  }, skip: loopbackSkip());
 }

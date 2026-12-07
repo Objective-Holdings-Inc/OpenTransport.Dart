@@ -16,6 +16,8 @@ final Uint8List _desk = Uint8List.fromList([0xA4, 0x64, 0x65, 0x73, 0x6B]);
 
 Future<void> _pump() => Future<void>.delayed(Duration.zero);
 
+Future<String> _member(bool forceRefresh) async => 'member';
+
 SessionFrame _frame(FrameType type, Uint8List payload) => FrameCodec.tryRead(
   FrameBytes.encode(SessionFrame(type, payload)),
   SessionTransportKind.webSocket,
@@ -42,14 +44,23 @@ Uint8List _openBytes() => FrameBytes.encodePayload(
 );
 
 /// Runs the server half of the handshake on [port] and returns the client once it is ready.
-Future<SessionClient> _handshake(MemoryPort port, DuplexSession duplex) async {
+///
+/// [tokens] is the client's token provider, `member` for every call by default; null is an anonymous
+/// session (OT-SES-226). [authenticateToken] receives the token the client sent in `AUTHENTICATE`.
+Future<SessionClient> _handshake(
+  MemoryPort port,
+  DuplexSession duplex, {
+  AccessTokenProvider? tokens = _member,
+  void Function(String? token)? authenticateToken,
+  int expiresInMicroseconds = 300 * 1000 * 1000,
+}) async {
   final client = SessionClient(
     transport: duplex,
     options: SessionClientOptions(
       catalogVersion: '2.1',
       enableAutoRefresh: false,
     ),
-    tokens: (_) async => 'member',
+    tokens: tokens,
   );
   final ready = client.handshake();
   final hello = await port.next();
@@ -58,6 +69,14 @@ Future<SessionClient> _handshake(MemoryPort port, DuplexSession duplex) async {
   final authenticate = await port.next();
   expect(authenticate.streamId, 0);
   expect(authenticate.frame!.type, FrameType.authenticate);
+  if (authenticateToken != null) {
+    final read = ProtocolCodec.readAuthenticate(
+      _codec,
+      authenticate.frame!.payload,
+    );
+    expect(read.reason, WireReason.none);
+    authenticateToken(read.value!.token);
+  }
   port
     ..deliverFrame(
       0,
@@ -72,7 +91,7 @@ Future<SessionClient> _handshake(MemoryPort port, DuplexSession duplex) async {
         FrameType.authenticated,
         (take) => ProtocolCodec.writeAuthenticated(
           _codec,
-          const Authenticated(300 * 1000 * 1000),
+          Authenticated(expiresInMicroseconds),
           take,
         ),
       ),
@@ -135,7 +154,11 @@ void main() {
         expect(raw[0], 0x01, reason: 'stream id 1 in its shortest form');
         expect(raw[1], FrameType.open.wire);
         expect(raw.length, greaterThan(2));
-        expect(raw.sublist(0, 2), isNot([0x57, 0x4D]));
+        expect(
+          raw.sublist(0, 2),
+          isNot([0x4D, 0x57]),
+          reason: 'the MW frame v3 magic 0x574D is little-endian on the wire',
+        );
       },
     );
 
@@ -162,12 +185,32 @@ void main() {
     test(
       'an MW-v3 message (magic 0x574D) is refused, not read as a frame',
       () async {
-        // No MW-v3 capture is recorded in any repository this change can read. The bytes are the
-        // documented magic 0x57 0x4D and a version byte 3. Read as OT-SES-900 the magic is a two-byte
-        // varint, stream 0x174D, and the rest a well-formed one-byte frame: the stream was never opened.
-        await refused(
-          WebSocketBinary(Uint8List.fromList([0x57, 0x4D, 0x03, 0x01, 0x00])),
+        // One whole MW frame v3 as the lifted mux writes it. No capture of one is recorded in any
+        // repository this change can read, so the bytes are built from the layout in the source of
+        // that mux's writer, a private repository of the owner (third-party text, not a capture): the
+        // magic as a little-endian u16, the version 3, content type, accept, kind, a u64 correlation,
+        // a u32 stream id, a u16 pattern length and the pattern, an i32 body length and the body.
+        // Read as OT-SES-900 the magic is the shortest two-byte varint of stream 3415; `03 01 01`
+        // after it happens to be a whole three-byte frame (type 3, length 1, one payload byte) and the
+        // rest of the message is trailing bytes (`FrameReason.frameLength`). The message is refused
+        // at the frame, before any stream lookup, and nothing of it is interpreted.
+        final mwFrameV3 = Uint8List.fromList([
+          ...[0x4D, 0x57, 0x03], // magic 0x574D little-endian, version 3
+          ...[0x01, 0x01, 0x01], // content type, accept, kind
+          ...[0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00], // correlation 1
+          ...[0x00, 0x00, 0x00, 0x00], // stream id 0
+          ...[0x09, 0x00], // pattern length 9
+          ...'items/get'.codeUnits,
+          ...[0x05, 0x00, 0x00, 0x00], // body length 5
+          ..._desk,
+        ]);
+        final read = WebsocketMessage.tryRead(
+          mwFrameV3,
+          SessionLimits.messagePayload,
         );
+        expect(read.reason, FrameReason.frameLength);
+        expect(read.frame, isNull);
+        await refused(WebSocketBinary(mwFrameV3));
       },
     );
 
@@ -721,5 +764,152 @@ void main() {
       expect(session.closeCode, isNull);
       await session.close(SessionCloseCode.done);
     });
+  });
+
+  group('OT-SES-226: an anonymous session on the fallback', () {
+    test('a null token, a 401 on one stream keeps the session for a later call, and no REFRESH is sent', () async {
+      String? sent = 'not read';
+      final client = await _handshake(
+        port,
+        duplex,
+        tokens: null,
+        authenticateToken: (token) => sent = token,
+        expiresInMicroseconds: 3600 * 1000 * 1000,
+      );
+      expect(sent, isNull);
+      expect(client.lifetime, const Duration(hours: 1));
+
+      // The operation the session may not open: the server's 401 ends that stream and nothing else.
+      final refused = await duplex.openStream();
+      await refused.write(_openBytes());
+      final refusedOpen = await port.next();
+      expect(refusedOpen.streamId, 1);
+      port.deliverFrame(
+        1,
+        _payloadFrame(
+          FrameType.problem,
+          (take) => ProtocolCodec.writeProblem(
+            _codec,
+            ProblemCodes.unauthenticated,
+            take,
+          ),
+        ),
+      );
+      final problem = await _read(refused);
+      expect(problem.type, FrameType.problem);
+      final body = ProtocolCodec.readProblem(_codec, problem.payload).value!;
+      expect(body.status, 401);
+      expect(body.title, 'unauthenticated');
+      await refused.write(FrameBytes.encode(SessionFrame.end));
+      expect((await port.next()).frame!.type, FrameType.end);
+      expect(duplex.closeCode, isNull);
+
+      // The session is usable: an operation the catalog marks anonymous is served.
+      final allowed = await duplex.openStream();
+      await allowed.write(
+        FrameBytes.encodePayload(
+          FrameType.open,
+          _codec,
+          (take) => ProtocolCodec.writeOpen(
+            _codec,
+            const Open('v1/public/welcome', []),
+            take,
+          ),
+        ),
+      );
+      expect((await port.next()).streamId, 2);
+      port
+        ..deliverFrame(2, _frame(FrameType.message, _desk))
+        ..deliverFrame(2, SessionFrame.end);
+      expect((await _read(allowed)).payload, _desk);
+      expect((await _read(allowed)).type, FrameType.end);
+      expect(duplex.closeCode, isNull);
+
+      // An anonymous session cannot be refreshed (OT-SES-250): the client writes no REFRESH.
+      await expectLater(client.refreshAuthentication(), throwsStateError);
+      expect(port.takeNow(), isNull);
+    });
+  });
+
+  group('OT-SES-261, OT-SES-255: a refresh on the fallback', () {
+    late SessionClient client;
+    late Duration lifetime;
+    final refreshed = <Duration>[];
+    final failed = <Problem>[];
+
+    setUp(() async {
+      var counter = 0;
+      client = await _handshake(
+        port,
+        duplex,
+        tokens: (_) async => 'token-${counter++}',
+      );
+      lifetime = client.lifetime!;
+      refreshed.clear();
+      failed.clear();
+      client
+        ..onAuthenticationRefreshed(refreshed.add)
+        ..onAuthenticationRefreshFailed(failed.add);
+    });
+
+    /// Starts a refresh and returns what it ended with: its error, or null when it was accepted.
+    Future<Object?> startRefresh() => client
+        .refreshAuthentication()
+        .then<Object?>((_) => null, onError: (Object error) => error);
+
+    Future<void> expectRefreshWritten() async {
+      final sent = await port.next();
+      expect(sent.streamId, 0);
+      expect(sent.frame!.type, FrameType.refresh);
+    }
+
+    test(
+      'a close internal-error during a refresh ends it and changes nothing',
+      () async {
+        final outcome = startRefresh();
+        await expectRefreshWritten();
+        await port.end(4008, 'internal-error');
+        expect(await outcome, isA<SessionCancelled>());
+        expect(duplex.closeCode, SessionCloseCode.internalError);
+        expect(duplex.closeCode?.reason, 'internal-error');
+        expect(client.lifetime, lifetime);
+        expect(refreshed, isEmpty);
+        expect(failed, isEmpty);
+      },
+    );
+
+    test(
+      'a 401 PROBLEM on the control stream is reported and keeps the session',
+      () async {
+        final outcome = startRefresh();
+        await expectRefreshWritten();
+        port.deliverFrame(
+          0,
+          _payloadFrame(
+            FrameType.problem,
+            (take) => ProtocolCodec.writeProblem(
+              _codec,
+              ProblemCodes.unauthenticated,
+              take,
+            ),
+          ),
+        );
+        final error = await outcome;
+        expect(error, isA<AuthenticationRefreshFailed>());
+        expect((error! as AuthenticationRefreshFailed).problem?.status, 401);
+        expect(failed.single.title, 'unauthenticated');
+        expect(refreshed, isEmpty);
+        expect(client.lifetime, lifetime);
+        expect(duplex.closeCode, isNull);
+
+        final stream = await duplex.openStream();
+        await stream.write(_openBytes());
+        expect((await port.next()).streamId, 1);
+        port
+          ..deliverFrame(1, _frame(FrameType.message, _desk))
+          ..deliverFrame(1, SessionFrame.end);
+        expect((await _read(stream)).payload, _desk);
+      },
+    );
   });
 }

@@ -96,8 +96,11 @@ OPENTRANSPORT_NET=<checkout of OpenTransport.NET> dart test test/loopback_test.d
 `loopback_test.dart` builds `test/host`, a small program around the OpenTransport.NET WebSocket host
 (`MapOpenTransportWebSocket`). The build goes into the git-ignored `.dart_tool/websocket_host`. The test
 starts the host on loopback port 0, reads the URL the host reports, and stops the host when the test ends.
-It covers the handshake and a call, the 404 and 503 refusals, two clients against two hosts at once, and a
-session that stays idle for 35 s with only pings crossing. Without `OPENTRANSPORT_NET` it skips and names the
+It covers the handshake and a call, the 404 and 503 refusals, two clients against two hosts at once, a
+session that stays idle for 35 s with only pings crossing, an anonymous session (OT-SES-226: a null token, a
+401 on one stream, then the operation the catalog marks anonymous), a refused refresh that keeps the session
+(OT-SES-255), and a validator that never returns, which closes the session `internal-error` at the refresh
+deadline with no `REFRESHED` and no `PROBLEM` (OT-SES-261). Without `OPENTRANSPORT_NET` it skips and names the
 command. With the variable set, a missing `dotnet`, a bad checkout or a failed build fails the test. A run that
 skipped them is not a pass for this package; CI runs only `dart test -x live`, because it has no credential
 for the private OpenTransport.NET repository.
