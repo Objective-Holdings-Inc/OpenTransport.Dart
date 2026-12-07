@@ -80,6 +80,25 @@ final class DeskCatalog implements OperationCatalog {
           const [],
           const [],
         ),
+        // The operations of hub `local`, which list the session pair only (OT-CAT-061) and carry no role gate.
+        'v1/local/latest': _op(
+          'v1/local/latest',
+          CallShape.unary,
+          const [],
+          const [],
+        ),
+        'v1/local/follow': _op(
+          'v1/local/follow',
+          CallShape.serverStream,
+          const [],
+          const [],
+        ),
+        'v1/local/collect': _op(
+          'v1/local/collect',
+          CallShape.clientStream,
+          const [],
+          const [],
+        ),
       };
 
   final Map<String, OperationDescriptor> _operations;

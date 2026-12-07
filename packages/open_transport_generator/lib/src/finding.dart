@@ -11,7 +11,7 @@ final class Finding implements Comparable<Finding> {
   /// The JSON pointer of the faulty element; the empty string is the document.
   final String path;
 
-  /// A sentence for people; never compared.
+  /// A sentence for people; the vector run of `refusals.json` compares the code and the path.
   final String message;
 
   /// The order of `refusals.json`: by path, then by code.

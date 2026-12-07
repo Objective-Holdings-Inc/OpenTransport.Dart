@@ -123,9 +123,65 @@ void main() {
       'client-defaults',
       'duplex-hub',
       'anonymous',
+      'session-only-hub',
     ]) {
       final catalog = readCatalog(await readSpecFile('$name.catalog.json'));
       expect(catalog.format, '1.0', reason: name);
+    }
+  });
+
+  test('session-only-hub.catalog.json: the hub operations that list the session pair only are read, none lists rest', () async {
+    final catalog = readCatalog(
+      await readSpecFile('session-only-hub.catalog.json'),
+    );
+    final service = catalog.services.single;
+    final hub = service.hubs.single;
+    final sessionOnly = {
+      for (final op in hub.operations)
+        if (!op.transports.contains('rest')) '${op.shape}:${op.name}',
+    };
+    expect(sessionOnly, {
+      'server-stream:Follow',
+      'unary:Latest',
+      'client-stream:Submit',
+      'duplex:Watch',
+    });
+    for (final op in hub.operations) {
+      expect(op.isSession, isTrue, reason: op.name);
+    }
+    // Outside a hub the same shape still lists rest.
+    expect(
+      service.operations.firstWhere((op) => op.name == 'Health').transports,
+      ['rest'],
+    );
+  });
+
+  test('a non-duplex operation without rest outside a hub is refused with the message of the shared validator', () async {
+    final cases =
+        (parseLosslessJson(await readSpecFile('refusals.json'))
+                as Map<String, Object?>)['cases']!
+            as List<Object?>;
+    final ids = [
+      'invalid-transports.unary-without-rest',
+      'invalid-transports.server-stream-without-rest',
+      'invalid-transports.client-stream-without-rest',
+    ];
+    for (final id in ids) {
+      final c = cases.cast<Map<String, Object?>>().singleWhere(
+        (c) => c['id'] == id,
+      );
+      final expected = (c['expect']! as List<Object?>)
+          .cast<Map<String, Object?>>()
+          .single;
+      try {
+        readCatalog(c['catalogText'] as String? ?? encode(c['catalog']));
+        fail('$id was accepted');
+      } on CatalogRefusal catch (e) {
+        expect(e.findings, hasLength(1), reason: id);
+        expect(e.findings.single.code, expected['code'], reason: id);
+        expect(e.findings.single.path, expected['path'], reason: id);
+        expect(e.findings.single.message, expected['message'], reason: id);
+      }
     }
   });
 

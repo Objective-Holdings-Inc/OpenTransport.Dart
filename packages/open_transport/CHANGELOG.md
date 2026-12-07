@@ -2,6 +2,14 @@
 
 ## 0.1.0
 
+- Session-only hub operations (issue 54, spec commit b0c1f42, OT-CAT-061): the session server already serves a
+  `unary`, `server-stream` or `client-stream` operation of a hub that lists the session pair only, as it serves any
+  operation of its catalog; no runtime change. `hub_session_only_test.dart` walks `hub-session-only-unary`,
+  `-server-stream`, `-client-stream` and `-needs-a-principal` of `hubs.json` on both transports and both codecs. The
+  REST 405 of `rest.json::rest-session-only-hub-operation` belongs to a REST host, which this library is not. The
+  scenarios of spec `e785e9e` that came with the move (the five OT-SES-262 `refresh.json` scenarios,
+  `session.json::anonymous-expiry-from-authenticated`) are classified later slice (issues 53, 52).
+
 - Anonymous operations (issue 85, spec commit abfab39, OT-CAT-120, OT-SES-226 and 316): `SessionClient` already opens
   an anonymous session with no token provider; its documentation now says that such a session calls the operations the
   catalog marks anonymous and that the server answers every other `OPEN` with 401, which the client does not judge. The

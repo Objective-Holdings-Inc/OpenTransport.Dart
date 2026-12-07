@@ -616,11 +616,11 @@ final class ServiceRules {
           "'${operation.name}' is a $shape operation: it is served on the session pair only and is not projected to REST, it lists $text (OT-CAT-061)",
         );
       }
-    } else if (!rest) {
+    } else if (!rest && !inHub) {
       _add(
         'invalid-transports',
         pointer(path, 'transports'),
-        "'${operation.name}' is a $shape operation: every client-initiated non-duplex operation is also exposed as REST (design lock D1), it lists $text (OT-CAT-061)",
+        "'${operation.name}' is a $shape operation outside a hub: every client-initiated non-duplex operation outside a hub is also exposed as REST (design lock D1), it lists $text (OT-CAT-061)",
       );
     }
     if (inHub && !session) {

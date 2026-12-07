@@ -2,6 +2,16 @@
 
 ## 0.1.0
 
+- Session-only hub operations (issue 54, spec commit b0c1f42, OT-CAT-061, `OpenTransport` design lock D1 amended, spec C17): a `unary`,
+  `server-stream` or `client-stream` operation of a hub may list the session pair only. The reader refuses a
+  non-duplex operation without `rest` only outside a hub, with the message of the shared validator ("outside a hub");
+  `duplex` and `push` are unchanged. The emitter keys on the session transports, so the hub client already had the
+  method, the `OPEN` key and the frames for it: the change is the one rule of `service_rules.dart`, and the
+  committed `session_scenarios` fixture now holds the client of hub `local`. The 365 cases of `refusals.json`, the
+  valid `session-only-hub.catalog.json` and the scenarios `hub-session-only-unary`, `-server-stream` and
+  `-client-stream` (through the generated client, both transports and both codecs) run. The spec move also brings the
+  OT-SES-262 refresh scenarios and `anonymous-expiry-from-authenticated`, classified as later slice (issues 53, 52).
+
 - The anonymous-operation marker of the catalog (issue 85, spec commit abfab39, OT-CAT-120 and 121): the reader accepts
   `security: { "anonymous": true }` on an operation, refuses every other form as `schema` at the pointer of the
   offending key (`false`, a string, a number, `null`, an empty `security`, `roles` or an unknown key on an operation,

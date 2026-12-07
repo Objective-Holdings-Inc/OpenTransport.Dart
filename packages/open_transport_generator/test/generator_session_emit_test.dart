@@ -7,6 +7,7 @@ import 'package:open_transport_generator/open_transport_generator.dart';
 import 'package:test/test.dart';
 
 import 'support/catalog_text.dart';
+import 'support/spec_files.dart';
 
 void main() {
   test('every path kind of OT-CAT-062 has a session slot', () {
@@ -430,6 +431,52 @@ void main() {
       contains('Future<NotesHubChannel> openClientChannel() async'),
     );
     expect(notes, contains('sealed class NotesHubPush'));
+  });
+
+  test('a unary, server-stream and client-stream operation of a hub that lists the session pair only has a client method over the session', () async {
+    final files = generateCatalog(
+      readCatalog(await readSpecFile('session-only-hub.catalog.json')),
+      library: 'meters',
+    );
+    final hub = _squash(files['readings_hub_client.dart']!);
+    // Session key from the composed path, one OPEN, the frames of the shape; no REST client exists to carry them.
+    expect(
+      hub,
+      contains(
+        _squash(
+          """
+Stream<Reading> follow(Subscription request) async* {
+  final stream = await session.openCall(const Open('v1/readings/follow', []));""",
+        ),
+      ),
+    );
+    expect(
+      hub,
+      contains(
+        _squash(
+          """
+Future<Reading> latest() async {
+  final stream = await session.openCall(const Open('v1/readings/latest', []));""",
+        ),
+      ),
+    );
+    expect(
+      hub,
+      contains(
+        _squash(
+          """
+Future<Reading> submit(Stream<Reading> request) async {
+  final stream = await session.openCall(const Open('v1/readings/submit', []));""",
+        ),
+      ),
+    );
+    // The operation of the same hub that is also exposed as REST keeps its session method, and the duplex its handle.
+    expect(hub, contains(_squash('Future<Reading> total() async')));
+    expect(hub, contains(_squash('Future<WatchCall> watch() async')));
+    // Outside a hub the operation that lists rest only has no method; the one that lists the session pair too has.
+    final service = files['meters_client.dart']!;
+    expect(service, contains('Future<Reading> status() async'));
+    expect(service, isNot(contains('health')));
   });
 }
 

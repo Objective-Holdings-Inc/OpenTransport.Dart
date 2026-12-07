@@ -218,7 +218,9 @@ to text: that is what the golden tests assert and what the CLI writes.
 - `client_emitter.dart` writes one file per service and hub client, plus `{library}_problem.dart`. Codecs are
   `PageOfInt32Codec.writeJson(w, page)` over the session codec kind. The generated code imports
   `package:open_transport/session.dart` and does not bind QUIC or WebTransport.
-- REST-only operations are omitted. Record `Open` uses `NullSlotValue` / `UuidSlotValue`. Empty `OPEN` parameter lists
+- REST-only operations are omitted. A hub operation that lists the session pair only (OT-CAT-061: a `unary`,
+  `server-stream` or `client-stream` of a hub may omit `rest`) is emitted like any session operation: the emitter keys on
+  the session transports, not on `rest`. Record `Open` uses `NullSlotValue` / `UuidSlotValue`. Empty `OPEN` parameter lists
   are `const Open(path, [])`.
 - **Path kinds.** A path parameter takes the slot of its kind (OT-CAT-062): `int8` to `int64`, `int128`, `uint8` to
   `uint64`, `uint128`, `boolean`, `string`, `uuid`, `date`, `time` and `datetime`, each as its own `*SlotValue`; an enum is

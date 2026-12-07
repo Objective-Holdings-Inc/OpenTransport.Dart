@@ -112,10 +112,35 @@ From the catalog's `services`, the generator writes typed session clients over `
 service (`Pascal(id)Client`) and per hub (`Pascal(id)HubClient`), methods per session operation (unary `Future<T>`,
 server-stream `Stream<T>`, client-stream and duplex typed handles), a record handle (snapshot, `changes`, typed `edit`),
 a client-channel of typed pushes, and `{Library}Problem` wrapping the session `Problem`. REST-only operations are omitted.
+
 Catalog text that reaches generated source goes through the same escaped-literal rules as `clientDefault`.
 The generated readers apply backpressure by not reading (OT-SES-351): a paused subscription stops its reader. The
 record handle reads only while `changes` has an active listener, cancelling `changes` does not reset the stream
 (only `dispose` does), and a handle dropped without `dispose` holds one stream for the life of the session.
+
+### A session-only operation of a hub
+
+A `unary`, `server-stream` or `client-stream` operation **of a hub** may list the session pair only
+(`"transports": ["websocket", "webtransport"]`, no `rest`; OT-CAT-061, `OpenTransport` design lock D1 amended, spec C17). Outside a
+hub the same shapes must still list `rest` (`invalid-transports`), and `duplex` and `push` are unchanged. Such an
+operation has no REST route (the spec has a REST host answer 405 `not-allowed`; this package has none) and is not in the
+OpenAPI document of the spec; it is called on the session only, through the generated hub client:
+
+```json
+{ "id": "readings", "pattern": "readings", "operations": [
+  { "name": "Latest", "pattern": "latest", "shape": "unary", "method": "GET",
+    "transports": ["websocket", "webtransport"], "parameters": [], "response": "Reading", "problems": [] } ] }
+```
+
+```dart
+final readings = ReadingsHubClient(session);   // over a handshaken SessionClient
+final latest = await readings.latest();        // OPEN v1/readings/latest, END; one MESSAGE, END
+```
+
+A server-stream is `Stream<T> follow(Request request)` and a client-stream is `Future<T> submit(Stream<Request> request)`,
+as for an operation that also lists `rest`; the method, the `OPEN` key (the composed path) and the frames do not depend on
+`rest` being listed. A session-only operation is judged like any other: a session opened with no token is answered 401
+`unauthenticated` unless the catalog marks the operation anonymous.
 
 ## Immutability and equality
 

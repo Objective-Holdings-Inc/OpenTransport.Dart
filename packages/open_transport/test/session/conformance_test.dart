@@ -65,6 +65,9 @@ void main() {
     'unidirectional-stream-refused',
     'server-opened-stream-refused',
     'server-keep-alive',
+    // The anonymous expiry is measured from the send of AUTHENTICATED (OT-SES-226, spec e785e9e); this server still
+    // measures from the arrival of AUTHENTICATE (issue 52).
+    'anonymous-expiry-from-authenticated',
   };
 
   // The anonymous-operation scenarios of the spec (OT-SES-226, OT-SES-316, OT-SES-830, OT-CAT-120) whose subject is a
@@ -114,6 +117,12 @@ void main() {
     'refresh-websocket-fallback',
     'refresh-during-record-stream',
     'refresh-demote-unary-finishes',
+    // OT-SES-262 (spec e785e9e): the client does not yet refuse an unsolicited REFRESHED or control PROBLEM (issue 53).
+    'client-unsolicited-refreshed',
+    'client-unsolicited-control-problem',
+    'client-refreshed-on-anonymous-session',
+    'client-second-refreshed-after-the-answer',
+    'client-refreshed-after-a-refused-refresh',
   };
 
   test('OT-SES session.json in-slice ids are known', () {
@@ -127,6 +136,12 @@ void main() {
   // is out of scope. A new anonymous scenario, or one whose subject is not a server, fails here until it is classified.
   test('every anonymous scenario of the spec is walked or a classified server subject', () {
     const walked = {'session.json': 'anonymous-session'};
+    // The later-slice ids above, each named by an open issue: the anonymous expiry (issue 52) and the REFRESHED an
+    // anonymous client refuses (issue 53).
+    const laterSlice = {
+      'session.json': sessionLaterSlice,
+      'refresh.json': refreshLaterSlice,
+    };
     const serverOutOfScope = {
       'session.json': sessionServerOutOfScope,
       'rest.json': {
@@ -165,7 +180,8 @@ void main() {
       };
       final outOfScope = serverOutOfScope[file] ?? const <String>{};
       for (final entry in anonymous.entries) {
-        if (walked[file] == entry.key) {
+        if (walked[file] == entry.key ||
+            (laterSlice[file] ?? const <String>{}).contains(entry.key)) {
           classified++;
         } else if (outOfScope.contains(entry.key)) {
           classified++;
@@ -190,8 +206,8 @@ void main() {
       reason: 'the scenario files were not found',
     );
     expect(problems, isEmpty);
-    // One walked scenario and six server subjects, the whole of what the spec names anonymous.
-    expect(classified, 7);
+    // One walked scenario, six server subjects and two later-slice scenarios, the whole of what the spec names anonymous.
+    expect(classified, 9);
   });
 
   test('OT-SES refresh.json in-slice ids are known', () {
@@ -220,6 +236,28 @@ void main() {
 
   test('OT-SES record-hub.json in-slice ids are known', () {
     _assertFile('record-hub.json', recordInSlice, recordLaterSlice);
+  });
+
+  // The session-only hub scenarios of hubs.json (OT-CAT-061) are walked in hub_session_only_test.dart, and the three
+  // calls through the generated client in open_transport_generator/test/generated_session_only_hub_test.dart. The other
+  // scenarios of hubs.json are not classified by this slice.
+  test('OT-CAT-061 hubs.json session-only hub scenarios exist', () {
+    const walked = {
+      'hub-session-only-unary',
+      'hub-session-only-server-stream',
+      'hub-session-only-client-stream',
+      'hub-session-only-needs-a-principal',
+    };
+    final document = jsonDecode(
+      File(
+        '${locateSpec(Directory.current).path}/conformance/scenarios/hubs.json',
+      ).readAsStringSync(),
+    ) as Map<String, Object?>;
+    final ids = {
+      for (final scenario in document['scenarios']! as List<Object?>)
+        (scenario! as Map<String, Object?>)['id']! as String,
+    };
+    expect(ids.containsAll(walked), isTrue, reason: '$walked in $ids');
   });
 
   test('idle-timeout-below-floor-refused', () {
