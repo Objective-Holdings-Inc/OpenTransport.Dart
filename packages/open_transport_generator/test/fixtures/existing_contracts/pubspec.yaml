@@ -1,0 +1,16 @@
+name: existing_contracts
+description: Hand-written DTOs of the duplex hub of the generator tests, for the `types_library` mode; the shared package of an application that keeps its DTOs apart from the generated client.
+version: 0.1.0
+publish_to: none
+resolution: workspace
+
+environment:
+  sdk: ^3.14.0
+
+dependencies:
+  collection: ^1.19.1
+  open_transport: any # the workspace member of the same release; the release script does not bump this package
+  uuid: ^4.5.0
+
+dev_dependencies:
+  lints: ^6.1.0

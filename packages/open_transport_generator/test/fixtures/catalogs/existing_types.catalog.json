@@ -1,0 +1,140 @@
+{
+  "format": "1.0",
+  "info": { "title": "Existing types API", "version": "1.0" },
+  "types": [
+    {
+      "name": "AccountAuthorize",
+      "entry": "object",
+      "parent": "AccountStreamMessage",
+      "members": [
+        { "name": "accountId", "type": "uuid", "position": 0 },
+        { "name": "authorizeUrl", "type": "uri", "position": 1 }
+      ]
+    },
+    {
+      "name": "AccountConnect",
+      "entry": "object",
+      "parent": "AccountStreamMessage",
+      "members": [
+        { "name": "kind", "type": "ConnectorKind", "position": 0 },
+        { "name": "label", "type": "string", "position": 1 }
+      ]
+    },
+    {
+      "name": "AccountIndex",
+      "entry": "object",
+      "members": [
+        { "name": "byId", "type": "map<uuid,AccountSummary>", "position": 0 }
+      ]
+    },
+    {
+      "name": "AccountOpen",
+      "entry": "object",
+      "parent": "AccountStreamMessage",
+      "members": []
+    },
+    {
+      "name": "AccountRefused",
+      "entry": "object",
+      "parent": "AccountStreamMessage",
+      "members": [
+        { "name": "accountId", "type": "nullable<uuid>", "position": 0 },
+        { "name": "reason", "type": "string", "position": 1 }
+      ]
+    },
+    {
+      "name": "AccountRemove",
+      "entry": "object",
+      "parent": "AccountStreamMessage",
+      "members": [{ "name": "accountId", "type": "uuid", "position": 0 }]
+    },
+    {
+      "name": "AccountSnapshot",
+      "entry": "object",
+      "parent": "AccountStreamMessage",
+      "members": [{ "name": "accounts", "type": "list<AccountSummary>", "position": 0 }]
+    },
+    {
+      "name": "AccountState",
+      "entry": "enum",
+      "underlying": "int32",
+      "members": [
+        { "name": "pending", "value": 0 },
+        { "name": "connected", "value": 1 },
+        { "name": "expired", "value": 2 },
+        { "name": "failed", "value": 3 }
+      ]
+    },
+    {
+      "name": "AccountStreamMessage",
+      "entry": "union",
+      "cases": [
+        { "id": "accountAuthorize", "type": "AccountAuthorize", "tag": 0 },
+        { "id": "accountConnect", "type": "AccountConnect", "tag": 1 },
+        { "id": "accountOpen", "type": "AccountOpen", "tag": 2 },
+        { "id": "accountRefused", "type": "AccountRefused", "tag": 3 },
+        { "id": "accountRemove", "type": "AccountRemove", "tag": 4 },
+        { "id": "accountSnapshot", "type": "AccountSnapshot", "tag": 5 }
+      ]
+    },
+    {
+      "name": "AccountSummary",
+      "entry": "object",
+      "members": [
+        { "name": "ageMicroseconds", "type": "int64", "position": 0 },
+        { "name": "id", "type": "uuid", "position": 1 },
+        { "name": "kind", "type": "ConnectorKind", "position": 2 },
+        { "name": "label", "type": "string", "position": 3 },
+        { "name": "state", "type": "AccountState", "position": 4 }
+      ]
+    },
+    {
+      "name": "ConnectorKind",
+      "entry": "enum",
+      "underlying": "int32",
+      "members": [
+        { "name": "mail", "value": 0 },
+        { "name": "calendar", "value": 1 },
+        { "name": "storage", "value": 2 }
+      ]
+    }
+  ],
+  "services": [
+    {
+      "id": "accounts",
+      "pattern": "v1",
+      "mount": "accounts/.well-known/accounts",
+      "hubs": [
+        {
+          "id": "connectors",
+          "pattern": "connectors",
+          "security": { "roles": ["User"] },
+          "operations": [
+            {
+              "name": "Stream",
+              "pattern": "stream",
+              "shape": "duplex",
+              "method": "GET",
+              "transports": ["websocket", "webtransport"],
+              "parameters": [],
+              "request": "AccountStreamMessage",
+              "response": "AccountStreamMessage",
+              "problems": [401, 403]
+            },
+            {
+              "name": "Latest",
+              "pattern": "latest/{kind}",
+              "shape": "unary",
+              "method": "GET",
+              "transports": ["websocket", "webtransport"],
+              "parameters": [{ "name": "kind", "type": "ConnectorKind" }],
+              "response": "AccountSummary",
+              "problems": [401, 403, 404]
+            }
+          ]
+        }
+      ],
+      "operations": []
+    }
+  ]
+}

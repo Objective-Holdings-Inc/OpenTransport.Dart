@@ -198,6 +198,7 @@ Map<String, String> emitClients(
   required String library,
   required String Function() header,
   required String Function(String typeName) fileOf,
+  String? typesLibrary,
 }) {
   if (!hasSessionClients(catalog)) {
     return const {};
@@ -215,6 +216,7 @@ Map<String, String> emitClients(
         problemClass: problemClass,
         problemFile: problemFile,
         fileOf: fileOf,
+        typesLibrary: typesLibrary,
         service: service,
         className: name,
       );
@@ -227,6 +229,7 @@ Map<String, String> emitClients(
         problemClass: problemClass,
         problemFile: problemFile,
         fileOf: fileOf,
+        typesLibrary: typesLibrary,
         service: service,
         hub: hub,
         className: name,
@@ -263,6 +266,7 @@ String _serviceFile(
   required String problemClass,
   required String problemFile,
   required String Function(String typeName) fileOf,
+  required String? typesLibrary,
   required ServiceDecl service,
   required String className,
 }) => _clientFile(
@@ -271,6 +275,7 @@ String _serviceFile(
   problemClass: problemClass,
   problemFile: problemFile,
   fileOf: fileOf,
+  typesLibrary: typesLibrary,
   className: className,
   doc: 'The session client of service `${service.id}`.',
   operations: sessionOperations(service.operations).toList(),
@@ -284,6 +289,7 @@ String _hubFile(
   required String problemClass,
   required String problemFile,
   required String Function(String typeName) fileOf,
+  required String? typesLibrary,
   required ServiceDecl service,
   required HubDecl hub,
   required String className,
@@ -293,6 +299,7 @@ String _hubFile(
   problemClass: problemClass,
   problemFile: problemFile,
   fileOf: fileOf,
+  typesLibrary: typesLibrary,
   className: className,
   doc: 'The session client of hub `${hub.id}`.',
   operations: sessionOperations(hub.operations).toList(),
@@ -306,6 +313,7 @@ String _clientFile(
   required String problemClass,
   required String problemFile,
   required String Function(String typeName) fileOf,
+  required String? typesLibrary,
   required String className,
   required String doc,
   required List<OperationDecl> operations,
@@ -313,7 +321,12 @@ String _clientFile(
   required ServiceDecl service,
 }) {
   final types = <String>{};
-  final usesUuid = _collectTypes(operations, hub, types);
+  final usesUuid = _collectTypes(
+    operations,
+    hub,
+    types,
+    withRecord: typesLibrary == null,
+  );
   final writes = <TypeRef>{};
   final reads = <TypeRef>{};
   var needsAsync = false;
@@ -355,16 +368,26 @@ String _clientFile(
       needsAsync = true;
     }
   }
+  // Against existing types the generated files hold the codecs only: a client imports the file of a type for its codec,
+  // and names the types through the library that has them.
+  final codecTypes = {
+    for (final t in [...writes, ...reads]) ..._codecTypes(t),
+  };
   final relative = {
     "import '$problemFile';",
-    for (final name in types) "import '${fileOf(name)}.dart';",
+    for (final name in typesLibrary == null ? types : codecTypes)
+      "import '${fileOf(name)}.dart';",
   }.toList()..sort();
   final imports = [
     if (needsAsync) "import 'dart:async';",
     "import 'dart:typed_data';",
-    "import 'package:open_transport/open_transport.dart';",
-    "import 'package:open_transport/session.dart';",
-    if (usesUuid) "import 'package:uuid/uuid_value.dart';",
+    ...[
+      "import 'package:open_transport/open_transport.dart';",
+      "import 'package:open_transport/session.dart';",
+      if (usesUuid) "import 'package:uuid/uuid_value.dart';",
+      if (typesLibrary != null && types.isNotEmpty)
+        "import '$typesLibrary' show ${(types.toList()..sort()).join(', ')};",
+    ]..sort(),
     ...relative,
   ];
   final out = StringBuffer(header)
@@ -436,11 +459,25 @@ String _clientFile(
   return out.toString();
 }
 
+/// The types whose codec class a client calls to write or read a value of [t]: the type itself, and the item of a
+/// collection or nullable; never the arguments of a closed generic, which the codec of the template names.
+Iterable<String> _codecTypes(TypeRef t) => switch (t) {
+  DeclRef(:final name) => [name],
+  ListRef(:final item) => _codecTypes(item),
+  MapRef(:final value) => _codecTypes(value),
+  NullableRef(:final item) => _codecTypes(item),
+  KindRef() || ParamRef() => const [],
+};
+
+/// Collects into [types] the names of the types a client mentions; [withRecord] adds the record and patch types of a
+/// record hub, whose files the generated client imports although its text names neither (the handle is written over the
+/// types of the `Open` operation).
 bool _collectTypes(
   List<OperationDecl> operations,
   HubDecl? hub,
-  Set<String> types,
-) {
+  Set<String> types, {
+  required bool withRecord,
+}) {
   var usesUuid = false;
   void note(TypeRef? t) {
     if (t == null) {
@@ -480,9 +517,11 @@ bool _collectTypes(
     pushOperations(hub.operations).forEach(noteOp);
     final record = hub.record;
     if (record != null) {
-      types
-        ..add(record.type)
-        ..add(record.patch);
+      if (withRecord) {
+        types
+          ..add(record.type)
+          ..add(record.patch);
+      }
       usesUuid = true;
     }
   }

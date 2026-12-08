@@ -12,6 +12,7 @@ dev_dependencies:
 workspace:
   - packages/open_transport
   - packages/open_transport_generator
+  - packages/open_transport_generator/test/fixtures/existing_contracts
   - packages/open_transport_native
   - packages/open_transport_web
   - packages/open_transport_websocket

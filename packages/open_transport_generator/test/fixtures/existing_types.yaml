@@ -1,0 +1,4 @@
+catalog: catalogs/existing_types.catalog.json
+output: out/existing_types
+library: existing_types
+types_library: package:existing_contracts/existing_contracts.dart

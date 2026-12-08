@@ -26,8 +26,14 @@ enum _Wire {
 /// The raw (unformatted) text of every generated file of [catalog], keyed by the file name relative to the output
 /// folder, in a fixed order: one file per type (a union and every type below it share one file), then the barrel
 /// named `<library>.dart`. Throws a [CatalogRefusal] when two derived names collide.
-Map<String, String> emitSources(Catalog catalog, {required String library}) =>
-    _Emitter(catalog, library).emitAll();
+///
+/// With [typesLibrary] (a package URI) the types of the catalog already exist there: the files hold the codecs, the
+/// clients and the barrel, name the types through `import '<typesLibrary>' show ...`, and declare no type.
+Map<String, String> emitSources(
+  Catalog catalog, {
+  required String library,
+  String? typesLibrary,
+}) => _Emitter(catalog, library, typesLibrary).emitAll();
 
 /// The Dart name of a type declaration with its type parameters: `Page<T>`.
 String _declaredName(TypeDecl d) => d is ObjectDecl && d.parameters.isNotEmpty
@@ -66,6 +72,9 @@ final class _Plan {
 /// `uuid` or `bytes` (for theirs), and the helper functions of its collections.
 final class _Context {
   final Set<String> referenced = {};
+
+  /// The types whose codec class this file calls (a codec is written in the file of its type).
+  final Set<String> codecs = {};
   bool usesUuid = false;
   bool usesBytes = false;
   bool usesRuntime = false;
@@ -235,6 +244,9 @@ final class _Context {
       if (t case DeclRef(:final name)) {
         referenced.add(name);
       }
+      if (t case MapRef(:final uuidKey) when uuidKey) {
+        usesUuid = true;
+      }
       final body = switch (t) {
         ListRef(:final item) => 'List<${helperType(item)}>',
         MapRef(:final value, :final uuidKey) =>
@@ -314,7 +326,7 @@ bool _isLongMemberType(TypeRef t) =>
 String _codecName(DeclRef use) => '${_mangle(use)}Codec';
 
 final class _Emitter {
-  _Emitter(this.catalog, this.library);
+  _Emitter(this.catalog, this.library, this.typesLibrary);
 
   /// The public alias of each long member type, by the pointer of the member (see `_nameMemberAliases`).
   final Map<String, String> _aliasNames = {};
@@ -340,6 +352,9 @@ final class _Emitter {
 
   final Catalog catalog;
   final String library;
+
+  /// The package URI of the library that already holds the types, or null when this run writes them.
+  final String? typesLibrary;
 
   /// The union that each type has in its chain, or null.
   late final Map<String, String> _familyRoot = _computeFamilies();
@@ -486,9 +501,40 @@ final class _Emitter {
     }
   }
 
+  /// The flags types of the catalog are refused in the mode of existing types. A generated codec builds a flags value
+  /// from the wire integer, and the flags type the generator writes has no public constructor from an integer, so that
+  /// no value holds an undeclared bit: a codec outside its library cannot build one.
+  void _requireNoFlags() {
+    final findings = [
+      for (final t in catalog.types)
+        if (t is EnumDecl && t.isFlags)
+          Finding(
+            'existing-types-flags',
+            pointer(t.path, 'name'),
+            '${t.name} is a flags type: a codec outside the library of a flags type cannot build its value from the wire integer, '
+                'so a catalog with flags cannot be generated against existing types',
+          ),
+    ];
+    if (findings.isNotEmpty) {
+      throw CatalogRefusal(findings);
+    }
+  }
+
+  /// Whether the generator writes a codec (or an enum codec) for [t].
+  bool _hasCodec(TypeDecl t) => switch (t) {
+    EnumDecl() || UnionDecl() => true,
+    ObjectDecl() =>
+      !t.isAbstract &&
+          (t.parameters.isEmpty ||
+              catalog.closedUses.any((u) => u.name == t.name)),
+  };
+
   Map<String, String> emitAll() {
     _requireIdentifiers();
     _requireDistinctNames();
+    if (typesLibrary != null) {
+      _requireNoFlags();
+    }
     final groups = <String, List<TypeDecl>>{};
     final fileOf = <String, String>{};
     // The types of a file (a union and its family share one) are written by name: the catalog does not order them.
@@ -501,6 +547,10 @@ final class _Emitter {
     }
     final files = <String, String>{};
     for (final file in groups.keys.toList()..sort()) {
+      // An abstract type, and a template no closed use names, has no codec: against existing types its file would be empty.
+      if (typesLibrary != null && !groups[file]!.any(_hasCodec)) {
+        continue;
+      }
       files['$file.dart'] = _emitFile(file, groups[file]!, fileOf);
     }
     final clients = emitClients(
@@ -508,6 +558,7 @@ final class _Emitter {
       library: library,
       header: _header,
       fileOf: _fileOf,
+      typesLibrary: typesLibrary,
     );
     for (final name in clients.keys.toList()..sort()) {
       files[name] = clients[name]!;
@@ -525,7 +576,8 @@ final class _Emitter {
       ]);
     }
     final barrel = files.keys.toList()..sort();
-    if (catalog.types.any((t) => t is ObjectDecl || t is UnionDecl)) {
+    if (typesLibrary == null &&
+        catalog.types.any((t) => t is ObjectDecl || t is UnionDecl)) {
       files['serialization_refused.dart'] = _refusedHook();
     }
     files['$library.dart'] = _barrel(barrel);
@@ -573,7 +625,9 @@ final class SerializationRefused extends MappingHook {
     final out = StringBuffer(_header())
       ..writeln()
       ..writeln(
-        '/// The generated types, codecs and session clients of the catalog.',
+        typesLibrary == null
+            ? '/// The generated types, codecs and session clients of the catalog.'
+            : '/// The generated codecs and session clients of the catalog; its types are in `$typesLibrary`.',
       )
       ..writeln('library;')
       ..writeln();
@@ -640,7 +694,8 @@ final class SerializationRefused extends MappingHook {
         ctx.register(m.type);
       }
     }
-    for (final t in types) {
+    // The copy of a collection and the alias of a long member type belong to the class the generator writes.
+    for (final t in typesLibrary == null ? types : const <TypeDecl>[]) {
       for (final m in switch (t) {
         ObjectDecl() => t.members,
         UnionDecl() => t.members,
@@ -656,11 +711,14 @@ final class SerializationRefused extends MappingHook {
     for (final t in types) {
       switch (t) {
         case EnumDecl():
-          body
-            ..write(t.isFlags ? _flags(t, ctx) : _enum(t, ctx))
-            ..write(_enumCodec(t, ctx));
+          if (typesLibrary == null) {
+            body.write(t.isFlags ? _flags(t, ctx) : _enum(t, ctx));
+          }
+          body.write(_enumCodec(t, ctx));
         case ObjectDecl() || UnionDecl():
-          body.write(_count(_dto(t, ctx)));
+          if (typesLibrary == null) {
+            body.write(_count(_dto(t, ctx)));
+          }
           for (final p in plansOf[t.name]!) {
             body.write(_count(_codec(p, ctx)));
           }
@@ -676,17 +734,34 @@ final class SerializationRefused extends MappingHook {
     for (final c in ctx.sealedFreezers) {
       helpers.write(_count(_freezeHelper(c, ctx)));
     }
-    final hasMappable = types.any((t) => t is ObjectDecl || t is UnionDecl);
+    final existing = typesLibrary;
+    final hasMappable =
+        existing == null && types.any((t) => t is ObjectDecl || t is UnionDecl);
+    // Against existing types a file names the types of its codecs and of everything they mention, by `show`, so a name
+    // of the library that the file does not use cannot clash with one of the generated or runtime imports.
+    final typeNames = existing == null
+        ? const <String>[]
+        : ({
+            ...ctx.referenced,
+            for (final p in plans) p.decl.name,
+            for (final t in types)
+              if (t is EnumDecl) t.name,
+          }.toList()..sort());
     final imports = <String>[
       if (ctx.usesBytes) "import 'dart:typed_data';",
-      if (hasMappable) "import 'package:dart_mappable/dart_mappable.dart';",
-      if (ctx.usesRuntime ||
-          plans.isNotEmpty ||
-          types.any((t) => t is EnumDecl))
-        "import 'package:open_transport/open_transport.dart';",
-      if (ctx.usesUuid) "import 'package:uuid/uuid_value.dart';",
+      ...[
+        if (hasMappable) "import 'package:dart_mappable/dart_mappable.dart';",
+        if (ctx.usesRuntime ||
+            plans.isNotEmpty ||
+            types.any((t) => t is EnumDecl))
+          "import 'package:open_transport/open_transport.dart';",
+        if (ctx.usesUuid) "import 'package:uuid/uuid_value.dart';",
+        if (existing != null)
+          "import '$existing' show ${typeNames.join(', ')};",
+      ]..sort(),
       for (final other in {
-        for (final name in ctx.referenced) fileOf[name]!,
+        for (final name in existing == null ? ctx.referenced : ctx.codecs)
+          fileOf[name]!,
         if (hasMappable) 'serialization_refused',
       }.where((f) => f != file).toList()..sort())
         "import '$other.dart';",
@@ -1262,6 +1337,7 @@ final class SerializationRefused extends MappingHook {
       case ListRef() || MapRef():
         return _check('_write${wire.suffix}${ctx.indexOf(t)}(w, $expr)');
       case DeclRef(:final name, :final args):
+        ctx.codecs.add(name);
         return _check(
           '${_codecName(DeclRef(name, args))}.write${wire.suffix}(w, $expr)',
         );
@@ -1298,6 +1374,7 @@ final class SerializationRefused extends MappingHook {
       case ListRef() || MapRef():
         return '_read${wire.suffix}${ctx.indexOf(t)}($reader)';
       case DeclRef(:final name, :final args):
+        ctx.codecs.add(name);
         return '${_codecName(DeclRef(name, args))}.read${wire.suffix}($reader)';
       case NullableRef() || ParamRef():
         throw StateError('not a plain read: $t');

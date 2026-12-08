@@ -19,6 +19,10 @@ const int maxClassTypeText = 8192;
 /// The text of every generated file of [catalog], formatted as `dart format` does, keyed by the file name relative
 /// to the output folder in a fixed order. The same catalog and library name always give the same text.
 ///
+/// With [typesLibrary], the package URI of a library that already holds every type of the catalog, the files hold the
+/// codecs, the clients and the barrel only: no type declaration, no `dart_mappable` part and no mapper hook. A catalog
+/// with a flags type is refused then (`existing-types-flags`).
+///
 /// Throws a [CatalogRefusal] when the catalog cannot be generated: two derived names collide, the output would exceed
 /// [maxGeneratedBytes] (the generator stops as soon as it passes the limit), a class needs more than [maxClassTypeText]
 /// characters of type text, the catalog more than [maxCatalogTypeText], or a file does not format (a defect of the generator, reported with the file and the
@@ -26,11 +30,16 @@ const int maxClassTypeText = 8192;
 Map<String, String> generateCatalog(
   Catalog catalog, {
   required String library,
+  String? typesLibrary,
 }) {
   _requireTypeBudget(catalog);
   final Map<String, String> sources;
   try {
-    sources = emitSources(catalog, library: library);
+    sources = emitSources(
+      catalog,
+      library: library,
+      typesLibrary: typesLibrary,
+    );
   } on StateError catch (e) {
     throw CatalogRefusal([Finding('generator-failure', '', e.message)]);
   }

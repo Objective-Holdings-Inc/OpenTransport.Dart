@@ -52,11 +52,139 @@ step fails. A second run changes nothing: no timestamp or version is written int
 | `catalog` | required | the catalog JSON file (`OpenTransport` `spec/catalog.md`, format 1.0) |
 | `output` | `lib/src/generated` | the folder the generator owns |
 | `library` | the output folder's name | the barrel file that exports every generated file |
-| `build_runner` | `true` | run `dart run build_runner build` in the project after generating; `false` prints the command instead |
+| `build_runner` | `true` (`false` with `types_library`) | run `dart run build_runner build` in the project after generating; `false` prints the command instead; `true` with `types_library` is refused |
+| `types_library` | none | the package URI of a library that already holds the catalog's types: write the codecs and clients against it and no type (see "Types that already exist") |
 
 There is no wire option and there will not be one: the wire forms are fixed by the specification, and an unknown key in the
 config is an error. The closed uses of generic templates (`Page<Note>`) that no member or parent names are the catalog's own
 `closedUses` (`catalog.md` OT-CAT-004), not a config key. `--check` generates in memory and fails when the files on disk differ (a drift guard for CI).
+
+## Types that already exist (`types_library`)
+
+An application that keeps its DTOs in a package of its own (hand-written, or generated elsewhere) names that library, and
+the generator writes the codecs and the typed clients against its classes: no type declaration, no `dart_mappable` mapper,
+no `serialization_refused.dart`, no `build_runner` step. This is the Dart column of
+`opentransport-gen --types-namespace` (OpenTransport.NET#112); the key is the generator's own, there is no option in the codec
+packages and none for the wire (design lock D1, D10).
+
+An application `acme_app` whose DTOs live in the package `acme_contracts` and that wants the generated hub client only:
+
+```yaml
+# acme_app/pubspec.yaml: no dart_mappable, no build_runner, no dart_mappable_builder
+dependencies:
+  acme_contracts: # the shared package that holds the DTOs
+    path: ../acme_contracts
+  open_transport: # not published yet: the same
+    path: ../OpenTransport.Dart/packages/open_transport
+  uuid: ^4.5.0 # when the catalog has a uuid
+
+dev_dependencies:
+  open_transport_generator: # not published yet: a path or git dependency on this repository
+    path: ../OpenTransport.Dart/packages/open_transport_generator
+```
+
+```yaml
+# acme_app/open_transport.yaml
+catalog: catalog.json
+output: lib/src/accounts
+library: accounts
+types_library: package:acme_contracts/acme_contracts.dart   # a package URI of a Dart library
+```
+
+```text
+dart run open_transport_generator:generate --config open_transport.yaml
+```
+
+```dart
+import 'package:acme_app/src/accounts/accounts.dart'; // the codecs and the clients
+import 'package:acme_contracts/acme_contracts.dart'; // the types: the application's own
+
+final hub = ConnectorsHubClient(session);              // over a handshaken SessionClient
+final call = await hub.stream();                       // the duplex call of the catalog
+await call.send(AccountConnect(kind: ConnectorKind.mail, label: 'work')); // acme_contracts classes
+```
+
+The generator writes one file per type that holds its `abstract final class <Name>Codec` (as before), the client files, the
+problem class and the barrel. Each file imports the names of the library it uses with `show`
+(`import 'package:acme_contracts/acme_contracts.dart' show AccountSummary;`), so a name the library exports that the file does
+not use cannot clash with another import. The barrel exports the generated files only; the application imports the types from
+its own library.
+
+### What the codecs need from an existing class
+
+Nothing is implemented and nothing is annotated: the codecs are the same plain functions over `JsonReader`, `JsonWriter`,
+`MessagePackReader` and `MessagePackWriter` that the generator writes beside its own types, and they name your class's
+members and constructor. There is no interface to implement, no mixin and no new runtime API; `dart_mappable` is not involved.
+A constructor runs on well-formed input from the wire, so it should not throw: a constructor that does (a check of its own)
+ends the stream with an error of the client instead of a refusal reason. A class that the catalog names must be:
+
+| Catalog | The existing declaration |
+| --- | --- |
+| each type | a top-level declaration of `types_library` (or exported by it), named as in the catalog |
+| `object` | a class with a public getter or field named as the wire member for every member of the whole parent chain, of exactly the Dart type of the table in "What is generated" (`UuidValue`, `UriValue`, `Decimal128`, `int`, `List<T>`, `Map<String, V>`, `T?`, ...), and an unnamed generative constructor with a named parameter of that name and type for every one of them (a parameter with a default is fine; a required one the catalog does not list is a compile error). A type with no member has a `const` constructor |
+| `object` with `parameters` | a generic class with that many type parameters; the codec builds `Page<Note>(...)` of each closed use |
+| `union` | a `sealed` class with every case of the catalog as a subtype, each case an `object` as above that lists the members of the union too |
+| `enum` | a Dart `enum` with exactly one value per catalog member, named as the member with its first letter lower-cased (`Mail` is `mail`); its integer is in the codec, not in your enum |
+| `enum` with `flags` | **refused** by the generator (`existing-types-flags`, see below) |
+
+### How the strict wire is kept
+
+A wire form is one thing in one place: the codec. The reader of every kind (`readInt64`, `readUuid`, `readUri`,
+`readDecimal128`, ...), every `WireReason`, the member order, the exact array length and the `null` rules are the code the
+generator already writes and the vector run already proves, and they are the same text with or without existing types. What
+changes is only the class the constructor and the getters belong to, so a stringified number, a second form of a uuid, a
+member out of order, an enum by name or an undeclared enum value is refused with the same `WireReason`
+(`generated_existing_types_test.dart` reads them through a hand-written class, and runs a duplex call and a unary call of
+the hub over the in-memory session in both session codecs). Your class carries no `fromJson`, `toJson`
+or mapper that the generated code calls, and the generator adds no lenient path: a class that does not fit does not compile.
+
+### What is checked, and what is not
+
+The generated files name every type, every member (with the exact type the catalog gives it, in both directions: the writer
+assigns your member to the codec's parameter and the reader passes the decoded value to your constructor), every
+constructor argument, every enum value (an exhaustive `switch`) and every case of a union, so `dart analyze` over the
+generated folder is the check. These fail it (each is a test, `generator_existing_types_analyze_test.dart`):
+
+- a type of the catalog that the library lacks (`undefined_shown_name`, `undefined_class`);
+- a member that the class lacks (`undefined_getter`, `undefined_named_parameter`), or a required constructor parameter the
+  catalog does not list (`missing_required_argument`);
+- a member with another type, a wider type (`Object`), or a nullable member where the catalog has none
+  (`argument_type_not_assignable`);
+- an enum with a value the catalog does not list (`non_exhaustive_switch_expression`) or without one it lists
+  (`undefined_enum_constant`);
+- a union case that is not a subtype of the union, and a union that is not `sealed` (`non_exhaustive_switch_expression`).
+
+**Not checked**, because the analyzer cannot say it:
+
+- A member declared `dynamic` where the catalog gives a type is the one wider type that passes: Dart refuses an `Object`
+  or `num` member where the catalog says `int` or `String` (`argument_type_not_assignable`), but a `dynamic` member is
+  refused only under `strict-casts: true` (the analysis options of this repository set it; set it in the application).
+  Without it the assignment is an implicit cast and, for a wrong value, throws a `TypeError` at run time inside the
+  codec; no other wire form can be read or written.
+- A member, enum value or class the library has and the catalog does not list: the codec never reads or writes it, so it is
+  not on the wire and not seen. The catalog is the contract; the Dart tool has no catalog writer to compare it with the classes.
+- The order of members (the codec writes the catalog's positions), `copyWith`, equality, immutability and defensive copies of
+  lists (a generated class freezes its collections; a class of yours does what you wrote), and whether a type that the catalog
+  marks abstract is abstract (an abstract type that is not a union is not named at all: its file is not written).
+- The client defaults of the catalog (OT-CAT-110): the codec passes every member, so a default of your constructor is never used
+  by it and is not compared with the catalog.
+- Descriptions and `obsolete` texts.
+
+A catalog with a **flags** type is refused: the generated codec builds the value from the wire integer, and the flags type the
+generator writes has no public constructor from an integer (so no value holds an undeclared bit), which a codec outside its
+library cannot call. Use the default mode for a catalog with flags, or keep flags out of the catalog until a public way to
+build one is decided (OpenTransport.Dart#61).
+
+A folder that held the default mode's output and moves to `types_library` is cleaned by the run: the types are rewritten as
+codec files, and a `<name>.mapper.dart` whose library no longer declares its `part` is removed (`--check` reports it as
+`stale`), as is `serialization_refused.dart`.
+
+### Names
+
+`types_library` is one library: every type of the catalog is a top-level name of it, spelled as in the catalog. There is no
+rename and no map from names to libraries (an open need, not a speculative option). An application whose classes live in
+several libraries, or under other names, writes a small library of its own that exports them
+(`export 'src/a.dart' show Note;`) and names that one.
 
 ## What is generated
 
@@ -253,7 +381,7 @@ dart test -p chrome --compiler dart2wasm test/generated_objects_vectors_test.dar
   test/generated_family_test.dart test/generated_frozen_test.dart test/generated_mapper_refusal_test.dart test/generated_flags_test.dart \
   test/generated_client_defaults_test.dart test/generated_desk_clients_test.dart test/generated_duplex_hub_test.dart
 dart test -p chrome test/generated_dart2js_refusal_test.dart
-dart run tool/regenerate_fixtures.dart                # objects, rich, client_defaults, duplex_hub, session_scenarios, family, frozen, desk
+dart run tool/regenerate_fixtures.dart                # objects, rich, client_defaults, duplex_hub, session_scenarios, family, frozen, desk, existing_types
 ```
 
 The tests read the specification from the folder in `OPENTRANSPORT_SPEC`, else from the sibling `OpenTransport` checkout.

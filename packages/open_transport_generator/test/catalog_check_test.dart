@@ -107,6 +107,14 @@ void main() {
       expect(family.exitCode, 0, reason: '${family.stdout}${family.stderr}');
       final desk = await check('test/fixtures/catalogs/desk.catalog.json');
       expect(desk.exitCode, 0, reason: '${desk.stdout}${desk.stderr}');
+      final existing = await check(
+        'test/fixtures/catalogs/existing_types.catalog.json',
+      );
+      expect(
+        existing.exitCode,
+        0,
+        reason: '${existing.stdout}${existing.stderr}',
+      );
       final work = Directory('test/e2e_work/catalog_check_spec')
         ..createSync(recursive: true);
       addTearDown(() => work.deleteSync(recursive: true));

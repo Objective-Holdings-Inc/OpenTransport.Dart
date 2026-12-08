@@ -90,7 +90,11 @@ Future<int> runGenerator(
   final Map<String, String> files;
   try {
     final catalog = readCatalogBytes(_readCatalog(catalogFile));
-    files = generateCatalog(catalog, library: config.library);
+    files = generateCatalog(
+      catalog,
+      library: config.library,
+      typesLibrary: config.typesLibrary,
+    );
     out.writeln(
       'catalog "${visible(catalog.title)}" ${catalog.apiVersion}: ${catalog.types.length} types, '
       '${catalog.closedUses.length} closed generic uses'
@@ -174,7 +178,7 @@ Future<int> _write(
   required StringSink err,
 }) async {
   final output = Directory(config.outputPath);
-  final stale = _staleFiles(output, files.keys.toSet());
+  final stale = _staleFiles(output, files);
   // Everything that can fail before a file is written is checked first: a project that cannot run `build_runner` gets
   // no half-written output.
   final project = config.buildRunner && !check
@@ -212,6 +216,9 @@ Future<int> _write(
   }
   for (final name in stale) {
     File(p.join(output.path, name)).deleteSync();
+    if (name.endsWith('.mapper.dart')) {
+      continue;
+    }
     final mapper = File(
       p.join(output.path, '${p.basenameWithoutExtension(name)}.mapper.dart'),
     );
@@ -223,30 +230,43 @@ Future<int> _write(
     'wrote $written of ${files.length} files to ${config.outputPath} '
     '(${files.length - written} unchanged, ${stale.length} removed)',
   );
-  if (!config.buildRunner) {
-    out.writeln(
-      'build_runner is off: run `dart run build_runner build` for the dart_mappable part files',
-    );
+  if (project == null) {
+    // No build_runner step: a run against existing types has no part file to build, and says nothing of it.
+    if (config.typesLibrary == null) {
+      out.writeln(
+        'build_runner is off: run `dart run build_runner build` for the dart_mappable part files',
+      );
+    }
     return 0;
   }
-  return _buildRunner(project!, out, err);
+  return _buildRunner(project, out, err);
 }
 
 String? _read(File file) => file.existsSync() ? file.readAsStringSync() : null;
 
-/// The files of the output folder that carry the generator's marker and are not in [expected]: output of an earlier
-/// run for a type the catalog no longer has.
-List<String> _staleFiles(Directory output, Set<String> expected) {
+/// The files of the output folder that are no longer output of this run: a file that carries the generator's marker and
+/// is not in [files] (output of an earlier run for a type the catalog no longer has), and a `dart_mappable` part file
+/// whose library this run writes without the `part` directive (a folder that moves to `types_library`).
+List<String> _staleFiles(Directory output, Map<String, String> files) {
   if (!output.existsSync()) {
     return const [];
   }
+  bool isStale(File entity) {
+    final name = p.basename(entity.path);
+    if (!name.endsWith('.dart')) {
+      return false;
+    }
+    if (!name.endsWith('.mapper.dart')) {
+      return !files.containsKey(name) && _firstLine(entity) == generatedMarker;
+    }
+    final library =
+        files['${name.substring(0, name.length - '.mapper.dart'.length)}.dart'];
+    return library != null && !library.contains("part '$name';");
+  }
+
   return [
     for (final entity in output.listSync(followLinks: false).whereType<File>())
-      if (entity.path.endsWith('.dart') &&
-          !entity.path.endsWith('.mapper.dart') &&
-          !expected.contains(p.basename(entity.path)) &&
-          (_firstLine(entity) == generatedMarker))
-        p.basename(entity.path),
+      if (isStale(entity)) p.basename(entity.path),
   ]..sort();
 }
 

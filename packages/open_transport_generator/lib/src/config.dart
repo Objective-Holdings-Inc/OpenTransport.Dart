@@ -13,7 +13,11 @@ final class GeneratorConfig {
     required this.outputPath,
     required this.library,
     required this.buildRunner,
-  });
+    this.typesLibrary,
+  }) : assert(
+         typesLibrary == null || !buildRunner,
+         'types_library writes no dart_mappable part file for build_runner to build',
+       );
 
   /// Reads the YAML text of a config file located in [directory]. Relative paths are relative to [directory]. Throws
   /// a [FormatException] that names the key for an unknown key, a missing required key or a value of the wrong type.
@@ -68,20 +72,39 @@ final class GeneratorConfig {
         '"library" is a snake_case name, not "${visible(library)}"',
       );
     }
+    final typesLibrary = string('types_library');
+    if (typesLibrary != null && !_packageLibrary.hasMatch(typesLibrary)) {
+      throw FormatException(
+        '"types_library" is the package URI of a Dart library, such as package:my_contracts/my_contracts.dart, '
+        'not "${visible(typesLibrary)}"',
+      );
+    }
+    if (typesLibrary != null && map['build_runner'] == true) {
+      throw const FormatException(
+        '"build_runner" cannot be true with "types_library": that mode writes no dart_mappable part file for it to build',
+      );
+    }
     return GeneratorConfig(
       directory: directory,
       catalogPath: p.normalize(p.join(directory, catalog)),
       outputPath: p.normalize(p.join(directory, output)),
       library: library,
-      buildRunner: boolean('build_runner', fallback: true),
+      buildRunner: boolean('build_runner', fallback: typesLibrary == null),
+      typesLibrary: typesLibrary,
     );
   }
+
+  /// `package:<package>/<path>.dart`: lower-case package name, identifier path segments, no `..`, no quote.
+  static final RegExp _packageLibrary = RegExp(
+    r'^package:[a-z][a-z0-9_]*(/[A-Za-z0-9_]+)+\.dart$',
+  );
 
   static const List<String> _keys = [
     'catalog',
     'output',
     'library',
     'build_runner',
+    'types_library',
   ];
 
   /// The folder of the config file; the project (the nearest folder with a `pubspec.yaml`) is found from it.
@@ -98,4 +121,8 @@ final class GeneratorConfig {
 
   /// Whether to run `build_runner` for `dart_mappable` after generating.
   final bool buildRunner;
+
+  /// The package URI of the library that already holds the catalog's types, or null when the generator writes them. When
+  /// set, the generator writes the codecs and the clients against those classes and writes no type and no mapper.
+  final String? typesLibrary;
 }

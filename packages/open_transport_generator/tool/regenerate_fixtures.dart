@@ -2,7 +2,8 @@
 /// `client_defaults`, `duplex_hub` and `session_scenarios` (the catalog of `conformance/scenarios`)
 /// from the catalogs of the spec checkout (`OPENTRANSPORT_SPEC`, else the sibling `OpenTransport`),
 /// the way a user runs the command: a config file and the CLI, with `build_runner`. `family`,
-/// `frozen` and `desk` are generated from the catalogs and configs committed in `test/fixtures`.
+/// `frozen`, `desk` and `existing_types` (codecs and clients against the package `existing_contracts`, no
+/// `build_runner`) are generated from the catalogs and configs committed in `test/fixtures`.
 ///
 /// ```text
 /// dart run tool/regenerate_fixtures.dart
@@ -54,7 +55,7 @@ Future<void> main() async {
       exitCode = scenariosCode;
       return;
     }
-    for (final name in ['family', 'frozen', 'desk']) {
+    for (final name in ['family', 'frozen', 'desk', 'existing_types']) {
       final code = await runGenerator(
         ['--config', 'test/fixtures/$name.yaml'],
         out: stdout,

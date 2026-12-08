@@ -15,6 +15,17 @@
   mapper part), and `generated_duplex_hub_test.dart` sends a `UriValue` through the generated client. No generator
   change: the `uri` kind of issue 55 already emitted it.
 
+- Codecs and clients against types that already exist (issue 56): the config key `types_library`, a package URI of a library
+  that holds the catalog's types, writes the codecs, the clients, the problem class and the barrel and no type declaration, no
+  `dart_mappable` part, no `serialization_refused.dart` and no `build_runner` step (`build_runner: true` beside it is refused).
+  Each file imports the names it uses with `show`; the analyzer over the output is the check that the classes match the
+  catalog (a missing type, member, constructor parameter, enum value or union case, a member of another type, an enum with an
+  extra or a missing value, a union that is not `sealed` and a union case that is not a subtype fail `dart analyze`). The README says which class shape the codecs need
+  and what is not checked. A catalog with a flags type is refused (`existing-types-flags`, OpenTransport.Dart#61). No spec
+  change. The fixture package `test/fixtures/existing_contracts` (hand-written classes) is a workspace member; the tests run a
+  duplex call and a unary call over the in-memory session against it, refuse other wire forms, and analyse the output of
+  `desk`, `family`, `client_defaults` and `session_scenarios` against the types the default mode wrote.
+
 - A `uri` kind (issue 55, spec commit 5728bc4, OT-WIRE-420 to 422, point P82, design lock C18): the reader accepts
   the kind (27 leaf kinds), the generated type of a `uri` member, list item, map value or nullable is `UriValue` of
   `package:open_transport`, and the generated codecs call `readUri` and `writeUri`. A `uri` as a map key, a path

@@ -242,6 +242,36 @@ to text: that is what the golden tests assert and what the CLI writes.
   (`Stream`, `Request`, `Frame`, `Channel`) is allowed. Operation summaries and descriptions go through `docEscape`, so
   catalog text is never a Dartdoc reference, HTML or directive.
 
+## Existing types (`types_library`)
+
+An application that keeps its DTOs in a package of its own gets the codecs and clients without a second copy of every type.
+The config key `types_library` (a package URI) is the generator's own, like `output`: it changes which files are written and
+nothing on the wire (design lock D1, D10), and it is not an option of the codec packages. It is the Dart column of
+`opentransport-gen --types-namespace` (OpenTransport.NET#112). The README has the config, a worked example and the class
+shape; the reasons are here.
+
+- **The codecs are generated, not implemented by the class.** The codec of a type is a static function over the readers and
+  writers that names the class's members and constructor (`value.label`, `AccountConnect(kind: m0, label: m1)`); nothing in it
+  needs the class to carry a mapper, a mixin or an interface. The files stay in the output folder (one per type, the same names
+  as in the default mode), each importing the names it uses with `show`. So the answer to who provides the strict calls is: the
+  generator, into the application's own output folder, as it does for its own types. A public runtime interface in
+  `open_transport`, or a mapper contract, would be a second place a wire form could live (design lock D8, S5-Q6), and none is
+  added.
+- **No second wire form.** `dart_mappable` is not involved (no `@MappableClass`, no part file, no `SerializationRefused`, no
+  `build_runner`), and the key refuses `build_runner: true` beside it. A reader refuses every form but the specified one because
+  it is the same reader.
+- **The analyzer is the check.** Everything the codecs and clients name is resolved against the library, so a missing type,
+  member, constructor parameter, enum value or union case, a member of another type, a `switch` over an enum with an extra value
+  and a case that is not a subtype of its union fail `dart analyze`. What a compiler cannot say (an extra member, member order,
+  a `dynamic` member without `strict-casts`, client defaults, immutability) is listed in the README as not checked; the Dart
+  tool has no catalog writer, so the catalog is the contract.
+- **Names.** One library, each type a top-level name of it, spelled as in the catalog. A map from names to libraries is not
+  built; an application with several libraries exports them from one.
+- **Flags are refused** (`existing-types-flags`): the codec of a flags type builds the value with the private constructor of its
+  extension type, which a codec in another library cannot call, and the public constants do not give every valid value
+  (OpenTransport.Dart#61).
+- **Spec.** No catalog, wire, vector or scenario change.
+
 ## Proof (what the tests do)
 
 1. Generator unit tests: golden generated source for small catalogs, every refusal path (the `refusals.json` cases within
@@ -262,6 +292,11 @@ to text: that is what the golden tests assert and what the CLI writes.
    generated code compiled, analysed with the repository's rules and used by a program, and a second run that changes nothing,
    compared byte for byte.
 5. `CatalogCheck` runs on every fixture catalog used (documented step below).
+6. Existing types: `generator_existing_types_test.dart` (the config key, the files, no type declaration, the golden
+   `test/fixtures/out/existing_types`, the flags refusal, the CLI), `generated_existing_types_test.dart` (a duplex call of a
+   six-case union and a unary call over the in-memory session in both session codecs against the hand-written package
+   `test/fixtures/existing_contracts`, and the strict readers on other wire forms) and `generator_existing_types_analyze_test.dart`
+   (each mismatch fails `dart analyze`; the output against the types the default mode wrote analyses clean).
 
 ### Running `CatalogCheck` on the fixtures
 
