@@ -18,15 +18,13 @@ Add the packages the generated code uses, write a config file, run the command:
 # pubspec.yaml
 dependencies:
   dart_mappable: ^4.11.0
-  open_transport: # not published yet: the same
-    path: ../OpenTransport.Dart/packages/open_transport
+  open_transport: ^0.2.0-beta.1 # the release of the generator (see pub.dev); a beta is chosen by naming it
   uuid: ^4.5.0
 
 dev_dependencies:
   build_runner: ^2.16.0
   dart_mappable_builder: ^4.10.0
-  open_transport_generator: # not published yet: a path or git dependency on this repository
-    path: ../OpenTransport.Dart/packages/open_transport_generator
+  open_transport_generator: ^0.2.0-beta.1 # the same release as open_transport
 ```
 
 ```yaml
@@ -243,6 +241,8 @@ What changes at a call site:
 - A union is a `sealed class`, so a `switch` over it must cover every case.
 
 ## Development
+
+The tests and tools named here are in the repository (<https://github.com/Objective-Holdings-Inc/OpenTransport.Dart>), not in the pub.dev archive.
 
 ```text
 dart pub get

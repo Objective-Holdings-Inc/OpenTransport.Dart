@@ -100,6 +100,8 @@ dart test test/native_duplex_test.dart test/base_address_test.dart
 dart test test/handle_accounting_test.dart            # its own process: it loads the Rust core
 OT_NATIVE_CONFORMANCE=1 OT_NOTES_HOST=<OpenTransport.Samples.Notes.dll> dart test test/conformance_test.dart
 cd ../..
+dart test Scripts/test                                # the release version script
+dart Scripts/set_version.dart check                   # the published packages are consistent
 dotnet Scripts/BannedTerms.cs --self-test
 dotnet Scripts/BannedTerms.cs --packages
 OT_BANNED_TERMS='<pattern>' dotnet Scripts/BannedTerms.cs
@@ -151,10 +153,13 @@ package with a stored login).
 
 ## Releases
 
-`main` is development and never publishes. `beta` publishes `X.Y.Z-beta.N` automatically;
-`production` is only ever fast-forwarded to a commit that already carries a beta tag. Publishing to
-pub.dev runs only when the registry credential exists. GitHub Actions are disabled on this repository
-by the owner until he switches them on; every gate runs locally.
+`main` is development and never publishes. A push to `beta` cuts `X.Y.Z-beta.N`;
+`production` is only ever fast-forwarded to a commit that already carries a beta tag. A cut tags the
+verified commit `vX.Y.Z[-beta.N]` and starts `publish.yml` on the tag, which publishes the four
+published packages in lockstep to pub.dev through OIDC (no secret) after the owner approves the
+environment `pub-publish`. `docs/release.md` has the procedure, the first manual publish and the
+rollback. GitHub Actions are disabled on this repository by the owner until he switches them on;
+every gate runs locally.
 
 ## Agent skills (process config — not coding MUSTS)
 

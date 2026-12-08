@@ -1,0 +1,174 @@
+name: release
+# Cuts a release. A push to `beta` cuts X.Y.Z-beta.N, where X.Y.Z is the VERSION file and N is the next
+# number after the highest existing vX.Y.Z-beta.* tag. A push to `production` cuts X.Y.Z from a commit that
+# already carries a vX.Y.Z-beta.N tag (beta is always promoted). A manual run (workflow_dispatch) defaults to
+# the mode dry-run: it plans and verifies on any branch and creates no tag, no release and no publish.
+#
+# The job `tag` only creates the tag vX.Y.Z[-beta.N] and starts publish.yml on it. The publishing itself is
+# publish.yml: pub.dev accepts a publish only from a run whose ref is a tag. See docs/release.md.
+on:
+  push:
+    branches: [beta, production]
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "dry-run plans and verifies and publishes nowhere; publish also tags and starts publish.yml (beta and production branches only)"
+        type: choice
+        options: [dry-run, publish]
+        default: dry-run
+permissions: {}
+concurrency:
+  group: release
+  cancel-in-progress: false
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      mode: ${{ steps.plan.outputs.mode }}
+      version: ${{ steps.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Plan the version
+        id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          BRANCH: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          INPUT_MODE: ${{ inputs.mode }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = push ]; then mode=publish; else mode="$INPUT_MODE"; fi
+          if [ "$REF_TYPE" != branch ]; then
+            echo "a release is cut from a branch, not from $REF_TYPE $BRANCH" >&2
+            exit 1
+          fi
+          if [ "$mode" = publish ] && [ "$BRANCH" != beta ] && [ "$BRANCH" != production ]; then
+            echo "mode publish runs on the beta or production branch only, not on $BRANCH" >&2
+            exit 1
+          fi
+          base="$(tr -d '[:space:]' < VERSION)"
+          if ! [[ "$base" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "VERSION is not X.Y.Z: $base" >&2
+            exit 1
+          fi
+          if [ "$BRANCH" = production ]; then
+            tags="$(git tag --points-at HEAD)"
+            if ! grep -qE "^v${base//./\\.}-beta\.[0-9]+$" <<< "$tags"; then
+              echo "production must be promoted from a beta commit: no v${base}-beta.N tag on HEAD" >&2
+              exit 1
+            fi
+            version="$base"
+          else
+            last="$(git tag --list "v${base}-beta.*" | sed 's/.*-beta\.//' | grep -E '^[0-9]+$' | sort -n | tail -1 || true)"
+            version="${base}-beta.$(( ${last:-0} + 1 ))"
+          fi
+          if [ "$BRANCH" != production ] && git rev-parse --verify --quiet "refs/tags/v${base}" > /dev/null; then
+            echo "v${base} is already released: a beta of it would come after it; raise VERSION" >&2
+            exit 1
+          fi
+          if git rev-parse --verify --quiet "refs/tags/v${version}" > /dev/null; then
+            echo "the tag v${version} already exists" >&2
+            exit 1
+          fi
+          {
+            echo "mode=$mode"
+            echo "version=$version"
+          } >> "$GITHUB_OUTPUT"
+          echo "mode $mode, version $version" >> "$GITHUB_STEP_SUMMARY"
+
+  verify:
+    needs: plan
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The vector runner finds the spec in a folder named OpenTransport beside this checkout. actions/checkout
+      # refuses a path outside the workspace, so the public spec repository is cloned.
+      - name: Clone the spec repository beside this one
+        run: git clone --depth 1 https://github.com/Objective-Holdings-Inc/OpenTransport.git ../OpenTransport
+      - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1.8.2
+        with:
+          sdk: 3.14.0
+      - name: Tests of the version script
+        run: |
+          dart pub get
+          dart test Scripts/test
+      # A number the registry already has as a stable release cannot be cut again, and a beta of it would sort
+      # below it. The tree is still at the release number here, so `order` judges it.
+      - name: The registry has no stable release of this number yet
+        run: |
+          set -euo pipefail
+          base="$(tr -d '[:space:]' < VERSION)"
+          order="$(dart Scripts/set_version.dart order)"
+          while IFS= read -r dir; do
+            name="$(basename "$dir")"
+            status="$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
+              "https://pub.dev/api/packages/${name}/versions/${base}")"
+            case "$status" in
+              404) ;;
+              200) echo "$name $base is already on pub.dev: raise VERSION" >&2; exit 1 ;;
+              *) echo "pub.dev answered $status for $name $base" >&2; exit 1 ;;
+            esac
+          done <<< "$order"
+      # Sets the version, commits it in this runner's clone only (nothing is pushed), resolves, and runs
+      # dart pub publish --dry-run on each published package. The packages are tested at the version
+      # that would be published.
+      - name: Set the version and dry-run every package
+        run: Scripts/package_release.sh "$VERSION"
+      - name: Format check
+        run: dart format --output=none --set-exit-if-changed .
+      - name: Analyze
+        run: dart analyze --fatal-infos .
+      - name: Test open_transport on the Dart VM
+        working-directory: packages/open_transport
+        run: dart test
+      - name: Test open_transport on dart2wasm
+        working-directory: packages/open_transport
+        run: |
+          dart run tool/embed_vectors.dart
+          dart test -p chrome --compiler dart2wasm test/vector_runner_test.dart
+      - name: Documentation of open_transport
+        working-directory: packages/open_transport
+        run: dart doc --validate-links
+      - name: Test open_transport_websocket (the offline tests)
+        working-directory: packages/open_transport_websocket
+        run: dart test -x live
+      - name: Documentation of open_transport_websocket
+        working-directory: packages/open_transport_websocket
+        run: dart doc --validate-links
+      - name: Test open_transport_web (the tests that need no browser and no host)
+        working-directory: packages/open_transport_web
+        run: dart test -x chrome -x live
+      - name: Test open_transport_generator
+        working-directory: packages/open_transport_generator
+        run: dart test
+
+  tag:
+    needs: [plan, verify]
+    if: ${{ needs.plan.outputs.mode == 'publish' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the tag
+      actions: write # start publish.yml on it (a tag made with the workflow token starts no workflow by itself)
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      SHA: ${{ github.sha }}
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - name: Tag the verified commit and start publish.yml on the tag
+        run: |
+          set -euo pipefail
+          gh api "repos/${GH_REPO}/git/refs" -f "ref=refs/tags/v${VERSION}" -f "sha=${SHA}" > /dev/null
+          gh workflow run publish.yml --ref "v${VERSION}"
+          echo "tagged v${VERSION} at ${SHA} and started publish.yml; approve the pub-publish environment to publish" >> "$GITHUB_STEP_SUMMARY"

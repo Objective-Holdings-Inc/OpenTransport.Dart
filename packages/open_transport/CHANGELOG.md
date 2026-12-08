@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.0
+
+- First publication on pub.dev (`0.2.0-beta.N`, then `0.2.0`). The archive holds `lib`, the README, the CHANGELOG and the
+  LICENSE; the tests, tools and benchmarks stay in the repository, because they read the spec checkout beside it.
+  `package:decimal` is constrained to the patch releases of 3.2 (`>=3.2.7 <3.3.0`; it was `3.2.7`) because the
+  registry refuses a constraint that allows one version; a new minor of it is judged by hand (issue 38).
+
 ## 0.1.0
 
 - Spec commit a60e383 (issue 57): the duplex-hub fixture of the specification models `authorizeUrl` as a `uri` member;

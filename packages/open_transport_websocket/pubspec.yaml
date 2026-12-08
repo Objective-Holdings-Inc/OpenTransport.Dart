@@ -1,8 +1,12 @@
 name: open_transport_websocket
 description: The WebSocket fallback of OpenTransport. Binds a DuplexSession to one WebSocket that carries every session stream (OT-SES-900).
-version: 0.1.0
+version: 0.2.0
 repository: https://github.com/Objective-Holdings-Inc/OpenTransport.Dart/tree/main/packages/open_transport_websocket
-publish_to: none
+issue_tracker: https://github.com/Objective-Holdings-Inc/OpenTransport.Dart/issues
+topics:
+  - websocket
+  - rpc
+  - messagepack
 resolution: workspace
 
 environment:
@@ -10,7 +14,7 @@ environment:
 
 dependencies:
   crypto: ^3.0.6
-  open_transport: ^0.1.0
+  open_transport: ">=0.2.0 <0.2.1"
   web: ^1.1.1
 
 dev_dependencies:

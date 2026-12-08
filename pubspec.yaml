@@ -5,6 +5,10 @@ publish_to: none
 environment:
   sdk: ^3.14.0
 
+# The tests of Scripts/set_version.dart (dart test Scripts/test, from this directory).
+dev_dependencies:
+  test: ^1.26.3
+
 workspace:
   - packages/open_transport
   - packages/open_transport_generator

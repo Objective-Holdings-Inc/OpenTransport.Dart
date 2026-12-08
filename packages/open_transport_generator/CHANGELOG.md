@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.0
+
+- First publication on pub.dev (`0.2.0-beta.N`, then `0.2.0`). It has a `LICENSE` of its own. The archive holds `bin`,
+  `lib`, the README, the CHANGELOG and the LICENSE; the tests, the tools and the design note under `docs` stay in
+  the repository (the note is out of date, issue 25). The code it generates needs `open_transport` of the same
+  release in the application's own dependencies.
+
 ## 0.1.0
 
 - The duplex-hub fixture models `authorizeUrl` as a `uri` member (issue 57, spec commit a60e383, OT-WIRE-420): the

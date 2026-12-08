@@ -88,9 +88,11 @@ imposes these limits:
 
 ## Tests
 
+The tests are in the repository (<https://github.com/Objective-Holdings-Inc/OpenTransport.Dart>), not in the pub.dev archive.
+
 ```text
 dart test -x live
-OPENTRANSPORT_NET=<checkout of OpenTransport.NET> dart test test/loopback_test.dart
+OPENTRANSPORT_NET=<checkout of https://github.com/Objective-Holdings-Inc/OpenTransport.NET> dart test test/loopback_test.dart
 ```
 
 `loopback_test.dart` builds `test/host`, a small program around the OpenTransport.NET WebSocket host
@@ -102,5 +104,4 @@ session that stays idle for 35 s with only pings crossing, an anonymous session 
 (OT-SES-255), and a validator that never returns, which closes the session `internal-error` at the refresh
 deadline with no `REFRESHED` and no `PROBLEM` (OT-SES-261). Without `OPENTRANSPORT_NET` it skips and names the
 command. With the variable set, a missing `dotnet`, a bad checkout or a failed build fails the test. A run that
-skipped them is not a pass for this package; CI runs only `dart test -x live`, because it has no credential
-for the private OpenTransport.NET repository.
+skipped them is not a pass for this package; CI runs only `dart test -x live`.

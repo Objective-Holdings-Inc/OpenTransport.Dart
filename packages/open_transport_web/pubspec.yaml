@@ -1,15 +1,19 @@
 name: open_transport_web
 description: Browser WebTransport transport for OpenTransport. Wraps the browser WebTransport API as DuplexSession.
-version: 0.1.0
+version: 0.2.0
 repository: https://github.com/Objective-Holdings-Inc/OpenTransport.Dart/tree/main/packages/open_transport_web
-publish_to: none
+issue_tracker: https://github.com/Objective-Holdings-Inc/OpenTransport.Dart/issues
+topics:
+  - webtransport
+  - wasm
+  - rpc
 resolution: workspace
 
 environment:
   sdk: ^3.14.0
 
 dependencies:
-  open_transport: ^0.1.0
+  open_transport: ">=0.2.0 <0.2.1"
   web: ^1.1.1
 
 dev_dependencies:

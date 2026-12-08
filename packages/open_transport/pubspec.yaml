@@ -1,8 +1,13 @@
 name: open_transport
 description: Strict, hard-coded serialization for OpenTransport on Dart native and dart2wasm. IEEE 754 integers, binary floats and decimals with exactly one wire form each.
-version: 0.1.0
+version: 0.2.0
 repository: https://github.com/Objective-Holdings-Inc/OpenTransport.Dart/tree/main/packages/open_transport
-publish_to: none
+issue_tracker: https://github.com/Objective-Holdings-Inc/OpenTransport.Dart/issues
+topics:
+  - serialization
+  - messagepack
+  - json
+  - rpc
 resolution: workspace
 
 environment:
@@ -10,8 +15,9 @@ environment:
 
 dependencies:
   # Apache-2.0 (and its rational, Apache-2.0, and intl, BSD-3-Clause). Only lib/decimal.dart imports it, for the
-  # conversion at the edge; no reader or writer of the wire uses it (AGENTS.md rule 2).
-  decimal: 3.2.7
+  # conversion at the edge; no reader or writer of the wire uses it (AGENTS.md rule 2). Patch releases of 3.2 only:
+  # the registry refuses a constraint that allows one version, and a new minor is judged by hand (issue 38).
+  decimal: ">=3.2.7 <3.3.0"
   meta: ^1.15.0
   uuid: ^4.5.0
 

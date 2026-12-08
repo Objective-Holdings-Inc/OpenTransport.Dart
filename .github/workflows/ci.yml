@@ -18,17 +18,17 @@ jobs:
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - name: Check out the spec repository beside this one
-        uses: actions/checkout@v4
-        with:
-          repository: Objective-Holdings-Inc/OpenTransport
-          path: ../OpenTransport
-          token: ${{ secrets.SPEC_READ_TOKEN || github.token }}
-      - uses: dart-lang/setup-dart@v1
+      # The vector runner finds the spec in a folder named OpenTransport beside this checkout. actions/checkout
+      # refuses a path outside the workspace, so the public spec repository is cloned.
+      - name: Clone the spec repository beside this one
+        shell: bash
+        run: git clone --depth 1 https://github.com/Objective-Holdings-Inc/OpenTransport.git ../OpenTransport
+      - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1.8.2
         with:
           sdk: stable
       - name: Resolve
@@ -37,6 +37,22 @@ jobs:
         run: dart format --output=none --set-exit-if-changed .
       - name: Analyze
         run: dart analyze --fatal-infos .
+      - name: Version script tests and a consistent release tree
+        if: ${{ matrix.os == 'ubuntu-latest' }}
+        run: |
+          dart test Scripts/test
+          dart Scripts/set_version.dart check
+      # The registry's own checks of every published package, at the version of the tree. The release
+      # workflow runs the same at the version it cuts.
+      - name: Dry-run the publish of every package
+        if: ${{ matrix.os == 'ubuntu-latest' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          order="$(dart Scripts/set_version.dart order)"
+          while IFS= read -r dir; do
+            (cd "$dir" && dart pub publish --dry-run)
+          done <<< "$order"
       - name: Commit email
         if: ${{ matrix.os == 'ubuntu-latest' }}
         run: |
@@ -78,6 +94,15 @@ jobs:
       - name: Documentation of the WebSocket package
         working-directory: packages/open_transport_websocket
         run: dart doc --validate-links
+      # The browser WebTransport package without a browser and without the live host (tags chrome and live).
+      - name: Test the browser WebTransport package
+        if: ${{ matrix.os == 'ubuntu-latest' }}
+        working-directory: packages/open_transport_web
+        run: dart test -x chrome -x live
+      - name: Test the generator
+        if: ${{ matrix.os == 'ubuntu-latest' }}
+        working-directory: packages/open_transport_generator
+        run: dart test
       # The offline tests of the native package: the fake layer, and the real library's handle and token
       # accounting, which builds the Rust core through hook/build.dart. The live test needs the Notes host
       # of the private OpenTransport.NET repository and runs locally (AGENTS.md, Commands).

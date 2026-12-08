@@ -1,0 +1,6 @@
+# The archive carries the library and its documents only. The tests read the spec checkout beside this
+# repository (and a host built from OpenTransport.NET), so they cannot run from an archive.
+/test/
+/tool/
+/benchmark/
+/dart_test.yaml

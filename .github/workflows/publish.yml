@@ -1,0 +1,141 @@
+name: publish
+# Publishes the four published packages to pub.dev, at the version of the tag this run is on (vX.Y.Z or
+# vX.Y.Z-beta.N). Started by release.yml on the tag it creates; started by hand on a tag to retry a publish
+# that failed (a package whose version pub.dev already has is skipped).
+#
+# pub.dev accepts a publish only from a run whose ref is a tag that matches the tag pattern of the package,
+# `v{{version}}` for all four. The token is minted for the job `publish` only, which runs after the approval
+# of the environment pub-publish and runs no code of this repository: it uploads the archives that the job
+# `package` built and the registry never saw before. See docs/release.md.
+on:
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      REF_TYPE: ${{ github.ref_type }}
+      REF_NAME: ${{ github.ref_name }}
+    steps:
+      - name: The ref is a release tag
+        id: tag
+        run: |
+          set -euo pipefail
+          if [ "$REF_TYPE" != tag ]; then
+            echo "publish runs on a tag, not on $REF_TYPE $REF_NAME" >&2
+            exit 1
+          fi
+          if ! [[ "$REF_NAME" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-beta\.[1-9][0-9]*)?$ ]]; then
+            echo "the tag $REF_NAME is not vX.Y.Z or vX.Y.Z-beta.N" >&2
+            exit 1
+          fi
+          echo "version=${REF_NAME#v}" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # A guard against a mistake, not against an attacker: a tag made by hand on a commit that was never cut
+      # is refused here, but a changed copy of this file would not run this step. What stops that is the
+      # approval of the environment pub-publish (docs/release.md, the approver checklist).
+      - name: The tagged commit is on the beta branch, or on production for a release
+        env:
+          VERSION: ${{ steps.tag.outputs.version }}
+        run: |
+          set -euo pipefail
+          branch=production
+          if [[ "$VERSION" == *-beta.* ]]; then branch=beta; fi
+          git merge-base --is-ancestor HEAD "origin/${branch}" || {
+            echo "the commit of $REF_NAME is not on the ${branch} branch" >&2
+            exit 1
+          }
+      - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1.8.2
+        with:
+          sdk: 3.14.0
+      - name: Set the version and dry-run every package
+        env:
+          VERSION: ${{ steps.tag.outputs.version }}
+        run: Scripts/package_release.sh "$VERSION"
+      # The archives are built with no network, from the resolved and committed tree, so what is uploaded to
+      # the registry is what this step wrote.
+      - name: Build the archives with no network
+        env:
+          ARCHIVES: ${{ runner.temp }}/archives
+        run: |
+          set -euo pipefail
+          mkdir -p "$ARCHIVES"
+          dart Scripts/set_version.dart order > "$ARCHIVES/order.txt"
+          while IFS= read -r dir; do
+            sudo -E unshare -n sudo -u "$(whoami)" -E env "PATH=$PATH" "HOME=$HOME" \
+              dart pub publish --to-archive="$ARCHIVES/$(basename "$dir").tar.gz" --skip-validation --directory="$dir"
+          done < "$ARCHIVES/order.txt"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-archives
+          path: ${{ runner.temp }}/archives
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: package
+    runs-on: ubuntu-latest
+    environment: pub-publish
+    permissions:
+      id-token: write # the OIDC token for pub.dev, minted by dart-lang/setup-dart
+    env:
+      REF_NAME: ${{ github.ref_name }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package-archives
+          path: ${{ runner.temp }}/archives
+      # After the download: setup-dart mints the pub.dev token and keeps it in the environment of every later
+      # step, and only the publish step below needs it.
+      - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1.8.2
+        with:
+          sdk: 3.14.0
+      - name: Publish the archives, dependencies first
+        env:
+          ARCHIVES: ${{ runner.temp }}/archives
+        run: |
+          set -euo pipefail
+          version="${REF_NAME#v}"
+          while IFS= read -r dir; do
+            if ! [[ "$dir" =~ ^packages/[a-z][a-z0-9_]*$ ]]; then
+              echo "refusing the unexpected entry $dir" >&2
+              exit 1
+            fi
+            name="$(basename "$dir")"
+            status="$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
+              "https://pub.dev/api/packages/${name}/versions/${version}")"
+            case "$status" in
+              200) echo "$name $version is already on pub.dev: skipped" ;;
+              404) dart pub publish --from-archive="$ARCHIVES/${name}.tar.gz" --force ;;
+              *) echo "pub.dev answered $status for $name $version" >&2; exit 1 ;;
+            esac
+          done < "$ARCHIVES/order.txt"
+
+  release:
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # the GitHub release of the tag
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      REF_NAME: ${{ github.ref_name }}
+    steps:
+      - name: Create the GitHub release
+        run: |
+          set -euo pipefail
+          if gh release view "$REF_NAME" > /dev/null 2>&1; then
+            echo "the release $REF_NAME exists"
+            exit 0
+          fi
+          flags=(--verify-tag --generate-notes)
+          if [[ "$REF_NAME" == *-beta.* ]]; then flags+=(--prerelease); fi
+          gh release create "$REF_NAME" "${flags[@]}"

@@ -103,4 +103,4 @@ is a double, and no dart2js build is a supported mode. The session layer (`packa
 does not compile with dart2js. The `ensureExactIntegers()` guard is how this package meets OT-WIRE-701: every
 reader and writer calls it when it is created (an application may also call it from `main`), and where `int` is not
 exact it throws a clear `UnsupportedError` before any value is read or written.
-`dart test -p chrome test/dart2js_refusal_test.dart` checks it.
+`dart test -p chrome test/dart2js_refusal_test.dart` checks it (in the repository, not in the pub.dev archive).

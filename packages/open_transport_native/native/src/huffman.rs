@@ -1,3 +1,8 @@
+// The code table below is transcribed from RFC 7541, Appendix B.
+// Copyright (c) 2015 IETF Trust and the persons identified as the document authors. All rights reserved.
+// Code Components of an RFC are licensed under the BSD License of the IETF Trust's Legal Provisions; the
+// text is in THIRD-PARTY-NOTICES.md at the root of the repository.
+
 //! HPACK Huffman coding (RFC 7541, Appendix B), which QPACK uses.
 //!
 //! The tables are the code and bit length of each symbol, including EOS (256). A code is aligned to
