@@ -53,6 +53,75 @@ void main() {
     });
   });
 
+  group('fromBits, the one way to build a value from an integer', () {
+    test(
+      'every combination of the declared bits is built, and bits reads it back',
+      () {
+        // The declared bits are 1, 2 and 8: eight combinations.
+        for (final bits in [0, 1, 2, 3, 8, 9, 10, 11]) {
+          expect(Rights.fromBits(bits).bits, bits);
+        }
+        expect(Rights.fromBits(0), Rights.none);
+        expect(Rights.fromBits(11), Rights.all);
+        expect(Rights.fromBits(3), view | update);
+        expect(Rights.fromBits(view.bits), view);
+      },
+    );
+
+    test('an undeclared bit throws a WireException with flags-mask, and no bit is dropped silently', () {
+      for (final bad in [4, 5, 12, 16, 255, 256, -1, -9223372036854775808]) {
+        expect(
+          () => Rights.fromBits(bad),
+          throwsA(
+            isA<WireException>().having(
+              (e) => e.reason,
+              'reason',
+              WireReason.flagsMask,
+            ),
+          ),
+          reason: '$bad',
+        );
+      }
+    });
+
+    test(
+      'a 64-bit mask: bit 63 and bit 0 are built, the pattern is the int',
+      () {
+        expect(rich.Mask64.fromBits(-1), rich.Mask64.all);
+        expect(rich.Mask64.fromBits(1), rich.Mask64.low);
+        expect(rich.Mask64.fromBits(-9223372036854775808), rich.Mask64.high);
+        expect(
+          rich.Mask64.fromBits(-9223372036854775807),
+          rich.Mask64.low | rich.Mask64.high,
+        );
+      },
+    );
+
+    test('a mask with a gap (11 has no bit 4) refuses the bit in the gap and nothing else', () {
+      expect(() => Rights.fromBits(4), throwsA(isA<WireException>()));
+      expect(Rights.fromBits(8 | 1), view | remove);
+      expect(rich.Permission.fromBits(0), rich.Permission.none);
+      expect(rich.Permission.fromBits(7), rich.Permission.all);
+      expect(() => rich.Permission.fromBits(8), throwsA(isA<WireException>()));
+    });
+
+    test('the reader and fromBits agree on every integer of the kind: the same integers pass and fail', () {
+      for (var bits = -2; bits <= 300; bits++) {
+        final read = readJson('$bits');
+        if (bits < 0 || bits > 255) {
+          expect(read.$1, isNull, reason: '$bits');
+          continue;
+        }
+        if (read.$1 == null) {
+          expect(read.$2, WireReason.flagsMask, reason: '$bits');
+          expect(() => Rights.fromBits(bits), throwsA(isA<WireException>()));
+        } else {
+          expect(Rights.fromBits(bits), read.$1, reason: '$bits');
+        }
+      }
+    });
+  });
+
   group('the operators stay inside the declared mask', () {
     test('| & ^', () {
       expect((view | update).bits, 3);

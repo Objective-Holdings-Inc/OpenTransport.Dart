@@ -103,7 +103,9 @@ void main() {
 
     test('a codec per type, the hub client, the problem class and the barrel; no mapper hook', () {
       expect(files.keys.toList()..sort(), [
+        'account_grant.dart',
         'account_index.dart',
+        'account_rights.dart',
         'account_state.dart',
         'account_stream_message.dart',
         'account_summary.dart',
@@ -111,6 +113,7 @@ void main() {
         'connectors_hub_client.dart',
         'existing_types.dart',
         'existing_types_problem.dart',
+        'scope_mask.dart',
       ]);
     });
 
@@ -147,14 +150,15 @@ void main() {
         flat('account_summary.dart'),
         contains("import 'connector_kind.dart';"),
       );
-      // The client names the enum of a path parameter and calls the codecs of the others.
+      // The client names the enum and the flags type of a path parameter and calls the codecs of the others.
       final client = flat('connectors_hub_client.dart');
       expect(
         client,
         contains(
-          '$lib show AccountStreamMessage, AccountSummary, ConnectorKind;',
+          '$lib show AccountGrant, AccountRights, AccountStreamMessage, AccountSummary, ConnectorKind;',
         ),
       );
+      expect(client, contains("import 'account_grant.dart';"));
       expect(client, contains("import 'account_stream_message.dart';"));
       expect(client, contains("import 'account_summary.dart';"));
       expect(
@@ -162,6 +166,12 @@ void main() {
         isNot(contains("import 'connector_kind.dart';")),
         reason: 'the path parameter uses the enum, not its codec',
       );
+      expect(
+        client,
+        isNot(contains("import 'account_rights.dart';")),
+        reason: 'the flags path parameter uses the getter bits, not its codec',
+      );
+      expect(client, contains('Int32SlotValue(rights.bits)'));
     });
 
     test('a codec builds a case with named arguments; a type with no member is built with const, so its constructor is const', () {
@@ -216,16 +226,37 @@ void main() {
   });
 
   group('refusals', () {
-    test('a flags type is refused: its value has no public constructor from the wire integer', () {
-      final catalog = readCatalog(miniCatalog);
-      try {
-        generateCatalog(catalog, library: 'mini', typesLibrary: typesLibrary);
-        fail('the flags type Rights was generated against an existing type');
-      } on CatalogRefusal catch (e) {
-        expect(e.findings.map((f) => f.code), ['existing-types-flags']);
-        expect(e.findings.single.message, contains('Rights'));
-        expect(e.findings.single.path, startsWith('/types/'));
-      }
+    test('a flags type is generated: the codec builds the value with the public entry fromBits and reads bits, never the private constructor', () {
+      final files = generateCatalog(
+        readCatalog(miniCatalog),
+        library: 'mini',
+        typesLibrary: typesLibrary,
+      );
+      final text = files['rights.dart']!;
+      expect(text, contains('Rights.fromBits(raw)'));
+      expect(text, contains('value.bits'));
+      expect(text, isNot(contains('._(')));
+      expect(text, isNot(contains('._bits')));
+      expect(text, isNot(contains('extension type')));
+      // The writer reads the getter once per wire: the integer it judges is the integer it writes.
+      expect(RegExp(r'value\.bits').allMatches(text), hasLength(2));
+      expect(
+        RegExp(r'checkFlags\(bits, _declared\)').allMatches(text),
+        hasLength(2),
+      );
+      expect(text, contains('show Rights;'));
+    });
+
+    test('the flags codec is the same text in both modes: only the declaration differs', () {
+      final own = generateCatalog(readCatalog(miniCatalog), library: 'mini');
+      final existing = generateCatalog(
+        readCatalog(miniCatalog),
+        library: 'mini',
+        typesLibrary: typesLibrary,
+      );
+      String codec(String text) =>
+          text.substring(text.indexOf('/// The strict JSON'));
+      expect(codec(existing['rights.dart']!), codec(own['rights.dart']!));
     });
 
     test('a catalog with a type and a client writes the codec and the client; nothing else', () {
@@ -293,7 +324,7 @@ void main() {
         err: err,
       );
       expect(first, 0, reason: '$out$err');
-      expect(out.toString(), contains('wrote 8 of 8 files'));
+      expect(out.toString(), contains('wrote 11 of 11 files'));
       expect(out.toString(), isNot(contains('build_runner')));
       expect(
         Directory('${work.path}/out').listSync().map((e) => e.path),

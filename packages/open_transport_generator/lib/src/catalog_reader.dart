@@ -228,6 +228,7 @@ const Set<String> _reservedFlagsMemberNames = {
   'containsAny',
   'without',
   'describe',
+  'fromBits',
 };
 
 int _byValueThenName(EnumValue a, EnumValue b) {

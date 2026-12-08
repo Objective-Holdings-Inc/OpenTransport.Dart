@@ -501,25 +501,6 @@ final class _Emitter {
     }
   }
 
-  /// The flags types of the catalog are refused in the mode of existing types. A generated codec builds a flags value
-  /// from the wire integer, and the flags type the generator writes has no public constructor from an integer, so that
-  /// no value holds an undeclared bit: a codec outside its library cannot build one.
-  void _requireNoFlags() {
-    final findings = [
-      for (final t in catalog.types)
-        if (t is EnumDecl && t.isFlags)
-          Finding(
-            'existing-types-flags',
-            pointer(t.path, 'name'),
-            '${t.name} is a flags type: a codec outside the library of a flags type cannot build its value from the wire integer, '
-                'so a catalog with flags cannot be generated against existing types',
-          ),
-    ];
-    if (findings.isNotEmpty) {
-      throw CatalogRefusal(findings);
-    }
-  }
-
   /// Whether the generator writes a codec (or an enum codec) for [t].
   bool _hasCodec(TypeDecl t) => switch (t) {
     EnumDecl() || UnionDecl() => true,
@@ -532,9 +513,6 @@ final class _Emitter {
   Map<String, String> emitAll() {
     _requireIdentifiers();
     _requireDistinctNames();
-    if (typesLibrary != null) {
-      _requireNoFlags();
-    }
     final groups = <String, List<TypeDecl>>{};
     final fileOf = <String, String>{};
     // The types of a file (a union and its family share one) are written by name: the catalog does not order them.
@@ -837,12 +815,36 @@ final class SerializationRefused extends MappingHook {
   }
 
   String _flags(EnumDecl d, _Context ctx) {
-    final out = StringBuffer(
-      _typeDoc(
-        d,
-        'The flags type `${d.name}`: its wire form is the integer of `${d.underlying}`, with only declared bits.',
-      ),
-    )..writeln('extension type const ${d.name}._(int _bits) {');
+    final out =
+        StringBuffer(
+            _typeDoc(
+              d,
+              'The flags type `${d.name}`: its wire form is the integer of `${d.underlying}`, with only declared bits.',
+            ),
+          )
+          ..writeln('extension type const ${d.name}._(int _bits) {')
+          // The one public way to build a value from an integer: first, as a constructor goes before the constants.
+          ..write(
+            _doc(
+              '  ',
+              'The value of the wire integer [bits], the same integer the getter [${d.name}.bits] returns (a `uint64` kind is its 64-bit pattern); '
+                  'the one way to build a value from an integer (a cast with `as` is not, and the codec writer refuses its result when it has an undeclared bit). Throws a '
+                  '[WireException] with the reason `flags-mask` for a bit outside the declared bits, so no value built here has an '
+                  'undeclared bit. The codec refuses such an integer on the wire before it calls this.',
+            ),
+          )
+          ..writeln('  factory ${d.name}.fromBits(int bits) {')
+          ..writeln('    if (bits & ~_mask != 0) {')
+          ..writeln('      throw WireException(')
+          ..writeln('        WireReason.flagsMask,')
+          ..writeln(
+            "        '\$bits has a bit outside the declared bits of ${d.name}',",
+          )
+          ..writeln('      );')
+          ..writeln('    }')
+          ..writeln('    return ${d.name}._(bits);')
+          ..writeln('  }')
+          ..writeln();
     for (final v in d.values) {
       out
         ..write(
@@ -888,7 +890,7 @@ final class SerializationRefused extends MappingHook {
       ..write(
         _doc(
           '  ',
-          'The integer of the wire form, read only: there is no constructor from an integer, so a value only has declared bits.',
+          'The integer of the wire form, read only: [$type.fromBits] is the way back.',
         ),
       )
       ..writeln('  int get bits => _bits;')
@@ -1069,7 +1071,8 @@ final class SerializationRefused extends MappingHook {
     }
     for (final wire in _Wire.values) {
       const w = 'w';
-      final bits = d.isFlags ? 'value._bits' : null;
+      // A flags writer reads the getter once: the integer it judges is the integer it writes.
+      final bits = d.isFlags ? 'bits' : null;
       final intValue = d.isFlags
           ? bits!
           : 'switch (value) { ${[for (final v in d.values) '$name.${lowerFirst(v.name)} => ${intLiteral(v.value)}'].join(', ')} }';
@@ -1088,6 +1091,7 @@ final class SerializationRefused extends MappingHook {
         out.writeln('$signature {');
         if (d.isFlags) {
           out
+            ..writeln('    final $bits = value.bits;')
             ..writeln(
               '    final reason = WireEnums.checkFlags($bits, _declared);',
             )
@@ -1124,7 +1128,7 @@ final class SerializationRefused extends MappingHook {
             '    final reason = WireEnums.checkFlags($integer, _declared);',
           )
           ..writeln(
-            '    return reason == WireReason.none ? $name._($integer) : r.refuse(reason);',
+            '    return reason == WireReason.none ? $name.fromBits($integer) : r.refuse(reason);',
           );
       } else {
         out

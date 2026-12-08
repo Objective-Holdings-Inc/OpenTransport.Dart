@@ -7,10 +7,13 @@
 /// The generated codecs and session clients of the catalog; its types are in `package:existing_contracts/existing_contracts.dart`.
 library;
 
+export 'account_grant.dart';
 export 'account_index.dart';
+export 'account_rights.dart';
 export 'account_state.dart';
 export 'account_stream_message.dart';
 export 'account_summary.dart';
 export 'connector_kind.dart';
 export 'connectors_hub_client.dart';
 export 'existing_types_problem.dart';
+export 'scope_mask.dart';

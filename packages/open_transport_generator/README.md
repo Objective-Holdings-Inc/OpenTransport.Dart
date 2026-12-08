@@ -125,7 +125,7 @@ ends the stream with an error of the client instead of a refusal reason. A class
 | `object` with `parameters` | a generic class with that many type parameters; the codec builds `Page<Note>(...)` of each closed use |
 | `union` | a `sealed` class with every case of the catalog as a subtype, each case an `object` as above that lists the members of the union too |
 | `enum` | a Dart `enum` with exactly one value per catalog member, named as the member with its first letter lower-cased (`Mail` is `mail`); its integer is in the codec, not in your enum |
-| `enum` with `flags` | **refused** by the generator (`existing-types-flags`, see below) |
+| `enum` with `flags` | any type with the getter `int get bits` and the entry `T.fromBits(int)` that returns a `T` (an extension type over `int`, as the generator writes it, or a class of yours); see "Flags types" below |
 
 ### How the strict wire is kept
 
@@ -152,7 +152,9 @@ generated folder is the check. These fail it (each is a test, `generator_existin
   (`argument_type_not_assignable`);
 - an enum with a value the catalog does not list (`non_exhaustive_switch_expression`) or without one it lists
   (`undefined_enum_constant`);
-- a union case that is not a subtype of the union, and a union that is not `sealed` (`non_exhaustive_switch_expression`).
+- a union case that is not a subtype of the union, and a union that is not `sealed` (`non_exhaustive_switch_expression`);
+- a flags type without the entry `fromBits(int)` (`undefined_method`), without the getter `bits` (`undefined_getter`), or
+  whose `fromBits` takes a type that an `int` is not assignable to, `String` for one (`argument_type_not_assignable`).
 
 **Not checked**, because the analyzer cannot say it:
 
@@ -166,18 +168,78 @@ generated folder is the check. These fail it (each is a test, `generator_existin
 - The order of members (the codec writes the catalog's positions), `copyWith`, equality, immutability and defensive copies of
   lists (a generated class freezes its collections; a class of yours does what you wrote), and whether a type that the catalog
   marks abstract is abstract (an abstract type that is not a union is not named at all: its file is not written).
+- That a flags class's `fromBits` refuses an undeclared bit, and that its `bits` has only declared ones: the reader refuses
+  the wire integer before it calls `fromBits`, and the writer reads `bits` once and refuses it outside the mask (`flags-mask`),
+  so the codec puts no undeclared bit on the wire and builds no value from one. (The client writes a flags path parameter as
+  `bits` returns it, without that check: issue 62.) The mask of your class is hand-written and the
+  codec's comes from the catalog: a `fromBits` that refuses a bit the catalog declares (after the catalog gained a member and
+  the class did not) throws out of the reader on that peer's integer instead of refusing it with a reason, and a `fromBits` that
+  builds a value with another `bits` is read back wrong. Both are defects of your class that the analyzer cannot see; update
+  the class with the catalog.
+- A `fromBits` that returns `dynamic`, or takes a parameter wider than `int` (`num`, `Object`): both pass `dart analyze` (a
+  `dynamic` return is refused only under `strict-casts`, as for a `dynamic` member above). Any other return type than `T`
+  (`Object`, `num`, `String`) and a parameter that an `int` is not assignable to are compile errors.
 - The client defaults of the catalog (OT-CAT-110): the codec passes every member, so a default of your constructor is never used
   by it and is not compared with the catalog.
 - Descriptions and `obsolete` texts.
 
-A catalog with a **flags** type is refused: the generated codec builds the value from the wire integer, and the flags type the
-generator writes has no public constructor from an integer (so no value holds an undeclared bit), which a codec outside its
-library cannot call. Use the default mode for a catalog with flags, or keep flags out of the catalog until a public way to
-build one is decided (OpenTransport.Dart#61).
-
 A folder that held the default mode's output and moves to `types_library` is cleaned by the run: the types are rewritten as
 codec files, and a `<name>.mapper.dart` whose library no longer declares its `part` is removed (`--check` reports it as
 `stale`), as is `serialization_refused.dart`.
+
+### Flags types
+
+A flags type of the catalog is an integer on the wire (OT-WIRE-501), and the generated codec reads and writes that integer
+through two public members of your type, and nothing else of it. There is no interface to implement and no annotation: the
+codec calls them by name, so `dart analyze` over the generated folder is the check.
+
+```dart
+/// The rights on an account: a flags type of the catalog (`view` 1, `update` 2, `remove` 8).
+final class Rights {
+  const Rights._(this.bits);
+
+  /// The value of the wire integer. Refuse every bit that no declared member has.
+  factory Rights.fromBits(int bits) {
+    if (bits & ~_mask != 0) {
+      throw ArgumentError.value(bits, 'bits', 'has an undeclared bit');
+    }
+    return Rights._(bits);
+  }
+
+  static const Rights view = Rights._(1);
+  static const Rights update = Rights._(2);
+  static const Rights remove = Rights._(8);
+  static const int _mask = 1 | 2 | 8;
+
+  /// The wire integer.
+  final int bits;
+
+  @override
+  bool operator ==(Object other) => other is Rights && other.bits == bits;
+
+  @override
+  int get hashCode => bits.hashCode;
+}
+```
+
+- `int get bits` is the integer the writer puts on the wire: a field, a getter, or the representation of an extension type.
+- `T.fromBits(int bits)` returns a `T` (not `dynamic`) for an integer the codec has already judged: a `factory` constructor
+  or a `static` method of that name (the fixtures have both). It takes an `int` (a `uint64` kind passes the 64-bit pattern,
+  the same `int` that `bits` returns, so a member on bit 63 is negative; the generated flags types are tested on the Dart VM
+  and on dart2wasm; there is no other integer type in a flags slot) and builds the value exactly: `T.fromBits(t.bits) == t`
+  for every value the type holds, so the class needs value equality (the example has it).
+- The **mask** is the OR of the values of the declared members, and it is not the OR of the constants you can write: a
+  declared member may be several bits (`edit` = 6), and then a wire value of one of its bits (4) is valid although no member
+  has that value. A value with a bit outside the mask is refused by the **reader** with `flags-mask` before it calls
+  `fromBits`, so the codec is the one place of the wire rule; zero is valid. `fromBits` refuses the same bits for a direct
+  caller (the generated one throws a `WireException` with `flags-mask`, yours may throw what you like), because a value of the
+  type with an undeclared bit would be refused by the writer later, at run time. The writer judges `bits` against the mask too.
+- The integer is the only wire form: a string, a fraction (`3.0`, `1.5`), an exponent and a boolean are refused by the reader
+  as for every integer slot, and `fromBits` is never called with them.
+
+The flags type the generator writes in the default mode has this shape too (an extension type over `int` with the constants
+and the set operators; its `fromBits` throws a `WireException` with `flags-mask`), and the codec text is the same in both
+modes (`generator_existing_types_test.dart`).
 
 ### Names
 
@@ -211,13 +273,14 @@ A flags type is a complete immutable bit-set value type, `extension type const R
 integer, read only), `isEmpty`, `isNotEmpty`, `contains(other)` (all bits of `other`), `containsAny(other)`, the operators `|`, `&`,
 `^`, `-` (and `without`) and `~` (the complement **within the declared bits**), `values` (the declared members that are set, in
 ascending by value; a member of value 0 is never listed) and `describe()` (`Rights(view|update)`, `Rights(none)`). An extension type
-cannot override `toString`, so `'$rights'` prints the integer; `describe()` is the readable form. There is no constructor from an
-integer, so every operator works on values that have declared bits only and its result has declared bits only; `3 as Rights`
+cannot override `toString`, so `'$rights'` prints the integer; `describe()` is the readable form. The one way to build a value from
+an integer is `Rights.fromBits(int)`, which throws a `WireException` with `flags-mask` for a bit outside the declared bits, so
+every operator works on values that have declared bits only and its result has declared bits only; `3 as Rights`
 is an app-code cast, and the writer still refuses a value with an undeclared bit (`flags-mask`). The reader refuses an undeclared
 bit (no silent mask), a negative value, a fraction, a string and every other wrong form; a combined value is the one integer
 (`Rights.view | Rights.update` is `3` on both wires). A flags member called `none` must be 0 and one called `all` every declared bit (`flags-member-named-none-nonzero`,
 `flags-member-named-all-partial`); a flags member named `bits`, `isEmpty`, `isNotEmpty`, `contains`,
-`containsAny`, `without` or `describe` is refused as `reserved-member-name`.
+`containsAny`, `without`, `describe`, `values` or `fromBits` is refused as `reserved-member-name`.
 
 Next to each type is its codec class, `abstract final class <Name>Codec`, with four static functions:
 

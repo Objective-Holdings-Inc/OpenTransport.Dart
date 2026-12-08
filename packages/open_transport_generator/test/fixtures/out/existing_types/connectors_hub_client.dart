@@ -8,10 +8,16 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:existing_contracts/existing_contracts.dart'
-    show AccountStreamMessage, AccountSummary, ConnectorKind;
+    show
+        AccountGrant,
+        AccountRights,
+        AccountStreamMessage,
+        AccountSummary,
+        ConnectorKind;
 import 'package:open_transport/open_transport.dart';
 import 'package:open_transport/session.dart';
 
+import 'account_grant.dart';
 import 'account_stream_message.dart';
 import 'account_summary.dart';
 import 'existing_types_problem.dart';
@@ -23,6 +29,17 @@ final class ConnectorsHubClient {
 
   /// The session.
   final SessionClient session;
+
+  Future<AccountGrant> grant(AccountRights rights) async {
+    final stream = await session.openCall(
+      Open('v1/connectors/grant/{rights}', [
+        OpenParameter('rights', Int32SlotValue(rights.bits)),
+      ]),
+    );
+    await stream.write(FrameBytes.encode(SessionFrame.end));
+    await stream.finish();
+    return _readUnary(session, stream, _readAccountGrant);
+  }
 
   Future<AccountSummary> latest(ConnectorKind kind) async {
     final stream = await session.openCall(
@@ -101,6 +118,17 @@ Uint8List _writeAccountStreamMessage(
         throw StateError('AccountStreamMessage did not encode: ${reason.code}');
       }
       return w.toBytes();
+  }
+}
+
+AccountGrant _readAccountGrant(SessionCodecKind codec, Uint8List bytes) {
+  switch (codec) {
+    case SessionCodecKind.json:
+      return AccountGrantCodec.readJson(JsonReader(bytes)) ??
+          (throw StateError('AccountGrant did not decode'));
+    case SessionCodecKind.messagePack:
+      return AccountGrantCodec.readMessagePack(MessagePackReader(bytes)) ??
+          (throw StateError('AccountGrant did not decode'));
   }
 }
 

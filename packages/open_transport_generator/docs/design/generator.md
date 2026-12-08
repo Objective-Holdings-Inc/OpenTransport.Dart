@@ -84,7 +84,7 @@ final text.
 | `object` with `parent` | `extends` the parent (the closed parent for a generic one: `extends Envelope<String>`); `required super.x` for the parent's members, `super.x = <literal>` for an inherited member with a `clientDefault` |
 | `union` | `sealed class`; its `members` are the fields of the base; each case is a `final class` that extends it (in the same file) |
 | `enum` | `enum`, constants named as the members (first letter lowered); the integer of each constant lives in the codec |
-| `enum` with `flags` | an extension type over `int` (the `flags` row of `slots.json`): the named constants, `none`, `all`, `bits`, `isEmpty`, `isNotEmpty`, `contains`, `containsAny`, `values`, `describe()`, and the operators `\|`, `&`, `^`, `-` (`without`), `~` within the declared mask |
+| `enum` with `flags` | an extension type over `int` (the `flags` row of `slots.json`): the named constants, `none`, `all`, `fromBits` (the one way to build from an integer), `bits`, `isEmpty`, `isNotEmpty`, `contains`, `containsAny`, `values`, `describe()`, and the operators `\|`, `&`, `^`, `-` (`without`), `~` within the declared mask |
 | `uuid` | `UuidValue` of `package:uuid`, everywhere: member, list element, map key and value, type argument, nullable |
 | the other kinds | the `dart` column of `slots.json` (`Float16`, `Uint64`, `Decimal128`, `OffsetDateTime`, `Uint8List`, `JsonValue`, ...) |
 | `list<T>`, `map<V>`, `map<uuid,V>`, `nullable<T>` | `List<T>`, `Map<String, V>`, `Map<UuidValue, V>`, `T?` |
@@ -267,9 +267,22 @@ shape; the reasons are here.
   tool has no catalog writer, so the catalog is the contract.
 - **Names.** One library, each type a top-level name of it, spelled as in the catalog. A map from names to libraries is not
   built; an application with several libraries exports them from one.
-- **Flags are refused** (`existing-types-flags`): the codec of a flags type builds the value with the private constructor of its
-  extension type, which a codec in another library cannot call, and the public constants do not give every valid value
-  (OpenTransport.Dart#61).
+- **Flags need two public members** (issue 61). The codec of a flags type read and wrote the private constructor and field of
+  its extension type, which a codec in another library cannot reach, and the public constants do not give every valid
+  value (a declared member may be several bits, OT-CAT-030, and a combination of declared bits is valid whether or not a
+  member has that value, OT-WIRE-501). Both modes now use one text for the codec: `value.bits` to write, and
+  `T.fromBits(int)` to build after `WireEnums.checkFlags(raw, _declared)` has judged the integer, so the wire rule (the mask,
+  the reason `flags-mask`, the order after the range of the kind) stays in the codec, from the catalog, and a hand-written
+  class cannot change it for a value that comes from the wire. The writer reads `bits` once, so the integer it judges is the one
+  it writes. What the class does inside `fromBits` is the application's: a mask of the class that is narrower than the catalog's
+  throws out of the reader (README, "What is checked, and what is not"). The entry is a `factory` constructor or a `static` method (the fixtures have one of each): the call `T.fromBits(raw)` is the same, and
+  no interface is added to `open_transport` (an interface would be one more public name for the same two members and could not
+  be checked more strictly than the call is). The generated entry throws a `WireException` with `flags-mask` for a bit outside
+  the mask, so the invariant of the type (no undeclared bit) holds for a direct caller too; the check repeats the one the
+  codec made, and it is the entry's own rule, not a second wire form. A flags class without the entry, without `bits`, or with
+  an entry that takes another type fails `dart analyze` (three tests).
+  A `uint64` kind passes its 64-bit pattern as an `int` (negative from bit 63) on the VM and on dart2wasm; dart2js stays unsupported.
+  A flags member called `fromBits` is a `reserved-member-name`: it would be the entry's name.
 - **Spec.** No catalog, wire, vector or scenario change.
 
 ## Proof (what the tests do)
@@ -293,10 +306,13 @@ shape; the reasons are here.
    compared byte for byte.
 5. `CatalogCheck` runs on every fixture catalog used (documented step below).
 6. Existing types: `generator_existing_types_test.dart` (the config key, the files, no type declaration, the golden
-   `test/fixtures/out/existing_types`, the flags refusal, the CLI), `generated_existing_types_test.dart` (a duplex call of a
+   `test/fixtures/out/existing_types`, the flags codec text, the CLI), `generated_existing_types_test.dart` (a duplex call of a
    six-case union and a unary call over the in-memory session in both session codecs against the hand-written package
-   `test/fixtures/existing_contracts`, and the strict readers on other wire forms) and `generator_existing_types_analyze_test.dart`
-   (each mismatch fails `dart analyze`; the output against the types the default mode wrote analyses clean).
+   `test/fixtures/existing_contracts`, the strict readers on other wire forms, and two hand-written flags types, an `int32` one
+   with a member of two bits and a `uint64` one with bit 63: every combination, the unknown bits, the text and fraction forms,
+   and a unary call with a flags path parameter) and `generator_existing_types_analyze_test.dart` (each mismatch, a flags class
+   without `fromBits` or `bits` included, fails `dart analyze`; the output against the types the default mode wrote analyses
+   clean).
 
 ### Running `CatalogCheck` on the fixtures
 

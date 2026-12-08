@@ -20,8 +20,8 @@ const int maxClassTypeText = 8192;
 /// to the output folder in a fixed order. The same catalog and library name always give the same text.
 ///
 /// With [typesLibrary], the package URI of a library that already holds every type of the catalog, the files hold the
-/// codecs, the clients and the barrel only: no type declaration, no `dart_mappable` part and no mapper hook. A catalog
-/// with a flags type is refused then (`existing-types-flags`).
+/// codecs, the clients and the barrel only: no type declaration, no `dart_mappable` part and no mapper hook. A flags
+/// type of the library needs the entry `T.fromBits(int)` and the getter `int get bits` (the README names them).
 ///
 /// Throws a [CatalogRefusal] when the catalog cannot be generated: two derived names collide, the output would exceed
 /// [maxGeneratedBytes] (the generator stops as soon as it passes the limit), a class needs more than [maxClassTypeText]

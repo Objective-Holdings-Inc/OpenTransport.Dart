@@ -123,6 +123,7 @@ void main() {
       'without',
       'describe',
       'values',
+      'fromBits',
     ]) {
       expect(refused(flags(name)), [
         'reserved-member-name /types/0/members/0/name',
@@ -135,6 +136,22 @@ void main() {
     final text = generate(flags('all'))['f.dart']!;
     expect(RegExp('static const F all = ').allMatches(text), hasLength(1));
     expect(RegExp('static const F none = ').allMatches(text), hasLength(1));
+  });
+
+  test('the mask of fromBits is the OR of the declared values: a member of several bits adds all of them, a value of 0 none', () {
+    final text = generate(
+      catalogOf(
+        '{"name":"F","entry":"enum","underlying":"uint8","flags":true,"members":[{"name":"a","value":1},{"name":"b","value":6},{"name":"c","value":8},{"name":"z","value":0}]}',
+      ),
+    )['f.dart']!;
+    expect(text, contains('static const int _mask = 15;'));
+    expect(text, contains('factory F.fromBits(int bits) {'));
+    expect(text, contains('if (bits & ~_mask != 0) {'));
+    expect(
+      text,
+      contains(RegExp(r'throw WireException\(\s*WireReason\.flagsMask,')),
+    );
+    expect(text, contains('return F._(bits);'));
   });
 
   test('the names do not depend on where a type or a member sits in its array (review round 4, NB-C)', () {

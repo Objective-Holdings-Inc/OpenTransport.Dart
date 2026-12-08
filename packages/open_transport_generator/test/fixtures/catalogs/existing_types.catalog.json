@@ -21,6 +21,14 @@
       ]
     },
     {
+      "name": "AccountGrant",
+      "entry": "object",
+      "members": [
+        { "name": "rights", "type": "AccountRights", "position": 0 },
+        { "name": "scope", "type": "ScopeMask", "position": 1 }
+      ]
+    },
+    {
       "name": "AccountIndex",
       "entry": "object",
       "members": [
@@ -47,6 +55,18 @@
       "entry": "object",
       "parent": "AccountStreamMessage",
       "members": [{ "name": "accountId", "type": "uuid", "position": 0 }]
+    },
+    {
+      "name": "AccountRights",
+      "entry": "enum",
+      "underlying": "int32",
+      "flags": true,
+      "members": [
+        { "name": "view", "value": 1 },
+        { "name": "update", "value": 2 },
+        { "name": "edit", "value": 6 },
+        { "name": "remove", "value": 8 }
+      ]
     },
     {
       "name": "AccountSnapshot",
@@ -97,6 +117,16 @@
         { "name": "calendar", "value": 1 },
         { "name": "storage", "value": 2 }
       ]
+    },
+    {
+      "name": "ScopeMask",
+      "entry": "enum",
+      "underlying": "uint64",
+      "flags": true,
+      "members": [
+        { "name": "low", "value": 1 },
+        { "name": "high", "value": 9223372036854775808 }
+      ]
     }
   ],
   "services": [
@@ -129,6 +159,16 @@
               "transports": ["websocket", "webtransport"],
               "parameters": [{ "name": "kind", "type": "ConnectorKind" }],
               "response": "AccountSummary",
+              "problems": [401, 403, 404]
+            },
+            {
+              "name": "Grant",
+              "pattern": "grant/{rights}",
+              "shape": "unary",
+              "method": "GET",
+              "transports": ["websocket", "webtransport"],
+              "parameters": [{ "name": "rights", "type": "AccountRights" }],
+              "response": "AccountGrant",
               "problems": [401, 403, 404]
             }
           ]

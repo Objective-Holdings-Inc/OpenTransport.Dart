@@ -72,8 +72,9 @@ void main() {
   });
 
   test('some write refusals are impossible for a generated type, and the interpreter gives their reasons', () {
-    // An undeclared enum value cannot be a `Color`, a null cannot be a `Flat5.alpha`, and a flags type has no
-    // constructor from an integer, so no `Permission`, `Access`, `Mask8` or `Mask64` holds a bit that no member declares.
+    // An undeclared enum value cannot be a `Color`, a null cannot be a `Flat5.alpha`, and the only way to build a flags
+    // value from an integer, `fromBits`, throws for a bit that no member declares, so no `Permission`, `Access`, `Mask8` or
+    // `Mask64` built that way holds one (a cast with `as` may; the codec writer refuses it).
     expect(unrepresentable.toSet().toList()..sort(), [
       'Access: flags-mask',
       'Color: undeclared-enum',

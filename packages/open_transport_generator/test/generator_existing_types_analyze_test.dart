@@ -120,6 +120,21 @@ void main() {
       'connector_kind.dart',
       ['non_exhaustive_switch_expression'],
     ),
+    'a flags class without the entry fromBits(int)': (
+      'flags_without_from_bits',
+      'account_rights.dart',
+      ['undefined_method'],
+    ),
+    'a flags class without the getter bits': (
+      'flags_without_bits',
+      'account_rights.dart',
+      ['undefined_getter'],
+    ),
+    'a flags class whose fromBits takes text, not the integer': (
+      'flags_from_bits_of_text',
+      'account_rights.dart',
+      ['argument_type_not_assignable'],
+    ),
     'a union case that is not a subtype of the union': (
       'case_not_a_subtype',
       'account_stream_message.dart',
@@ -175,8 +190,9 @@ void main() {
   }, timeout: const Timeout(Duration(minutes: 4)));
 
   // The classes the generator writes itself are a library that already exists as well: the codecs and clients written
-  // against the committed output of the default mode (the types of that output, by a relative import) analyse clean for
-  // every catalog without a flags type, so the names, constructors and members of both modes agree.
+  // against the committed output of the default mode (the types of that output, by a relative import) analyse clean, flags
+  // types included (each has the entry `fromBits` and the getter `bits`), so the names, constructors and members of both
+  // modes agree.
   final spec = specRoot().path;
   final againstGenerated = {
     'desk': (
@@ -186,6 +202,14 @@ void main() {
     'family': (
       File('test/fixtures/catalogs/family.catalog.json').readAsStringSync(),
       'family',
+    ),
+    'frozen': (
+      File('test/fixtures/catalogs/frozen.catalog.json').readAsStringSync(),
+      'frozen',
+    ),
+    'rich': (
+      File('$spec/conformance/catalog/rich.catalog.json').readAsStringSync(),
+      'rich',
     ),
     'client_defaults': (
       File('$spec/conformance/catalog/client-defaults.catalog.json')

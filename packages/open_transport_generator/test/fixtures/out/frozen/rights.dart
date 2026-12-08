@@ -8,6 +8,17 @@ import 'package:open_transport/open_transport.dart';
 
 /// The flags type `Rights`: its wire form is the integer of `uint8`, with only declared bits.
 extension type const Rights._(int _bits) {
+  /// The value of the wire integer [bits], the same integer the getter [Rights.bits] returns (a `uint64` kind is its 64-bit pattern); the one way to build a value from an integer (a cast with `as` is not, and the codec writer refuses its result when it has an undeclared bit). Throws a [WireException] with the reason `flags-mask` for a bit outside the declared bits, so no value built here has an undeclared bit. The codec refuses such an integer on the wire before it calls this.
+  factory Rights.fromBits(int bits) {
+    if (bits & ~_mask != 0) {
+      throw WireException(
+        WireReason.flagsMask,
+        '$bits has a bit outside the declared bits of Rights',
+      );
+    }
+    return Rights._(bits);
+  }
+
   /// The bit mask 1.
   static const Rights view = Rights._(1);
 
@@ -32,7 +43,7 @@ extension type const Rights._(int _bits) {
     (remove, 'remove'),
   ];
 
-  /// The integer of the wire form, read only: there is no constructor from an integer, so a value only has declared bits.
+  /// The integer of the wire form, read only: [Rights.fromBits] is the way back.
   int get bits => _bits;
 
   /// Whether no bit is set.
@@ -87,11 +98,12 @@ abstract final class RightsCodec {
 
   /// Writes [value] as flags: the integer of `uint8`. Returns the reason of a refusal.
   static WireReason writeJson(JsonWriter w, Rights value) {
-    final reason = WireEnums.checkFlags(value._bits, _declared);
+    final bits = value.bits;
+    final reason = WireEnums.checkFlags(bits, _declared);
     if (reason != WireReason.none) {
       return reason;
     }
-    return w.writeUint8(value._bits);
+    return w.writeUint8(bits);
   }
 
   /// Reads flags; null after a refusal, with the reason on the reader.
@@ -101,16 +113,17 @@ abstract final class RightsCodec {
       return null;
     }
     final reason = WireEnums.checkFlags(raw, _declared);
-    return reason == WireReason.none ? Rights._(raw) : r.refuse(reason);
+    return reason == WireReason.none ? Rights.fromBits(raw) : r.refuse(reason);
   }
 
   /// Writes [value] as flags: the integer of `uint8`. Returns the reason of a refusal.
   static WireReason writeMessagePack(MessagePackWriter w, Rights value) {
-    final reason = WireEnums.checkFlags(value._bits, _declared);
+    final bits = value.bits;
+    final reason = WireEnums.checkFlags(bits, _declared);
     if (reason != WireReason.none) {
       return reason;
     }
-    return w.writeUint8(value._bits);
+    return w.writeUint8(bits);
   }
 
   /// Reads flags; null after a refusal, with the reason on the reader.
@@ -120,6 +133,6 @@ abstract final class RightsCodec {
       return null;
     }
     final reason = WireEnums.checkFlags(raw, _declared);
-    return reason == WireReason.none ? Rights._(raw) : r.refuse(reason);
+    return reason == WireReason.none ? Rights.fromBits(raw) : r.refuse(reason);
   }
 }

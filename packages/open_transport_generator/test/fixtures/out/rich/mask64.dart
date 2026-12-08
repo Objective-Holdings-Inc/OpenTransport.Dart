@@ -8,6 +8,17 @@ import 'package:open_transport/open_transport.dart';
 
 /// A 64-bit mask: a lossless number parser is needed.
 extension type const Mask64._(int _bits) {
+  /// The value of the wire integer [bits], the same integer the getter [Mask64.bits] returns (a `uint64` kind is its 64-bit pattern); the one way to build a value from an integer (a cast with `as` is not, and the codec writer refuses its result when it has an undeclared bit). Throws a [WireException] with the reason `flags-mask` for a bit outside the declared bits, so no value built here has an undeclared bit. The codec refuses such an integer on the wire before it calls this.
+  factory Mask64.fromBits(int bits) {
+    if (bits & ~_mask != 0) {
+      throw WireException(
+        WireReason.flagsMask,
+        '$bits has a bit outside the declared bits of Mask64',
+      );
+    }
+    return Mask64._(bits);
+  }
+
   /// The bit mask 1.
   static const Mask64 low = Mask64._(1);
 
@@ -29,7 +40,7 @@ extension type const Mask64._(int _bits) {
     (all, 'all'),
   ];
 
-  /// The integer of the wire form, read only: there is no constructor from an integer, so a value only has declared bits.
+  /// The integer of the wire form, read only: [Mask64.fromBits] is the way back.
   int get bits => _bits;
 
   /// Whether no bit is set.
@@ -88,11 +99,12 @@ abstract final class Mask64Codec {
 
   /// Writes [value] as flags: the integer of `uint64`. Returns the reason of a refusal.
   static WireReason writeJson(JsonWriter w, Mask64 value) {
-    final reason = WireEnums.checkFlags(value._bits, _declared);
+    final bits = value.bits;
+    final reason = WireEnums.checkFlags(bits, _declared);
     if (reason != WireReason.none) {
       return reason;
     }
-    w.writeUint64(Uint64.fromBits(value._bits));
+    w.writeUint64(Uint64.fromBits(bits));
     return WireReason.none;
   }
 
@@ -103,16 +115,19 @@ abstract final class Mask64Codec {
       return null;
     }
     final reason = WireEnums.checkFlags(raw.bits, _declared);
-    return reason == WireReason.none ? Mask64._(raw.bits) : r.refuse(reason);
+    return reason == WireReason.none
+        ? Mask64.fromBits(raw.bits)
+        : r.refuse(reason);
   }
 
   /// Writes [value] as flags: the integer of `uint64`. Returns the reason of a refusal.
   static WireReason writeMessagePack(MessagePackWriter w, Mask64 value) {
-    final reason = WireEnums.checkFlags(value._bits, _declared);
+    final bits = value.bits;
+    final reason = WireEnums.checkFlags(bits, _declared);
     if (reason != WireReason.none) {
       return reason;
     }
-    w.writeUint64(Uint64.fromBits(value._bits));
+    w.writeUint64(Uint64.fromBits(bits));
     return WireReason.none;
   }
 
@@ -123,6 +138,8 @@ abstract final class Mask64Codec {
       return null;
     }
     final reason = WireEnums.checkFlags(raw.bits, _declared);
-    return reason == WireReason.none ? Mask64._(raw.bits) : r.refuse(reason);
+    return reason == WireReason.none
+        ? Mask64.fromBits(raw.bits)
+        : r.refuse(reason);
   }
 }

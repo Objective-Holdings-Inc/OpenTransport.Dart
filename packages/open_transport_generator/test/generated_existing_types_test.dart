@@ -107,8 +107,158 @@ void main() {
         expect(summary, isA<AccountSummary>());
         expect(server.paths, ['v1/connectors/latest/{kind}']);
       });
+
+      test('flags: the path parameter goes out as the bits of the hand-written class and the reply is built with its fromBits', () async {
+        final server = _StubServer();
+        final hub = await _connect(server, codec: codec);
+        final grant = await hub.grant(AccountRights.edit);
+        expect(grant, _grant);
+        expect(grant.rights.bits, 6);
+        expect(grant.scope.bits, -9223372036854775807);
+        expect(server.rightsOnWire, [6]);
+        expect(server.paths, ['v1/connectors/grant/{rights}']);
+      });
     });
   }
+
+  group('flags through a hand-written class', () {
+    // AccountRights: int32, members 1, 2, 6 (two bits) and 8: the mask is 15. ScopeMask: uint64, bit 0 and bit 63.
+    AccountRights? readRights(String text, {WireReason? reason}) {
+      final reader = JsonReader(Uint8List.fromList(utf8.encode(text)));
+      final value = AccountRightsCodec.readJson(reader);
+      if (reason != null) {
+        expect(reader.reason, reason, reason: text);
+      }
+      return value;
+    }
+
+    test('every combination of the declared bits is written as its integer and read back on both wires', () {
+      for (var bits = 0; bits <= 15; bits++) {
+        final value = AccountRights.fromBits(bits);
+        final json = JsonWriter();
+        expect(AccountRightsCodec.writeJson(json, value), WireReason.none);
+        expect(json.toText(), '$bits');
+        expect(readRights(json.toText(), reason: WireReason.none), value);
+        final pack = MessagePackWriter();
+        expect(
+          AccountRightsCodec.writeMessagePack(pack, value),
+          WireReason.none,
+        );
+        expect(
+          AccountRightsCodec.readMessagePack(MessagePackReader(pack.toBytes())),
+          value,
+        );
+      }
+    });
+
+    test('a value that no OR of the constants builds is read: bit 4 belongs to the member edit and is no member', () {
+      final four = readRights('4', reason: WireReason.none);
+      expect(four, AccountRights.fromBits(4));
+      expect(four!.bits, 4);
+      final json = JsonWriter();
+      expect(AccountRightsCodec.writeJson(json, four), WireReason.none);
+      expect(json.toText(), '4');
+    });
+
+    test('an undeclared bit is refused by the reader with flags-mask, before the entry is called; negative too', () {
+      for (final text in ['16', '17', '255', '-1', '-2147483648']) {
+        expect(
+          readRights(text, reason: WireReason.flagsMask),
+          isNull,
+          reason: text,
+        );
+      }
+      final pack = MessagePackReader(Uint8List.fromList([0x10]));
+      expect(AccountRightsCodec.readMessagePack(pack), isNull);
+      expect(pack.reason, WireReason.flagsMask);
+      final range = readRights('2147483648', reason: WireReason.range);
+      expect(range, isNull);
+    });
+
+    test('the entry of the hand-written class refuses an undeclared bit too, for a direct caller', () {
+      for (final bits in [16, 32, -1]) {
+        expect(() => AccountRights.fromBits(bits), throwsArgumentError);
+      }
+    });
+
+    test('a text, a fraction, an integral double, an exponent, a boolean and null are refused', () {
+      for (final text in [
+        '"3"',
+        '"view"',
+        '3.0',
+        '1.5',
+        '3e0',
+        'true',
+        'null',
+        '[3]',
+      ]) {
+        expect(readRights(text), isNull, reason: text);
+      }
+    });
+
+    test('a uint64 flags type with bit 63: the 64-bit pattern is the int, the wire is the unsigned integer', () {
+      for (final (bits, text) in [
+        (0, '0'),
+        (1, '1'),
+        (-9223372036854775808, '9223372036854775808'),
+        (-9223372036854775807, '9223372036854775809'),
+      ]) {
+        final value = ScopeMask.fromBits(bits);
+        final json = JsonWriter();
+        expect(ScopeMaskCodec.writeJson(json, value), WireReason.none);
+        expect(json.toText(), text);
+        final reader = JsonReader(Uint8List.fromList(utf8.encode(text)));
+        expect(ScopeMaskCodec.readJson(reader), value, reason: text);
+        final pack = MessagePackWriter();
+        expect(ScopeMaskCodec.writeMessagePack(pack, value), WireReason.none);
+        expect(
+          ScopeMaskCodec.readMessagePack(MessagePackReader(pack.toBytes())),
+          value,
+        );
+      }
+    });
+
+    test('a uint64 value with a bit outside the two declared is flags-mask; a negative or too large one is range', () {
+      for (final (text, reason) in [
+        ('2', WireReason.flagsMask),
+        ('9223372036854775810', WireReason.flagsMask),
+        ('18446744073709551615', WireReason.flagsMask),
+        ('-1', WireReason.range),
+        ('18446744073709551616', WireReason.range),
+      ]) {
+        final reader = JsonReader(Uint8List.fromList(utf8.encode(text)));
+        expect(ScopeMaskCodec.readJson(reader), isNull, reason: text);
+        expect(reader.reason, reason, reason: text);
+      }
+    });
+
+    test('the writer refuses a value whose bits have an undeclared bit, whatever built it: a cast, on both wires', () {
+      for (final bad in [2 as ScopeMask, -1 as ScopeMask, 3 as ScopeMask]) {
+        expect(
+          ScopeMaskCodec.writeJson(JsonWriter(), bad),
+          WireReason.flagsMask,
+          reason: '${bad.bits}',
+        );
+        expect(
+          ScopeMaskCodec.writeMessagePack(MessagePackWriter(), bad),
+          WireReason.flagsMask,
+          reason: '${bad.bits}',
+        );
+      }
+    });
+
+    test('a hand-written object with two flags members is written and read as two integers', () {
+      final w = JsonWriter();
+      expect(AccountGrantCodec.writeJson(w, _grant), WireReason.none);
+      expect(w.toText(), '{"rights":6,"scope":9223372036854775809}');
+      expect(AccountGrantCodec.readJson(JsonReader(w.toBytes())), _grant);
+      final bad = JsonReader(
+        Uint8List.fromList(utf8.encode('{"rights":16,"scope":1}')),
+      );
+      expect(AccountGrantCodec.readJson(bad), isNull);
+      expect(bad.reason, WireReason.flagsMask);
+    });
+  });
 
   group('the strict readers refuse every other wire form of a hand-written class', () {
     const id = '"id":"11111111-2222-3333-4444-555555555555"';
@@ -225,6 +375,12 @@ void main() {
   });
 }
 
+/// Both flags types: `edit` is the member of two bits, `high` is bit 63 of a `uint64`.
+final AccountGrant _grant = AccountGrant(
+  rights: AccountRights.edit,
+  scope: ScopeMask.fromBits(ScopeMask.low.bits | ScopeMask.high.bits),
+);
+
 final AccountSummary _latest = AccountSummary(
   ageMicroseconds: 42,
   id: UuidValue.fromString('11111111-2222-3333-4444-555555555555'),
@@ -274,6 +430,13 @@ final class _HubCatalog implements OperationCatalog {
     roles: const ['User'],
   );
 
+  final OperationDescriptor _grant = OperationDescriptor(
+    key: 'v1/connectors/grant/{rights}',
+    shape: CallShape.unary,
+    parameters: const [ParameterSlot('rights', SlotKind.int32)],
+    roles: const ['User'],
+  );
+
   @override
   String get version => '1.0';
 
@@ -281,6 +444,7 @@ final class _HubCatalog implements OperationCatalog {
   OperationDescriptor? tryGet(String key) => switch (key) {
     'v1/connectors/stream' => _stream,
     'v1/connectors/latest/{kind}' => _latest,
+    'v1/connectors/grant/{rights}' => _grant,
     _ => null,
   };
 }
@@ -316,6 +480,9 @@ final class _StubServer implements OperationHandler {
   /// The keys of the operations the server was called for.
   final List<String> paths = [];
 
+  /// The integers the server saw for the flags path parameter `rights`.
+  final List<int> rightsOnWire = [];
+
   /// What went wrong inside the handler; the test body asserts it is empty.
   final List<String> faults = [];
 
@@ -327,6 +494,10 @@ final class _StubServer implements OperationHandler {
     paths.add(operation.operation.key);
     if (operation.operation.key.endsWith('/latest/{kind}')) {
       await _answerLatest(operation);
+      return;
+    }
+    if (operation.operation.key.endsWith('/grant/{rights}')) {
+      await _answerGrant(operation);
       return;
     }
     while (true) {
@@ -360,6 +531,41 @@ final class _StubServer implements OperationHandler {
       }
       await operation.writeMessage(reply);
     }
+  }
+
+  Future<void> _answerGrant(OperationCall operation) async {
+    final read = await SessionFrames.read(
+      operation.stream,
+      operation.transport,
+    );
+    if (read.frame?.type != FrameType.end) {
+      faults.add('the request of a unary call did not end');
+      return;
+    }
+    final slot = operation.open.parameters.single.value;
+    if (slot is! Int32SlotValue) {
+      faults.add('the flags parameter is not an int32 slot');
+      return;
+    }
+    rightsOnWire.add(slot.value);
+    final Uint8List bytes;
+    final WireReason reason;
+    switch (operation.codec) {
+      case SessionCodecKind.json:
+        final w = JsonWriter();
+        reason = AccountGrantCodec.writeJson(w, _grant);
+        bytes = w.toBytes();
+      case SessionCodecKind.messagePack:
+        final w = MessagePackWriter();
+        reason = AccountGrantCodec.writeMessagePack(w, _grant);
+        bytes = w.toBytes();
+    }
+    if (reason != WireReason.none) {
+      faults.add('the grant did not encode: ${reason.code}');
+      return;
+    }
+    await operation.writeMessage(bytes);
+    await operation.writeEnd();
   }
 
   Future<void> _answerLatest(OperationCall operation) async {

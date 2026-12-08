@@ -9,6 +9,15 @@
 
 ## 0.1.0
 
+- Flags types against existing types (issue 61): `types_library` no longer refuses a catalog with a flags type
+  (`existing-types-flags` is gone). The codec of a flags type reads `value.bits` and builds the value with `T.fromBits(int)`
+  after it judged the wire integer against the mask of the declared values (`flags-mask`), in both modes, so a class of the
+  application needs the getter `int get bits` and the entry `T.fromBits(int)` (a `factory` constructor or a `static` method; its
+  README section "Flags types" has the shape). The flags type the generator writes gained `factory T.fromBits(int bits)`,
+  the one way to build a value from an integer, which throws a `WireException` with `flags-mask` for a bit outside the
+  declared bits; a flags member named `fromBits` is a `reserved-member-name`. A flags class without the entry or the getter
+  fails `dart analyze`. No spec change (OT-WIRE-501 and OT-CAT-030 are unchanged), no change to `open_transport`.
+
 - The duplex-hub fixture models `authorizeUrl` as a `uri` member (issue 57, spec commit a60e383, OT-WIRE-420): the
   generated member of `AccountAuthorize` is a `UriValue`, written with `writeUri` and read with `readUri` on both
   wires. The committed `duplex_hub` fixture is regenerated with `tool/regenerate_fixtures.dart` (the class and its
@@ -21,7 +30,7 @@
   Each file imports the names it uses with `show`; the analyzer over the output is the check that the classes match the
   catalog (a missing type, member, constructor parameter, enum value or union case, a member of another type, an enum with an
   extra or a missing value, a union that is not `sealed` and a union case that is not a subtype fail `dart analyze`). The README says which class shape the codecs need
-  and what is not checked. A catalog with a flags type is refused (`existing-types-flags`, OpenTransport.Dart#61). No spec
+  and what is not checked. A catalog with a flags type was refused then (`existing-types-flags`); issue 61 above lifts it. No spec
   change. The fixture package `test/fixtures/existing_contracts` (hand-written classes) is a workspace member; the tests run a
   duplex call and a unary call over the in-memory session against it, refuse other wire forms, and analyse the output of
   `desk`, `family`, `client_defaults` and `session_scenarios` against the types the default mode wrote.
@@ -153,8 +162,8 @@
   well as the container routes; an unreadable or non-UTF-8 config, an unreadable, non-UTF-8, oversized or non-file catalog is a
   finding, never a stack trace; no write through a symbolic link; a Dartdoc directive in catalog text is inert.
 - Flags are a complete immutable bit-set value type: `none`, `all`, `bits`, `isEmpty`, `isNotEmpty`, `contains`, `containsAny`, `values`,
-  `describe()`, and the operators `|`, `&`, `^`, `-` (`without`) and `~` within the declared mask; no constructor from an integer, no second
-  wire form (the reader still refuses undeclared bits).
+  `describe()`, and the operators `|`, `&`, `^`, `-` (`without`) and `~` within the declared mask; no second wire form (the reader still refuses
+  undeclared bits). The way to build one from an integer came with issue 61, `fromBits`.
 - Review round 4: the output is the same for any order of the catalog's `types` and `members` (alias names are chosen by type name and
   member position, the types of a file and the values of an enum are written sorted); a symbolic link at any target refuses the whole run
   before the first write; a flags member `none` must be 0 and `all` every declared bit.
