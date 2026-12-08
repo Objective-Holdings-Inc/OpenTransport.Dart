@@ -24,6 +24,7 @@ import 'map_key_order.dart';
 import 'offset_date_time.dart';
 import 'uint128.dart';
 import 'uint64.dart';
+import 'uri_value.dart';
 import 'utf8_text.dart';
 import 'uuid_text.dart';
 import 'wire_reason.dart';
@@ -260,6 +261,14 @@ final class JsonWriter {
     _length += uuidTextLength;
     _buffer[_length++] = 0x22;
     return WireReason.none;
+  }
+
+  /// Writes a uri as a JSON string that holds its text, exactly as it is (OT-WIRE-422): the text of a [UriValue] is in
+  /// the grammar by construction, which holds no character that a JSON string escapes, so nothing is refused here,
+  /// and nothing is percent-encoded, normalized or taken from [UriValue.uri].
+  void writeUri(UriValue value) {
+    _beginValue();
+    _appendString(value.text, value.text.length + 2);
   }
 
   /// Writes a date as the string `yyyy-MM-dd`.

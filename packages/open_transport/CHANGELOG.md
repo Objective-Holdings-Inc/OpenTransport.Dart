@@ -2,6 +2,23 @@
 
 ## 0.1.0
 
+- A `uri` kind (issue 55, spec commit 5728bc4, OT-WIRE-420 to 422, point P82, design lock C18): `UriValue`, the wire
+  text beside a `dart:core` `Uri`, with `readUri` and `writeUri` on both readers and writers. The wire form is the form
+  of a `string`; the reader judges the narrowed RFC 3986 grammar of `number-text.md` section 9 (an absolute URI with
+  an authority, a scheme of 2 to 64 characters, seven scheme names excluded, no user name, ASCII, at most 8,192 bytes)
+  before it builds the `Uri`, in the order of OT-WIRE-421 (`too-long` on the declared length for MessagePack and at the
+  closing quote for JSON). `Uri.parse` normalizes and equality is the text's, so the value keeps the text and the writer
+  writes it. `UriValue.parse` refuses a text with the reason a writer refuses it for. The 350 `uri` cases of `wire.json`
+  and the cases that hold a `uri` in a list, a map and a nullable run on the VM and dart2wasm (`wire.json`: 671 cases);
+  `uri_value_test.dart` holds the order of the faults, the bound, the equality and a corpus of 176,890 texts of the
+  grammar that `Uri.parse` must build (the tripwire of `tools/UriHoldCheck` on this SDK; the `Uri` is built with no
+  guard, because a grammar text that Dart cannot build is a defect of the specification to report, OT-WIRE-422, and
+  the fuzz and mutation tests of `wire_fuzz_test.dart` cover `uri`). The five `uri-*` scenarios of `operations.json`
+  are classified in `conformance_test.dart`: `uri-round-trip` is walked by the generator package, the four of a server
+  subject are out of scope. The check is of syntax only:
+  `javascript://host/...` and `127.1` hosts are accepted, a user name is refused, and a consumer allow-lists the scheme
+  and host of its own parse (see the README).
+
 - Session-only hub operations (issue 54, spec commit b0c1f42, OT-CAT-061): the session server already serves a
   `unary`, `server-stream` or `client-stream` operation of a hub that lists the session pair only, as it serves any
   operation of its catalog; no runtime change. `hub_session_only_test.dart` walks `hub-session-only-unary`,

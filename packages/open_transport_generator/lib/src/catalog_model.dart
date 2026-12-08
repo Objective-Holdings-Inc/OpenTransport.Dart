@@ -17,7 +17,7 @@ sealed class TypeRef {
   int get hashCode => toString().hashCode;
 }
 
-/// One of the 26 scalar kinds and `json`.
+/// One of the 27 leaf kinds.
 final class KindRef extends TypeRef {
   /// Creates the kind [kind].
   const KindRef(this.kind);

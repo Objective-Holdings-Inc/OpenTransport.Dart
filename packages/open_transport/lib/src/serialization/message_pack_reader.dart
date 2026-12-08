@@ -19,6 +19,7 @@ import 'map_key_order.dart';
 import 'offset_date_time.dart';
 import 'uint128.dart';
 import 'uint64.dart';
+import 'uri_value.dart';
 import 'utf8_text.dart';
 import 'uuid_text.dart';
 import 'wire_reason.dart';
@@ -322,6 +323,18 @@ final class MessagePackReader {
         : UuidValue.raw(
             uuidTextOf(_data.getInt64(offset), _data.getInt64(offset + 8)),
           );
+  }
+
+  /// Reads a uri: a `str` in its shortest header (OT-WIRE-420) whose payload is the text of an absolute URI with an
+  /// authority, as the [UriValue] that holds that text. The faults of one token are judged in the order of
+  /// OT-WIRE-421: the header, a declared length above 8,192 bytes (`too-long`, before any payload byte is read),
+  /// invalid UTF-8, then the grammar (`non-canonical-text`).
+  UriValue? readUri() {
+    if (!_readStringPayload(maxLength: maxUriTextBytes)) {
+      return null;
+    }
+    return uriValueOfText(decodeUtf8(_input, _payloadStart, _payloadEnd)) ??
+        _fail(WireReason.nonCanonicalText);
   }
 
   /// Reads a date: a `str` holding `yyyy-MM-dd` (OT-WIRE-412, OT-WIRE-414).
@@ -858,14 +871,19 @@ final class MessagePackReader {
 
   /// Reads the header of a `str` and its payload, which is well-formed UTF-8, into [_payloadStart]
   /// and [_payloadEnd]. A payload longer than the bytes left is `under-read`, judged before the
-  /// bytes are decoded.
-  bool _readStringPayload() {
+  /// bytes are decoded. A declared length above [maxLength] (a kind with a bound) is `too-long`, judged after
+  /// that and before any payload byte is read.
+  bool _readStringPayload({int? maxLength}) {
     final length = _readLength(0xa0, 32, _str8, _str16, _str32);
     if (length < 0) {
       return false;
     }
     if (length > _input.length - _position) {
       _fail(WireReason.underRead);
+      return false;
+    }
+    if (maxLength != null && length > maxLength) {
+      _fail(WireReason.tooLong);
       return false;
     }
     if (!isWellFormedUtf8(_input, _position, _position + length)) {

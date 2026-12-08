@@ -185,6 +185,36 @@ void main() {
     }
   });
 
+  // OT-WIRE-420 (design lock C18): a `uri` is a member, a list item, a map value or a nullable, and never a map key, a
+  // path parameter or a `clientDefault`. The three refusal cases are named here so that the comparison of the whole
+  // file below cannot pass by skipping them.
+  test('a uri as a map key, a path parameter or a clientDefault is refused with the code and the path of the spec', () async {
+    final cases =
+        (parseLosslessJson(await readSpecFile('refusals.json'))
+                as Map<String, Object?>)['cases']!
+            as List<Object?>;
+    for (final id in [
+      'invalid-map-key.uri',
+      'invalid-parameter-type.uri',
+      'client-default-ineligible.uri',
+    ]) {
+      final c = cases.cast<Map<String, Object?>>().singleWhere(
+        (c) => c['id'] == id,
+      );
+      final expected = (c['expect']! as List<Object?>)
+          .cast<Map<String, Object?>>()
+          .single;
+      try {
+        readCatalog(c['catalogText'] as String? ?? encode(c['catalog']));
+        fail('$id was accepted');
+      } on CatalogRefusal catch (e) {
+        expect(e.findings, hasLength(1), reason: id);
+        expect(e.findings.single.code, expected['code'], reason: id);
+        expect(e.findings.single.path, expected['path'], reason: id);
+      }
+    }
+  });
+
   test('every anonymous-* case of refusals.json is reported exactly, all of its codes included', () async {
     // The generator reports every code of these cases (OT-CAT-120 and 121), so no code is left out of the
     // comparison: a case that is accepted, or that reports another set, fails here.

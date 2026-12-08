@@ -44,6 +44,7 @@ export 'src/serialization/offset_date_time.dart' show OffsetDateTime;
 export 'src/serialization/rounding_mode.dart' show DecimalRounding;
 export 'src/serialization/uint128.dart' show Uint128;
 export 'src/serialization/uint64.dart' show Uint64;
+export 'src/serialization/uri_value.dart' show UriValue;
 export 'src/serialization/wire_duration.dart' show WireDuration;
 export 'src/serialization/wire_enums.dart' show WireEnums;
 export 'src/serialization/wire_exception.dart' show WireException;

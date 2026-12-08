@@ -85,6 +85,11 @@ Everything everything() => Everything(
   uint32Value: 4294967295,
   uint64Value: Uint64.maxValue,
   uint8Value: 255,
+  uriList: [
+    UriValue.parse('https://example.com'),
+    UriValue.parse('HTTP://EXAMPLE.com/a%7e'),
+  ],
+  uriValue: UriValue.parse('HTTP://EXAMPLE.com/a%7E'),
   uuidValue: uuid(1),
 );
 

@@ -44,7 +44,7 @@ enum WireReason {
   /// A text that is not the canonical text of the value it denotes.
   nonCanonicalText('non-canonical-text'),
 
-  /// A number token longer than the kind's bound.
+  /// A number token, or the text of a `uri`, longer than the kind's bound.
   tooLong('too-long'),
 
   /// String bytes that are not well-formed UTF-8.

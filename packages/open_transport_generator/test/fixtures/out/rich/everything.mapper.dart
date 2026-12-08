@@ -184,6 +184,18 @@ class EverythingMapper extends ClassMapperBase<Everything> {
     _$uint8Value,
     hook: SerializationRefused(),
   );
+  static List<UriValue> _$uriList(Everything v) => v.uriList;
+  static const Field<Everything, List<UriValue>> _f$uriList = Field(
+    'uriList',
+    _$uriList,
+    hook: SerializationRefused(),
+  );
+  static UriValue _$uriValue(Everything v) => v.uriValue;
+  static const Field<Everything, UriValue> _f$uriValue = Field(
+    'uriValue',
+    _$uriValue,
+    hook: SerializationRefused(),
+  );
   static UuidValue _$uuidValue(Everything v) => v.uuidValue;
   static const Field<Everything, UuidValue> _f$uuidValue = Field(
     'uuidValue',
@@ -220,6 +232,8 @@ class EverythingMapper extends ClassMapperBase<Everything> {
     #uint32Value: _f$uint32Value,
     #uint64Value: _f$uint64Value,
     #uint8Value: _f$uint8Value,
+    #uriList: _f$uriList,
+    #uriValue: _f$uriValue,
     #uuidValue: _f$uuidValue,
   };
 
@@ -254,6 +268,8 @@ class EverythingMapper extends ClassMapperBase<Everything> {
       uint32Value: data.dec(_f$uint32Value),
       uint64Value: data.dec(_f$uint64Value),
       uint8Value: data.dec(_f$uint8Value),
+      uriList: data.dec(_f$uriList),
+      uriValue: data.dec(_f$uriValue),
       uuidValue: data.dec(_f$uuidValue),
     );
   }
@@ -300,6 +316,8 @@ abstract class EverythingCopyWith<$R, $In extends Everything, $Out>
     implements ClassCopyWith<$R, $In, $Out> {
   ListCopyWith<$R, JsonValue, ObjectCopyWith<$R, JsonValue, JsonValue>>
   get jsonList;
+  ListCopyWith<$R, UriValue, ObjectCopyWith<$R, UriValue, UriValue>>
+  get uriList;
   $R call({
     Float128? binary128Value,
     Float16? binary16Value,
@@ -328,6 +346,8 @@ abstract class EverythingCopyWith<$R, $In extends Everything, $Out>
     int? uint32Value,
     Uint64? uint64Value,
     int? uint8Value,
+    List<UriValue>? uriList,
+    UriValue? uriValue,
     UuidValue? uuidValue,
   });
   EverythingCopyWith<$R2, $In, $Out2> $chain<$R2, $Out2>(Then<$Out2, $R2> t);
@@ -347,6 +367,13 @@ class _EverythingCopyWithImpl<$R, $Out>
     $value.jsonList,
     (v, t) => ObjectCopyWith(v, $identity, t),
     (v) => call(jsonList: v),
+  );
+  @override
+  ListCopyWith<$R, UriValue, ObjectCopyWith<$R, UriValue, UriValue>>
+  get uriList => ListCopyWith(
+    $value.uriList,
+    (v, t) => ObjectCopyWith(v, $identity, t),
+    (v) => call(uriList: v),
   );
   @override
   $R call({
@@ -377,6 +404,8 @@ class _EverythingCopyWithImpl<$R, $Out>
     int? uint32Value,
     Uint64? uint64Value,
     int? uint8Value,
+    List<UriValue>? uriList,
+    UriValue? uriValue,
     UuidValue? uuidValue,
   }) => $apply(
     FieldCopyWithData({
@@ -407,6 +436,8 @@ class _EverythingCopyWithImpl<$R, $Out>
       if (uint32Value != null) #uint32Value: uint32Value,
       if (uint64Value != null) #uint64Value: uint64Value,
       if (uint8Value != null) #uint8Value: uint8Value,
+      if (uriList != null) #uriList: uriList,
+      if (uriValue != null) #uriValue: uriValue,
       if (uuidValue != null) #uuidValue: uuidValue,
     }),
   );
@@ -439,6 +470,8 @@ class _EverythingCopyWithImpl<$R, $Out>
     uint32Value: data.get(#uint32Value, or: $value.uint32Value),
     uint64Value: data.get(#uint64Value, or: $value.uint64Value),
     uint8Value: data.get(#uint8Value, or: $value.uint8Value),
+    uriList: data.get(#uriList, or: $value.uriList),
+    uriValue: data.get(#uriValue, or: $value.uriValue),
     uuidValue: data.get(#uuidValue, or: $value.uuidValue),
   );
 

@@ -260,6 +260,40 @@ void main() {
     expect(ids.containsAll(walked), isTrue, reason: '$walked in $ids');
   });
 
+  // The `uri-*` scenarios of operations.json (OT-WIRE-420 to 422, design lock C18). `uri-round-trip` has a client
+  // subject and is walked through the generated client in
+  // open_transport_generator/test/generated_uri_scenarios_test.dart. The four others judge what a server answers to a
+  // request it reads; this library has no typed server (the session server hands the bytes to a handler), so they are
+  // classified out of scope, never passed by omission. The reason the generated reader gives for each, which decides
+  // the answer a typed server would give, is checked in the same generator test and is not a walk of the scenario.
+  test('every uri scenario of operations.json is walked or a classified server subject', () {
+    const walked = {'uri-round-trip'};
+    const serverOutOfScope = {
+      'uri-relative-reference',
+      'uri-with-a-space',
+      'uri-wrong-type',
+      'uri-null-in-a-non-nullable-member',
+    };
+    final document = jsonDecode(
+      File(
+        '${locateSpec(Directory.current).path}/conformance/scenarios/operations.json',
+      ).readAsStringSync(),
+    ) as Map<String, Object?>;
+    final subjects = {
+      for (final raw in document['scenarios']! as List<Object?>)
+        if ((raw! as Map<String, Object?>)['id']! as String case final id
+            when id.startsWith('uri-'))
+          id: (raw as Map<String, Object?>)['subject'],
+    };
+    expect(subjects.keys.toSet(), {...walked, ...serverOutOfScope});
+    for (final id in serverOutOfScope) {
+      expect(subjects[id], 'server', reason: id);
+    }
+    for (final id in walked) {
+      expect(subjects[id], isNot('server'), reason: id);
+    }
+  });
+
   test('idle-timeout-below-floor-refused', () {
     expect(
       () => SessionHarness.create(

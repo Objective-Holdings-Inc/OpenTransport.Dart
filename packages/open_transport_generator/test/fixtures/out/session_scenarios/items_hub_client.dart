@@ -13,6 +13,7 @@ import 'package:uuid/uuid_value.dart';
 
 import 'empty.dart';
 import 'item.dart';
+import 'link.dart';
 import 'session_scenarios_problem.dart';
 import 'tick.dart';
 
@@ -62,6 +63,18 @@ final class ItemsHubClient {
     await stream.write(FrameBytes.encode(SessionFrame.end));
     await stream.finish();
     return _readUnary(session, stream, _readItem);
+  }
+
+  Future<Link> link(Link request) async {
+    final stream = await session.openCall(const Open('v1/items/link', []));
+    await stream.write(
+      FrameBytes.encode(
+        SessionFrame(FrameType.message, _writeLink(session.codec, request)),
+      ),
+    );
+    await stream.write(FrameBytes.encode(SessionFrame.end));
+    await stream.finish();
+    return _readUnary(session, stream, _readLink);
   }
 
   Future<Empty> remove(UuidValue id) async {
@@ -285,6 +298,25 @@ Uint8List _writeItem(SessionCodecKind codec, Item value) {
   }
 }
 
+Uint8List _writeLink(SessionCodecKind codec, Link value) {
+  switch (codec) {
+    case SessionCodecKind.json:
+      final w = JsonWriter();
+      final reason = LinkCodec.writeJson(w, value);
+      if (reason != WireReason.none) {
+        throw StateError('Link did not encode: ${reason.code}');
+      }
+      return w.toBytes();
+    case SessionCodecKind.messagePack:
+      final w = MessagePackWriter();
+      final reason = LinkCodec.writeMessagePack(w, value);
+      if (reason != WireReason.none) {
+        throw StateError('Link did not encode: ${reason.code}');
+      }
+      return w.toBytes();
+  }
+}
+
 Uint8List _writeTick(SessionCodecKind codec, Tick value) {
   switch (codec) {
     case SessionCodecKind.json:
@@ -323,6 +355,17 @@ Item _readItem(SessionCodecKind codec, Uint8List bytes) {
     case SessionCodecKind.messagePack:
       return ItemCodec.readMessagePack(MessagePackReader(bytes)) ??
           (throw StateError('Item did not decode'));
+  }
+}
+
+Link _readLink(SessionCodecKind codec, Uint8List bytes) {
+  switch (codec) {
+    case SessionCodecKind.json:
+      return LinkCodec.readJson(JsonReader(bytes)) ??
+          (throw StateError('Link did not decode'));
+    case SessionCodecKind.messagePack:
+      return LinkCodec.readMessagePack(MessagePackReader(bytes)) ??
+          (throw StateError('Link did not decode'));
   }
 }
 

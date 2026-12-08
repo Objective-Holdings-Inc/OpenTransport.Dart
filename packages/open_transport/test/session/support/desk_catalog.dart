@@ -18,6 +18,12 @@ final class DeskCatalog implements OperationCatalog {
           const [],
         ),
         'v1/items': _op('v1/items', CallShape.unary, const [], const []),
+        'v1/items/link': _op(
+          'v1/items/link',
+          CallShape.unary,
+          const [],
+          const [],
+        ),
         'v1/items/client': _op(
           'v1/items/client',
           CallShape.clientChannel,

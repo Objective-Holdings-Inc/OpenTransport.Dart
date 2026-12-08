@@ -2,6 +2,18 @@
 
 ## 0.1.0
 
+- A `uri` kind (issue 55, spec commit 5728bc4, OT-WIRE-420 to 422, point P82, design lock C18): the reader accepts
+  the kind (27 leaf kinds), the generated type of a `uri` member, list item, map value or nullable is `UriValue` of
+  `package:open_transport`, and the generated codecs call `readUri` and `writeUri`. A `uri` as a map key, a path
+  parameter or a `clientDefault` is refused with the codes of `refusals.json` (`invalid-map-key.uri`,
+  `invalid-parameter-type.uri`, `client-default-ineligible.uri`; the test names them). `UriValue` is a reserved
+  generated-library name. The committed fixtures `rich` (`uriList`, `uriValue`) and `session_scenarios` (type `Link`,
+  `ItemsHubClient.link`) are regenerated. `uri-round-trip` of `operations.json` is walked in
+  `generated_uri_scenarios_test.dart` through the generated client on both transports and both codecs. The four
+  scenarios of a server subject are classified out of scope (this library has no typed server; `conformance_test.dart`
+  fails on a `uri-*` scenario that is not classified), and the same test file checks the reason the generated reader
+  gives for the request of each on both wires, which is not a walk of them.
+
 - Session-only hub operations (issue 54, spec commit b0c1f42, OT-CAT-061, `OpenTransport` design lock D1 amended, spec C17): a `unary`,
   `server-stream` or `client-stream` operation of a hub may list the session pair only. The reader refuses a
   non-duplex operation without `rest` only outside a hub, with the message of the shared validator ("outside a hub");

@@ -11,7 +11,7 @@ import 'text_safety.dart';
 const int _supportedMajor = 1;
 const int _supportedMinor = 0;
 
-/// The 26 scalar kinds and `json` (`catalog.md` section 5).
+/// The 27 leaf kinds (`catalog.md` section 5).
 const Set<String> catalogKinds = {
   'int8',
   'int16',
@@ -34,6 +34,7 @@ const Set<String> catalogKinds = {
   'string',
   'bytes',
   'uuid',
+  'uri',
   'datetime',
   'date',
   'time',

@@ -3,7 +3,7 @@
 The runtime package of [OpenTransport](https://github.com/Objective-Holdings-Inc/OpenTransport) for Dart
 and Flutter. Targets the Dart VM and dart2wasm.
 
-This release holds the strict value codecs: numbers, booleans, strings, bytes, uuids, dates and times, lists, maps,
+This release holds the strict value codecs: numbers, booleans, strings, bytes, uuids, uris, dates and times, lists, maps,
 nullables, and the object, union and `json` primitives that generated code calls, on MessagePack and JSON. A
 MessagePack object is an array of one item per member in position order and a union is `[case rank, members...]`;
 the JSON form keeps the member names in the same order.
@@ -35,6 +35,45 @@ The numeric core:
   `UuidValue` of `package:uuid`, as a member and as a map key: the reader returns the canonical lowercase value, and the
   writer writes the canonical lowercase text from the 128 bits whatever the case the value was built with. Decimals
   compare and hash by value (`1.50 == 1.5`); `sameDatum` is the identity of the bits.
+
+## `uri`
+
+A `uri` slot is a `UriValue`: the text as it is on the wire, beside the `dart:core` `Uri` built from it
+(`value.text`, `value.uri`). The wire form is the form of a string (a MessagePack `str`, a JSON string; no ext code).
+`UriValue.parse(text)` builds a value, and `reader.readUri()` and `writer.writeUri(value)` read and write it.
+
+Why a wrapper: `Uri.parse` accepts a space and normalizes (`HTTP://EXAMPLE.com/a%7e` becomes `http://example.com/a~`,
+a default port is dropped), so `Uri.toString()` is not the text that was read, and the wire has one form
+(OT-WIRE-422): the reader returns the text it read and the writer writes `value.text`, never `value.uri`. Equality is
+the equality of the text, byte for byte: `HTTP://Example.com` and `http://example.com` are two values, which is not what
+`Uri ==` says. The reader judges the text with the grammar of `number-text.md` section 9 before it builds the `Uri`;
+there is no lenient parse and no option.
+
+What the reader refuses (OT-WIRE-420, OT-WIRE-421), with the reason of each: a token that is not a string
+(`wrong-type`), a payload that is not UTF-8 (`invalid-utf8`), a text of more than 8,192 bytes (`too-long`, judged on the
+declared length before any byte of a MessagePack payload is read), and a text outside the grammar
+(`non-canonical-text`): not an absolute URI with an authority (`mailto:a@b`, `urn:isbn:1`, `/a/b`, the empty string), a
+scheme of one character or of more than 64, one of the schemes `data`, `file`, `mailto`, `net.pipe`, `news`, `uuid` and
+`vsmacros` in any case, a user name before the host, a host that is not a hostname or a bracketed IPv6 address, an empty
+or too large port, a space or any control character, non-ASCII, a `%` that is not followed by two hex digits. A JSON
+escape in the string is `non-canonical-text`. A `uri` is never a map key, a path parameter or a `clientDefault`.
+`UriValue.parse` throws a `WireException` with the reason a writer refuses the text for (`unpaired-surrogate`, then
+`too-long`, then `non-canonical-text`), so a `UriValue` can always be written.
+
+**The check is of syntax only; it does not say that a link is safe.** It accepts every other scheme, so
+`javascript://example.com/%0aalert(1)` is a `uri`; it accepts a host that other parsers read as an address (`127.1`,
+`0x7f.1`, `0`); it accepts `/x/%2e%2e/admin`, which several parsers read as `/admin`, and a percent-encoded NUL or line
+break. It refuses a user name (`https://good.example@evil.example/`). A program that opens, fetches or redirects to a
+value MUST allow-list after its own parse and never match the text by prefix:
+
+```dart
+final uri = value.uri; // the parse of value.text; judge this, not value.text
+final allowed =
+    (uri.scheme == 'https') && trustedHosts.contains(uri.host); // the scheme and the host of the parse
+```
+
+The same rule is how this package judges an address it is given (`BaseAddress.resolve`: scheme, host and no user
+information); the full statement is OT-WIRE-420 of the specification.
 
 The address of a service is injected, never defaulted: `BaseAddress.resolve` in `package:open_transport/session.dart`
 takes an explicit `Uri`, else the environment value `OT_BASE_ADDRESS`, else the configuration value

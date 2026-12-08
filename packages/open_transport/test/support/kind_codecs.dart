@@ -104,6 +104,15 @@ final class KindCodec {
   }
 }
 
+/// The text of a `string` or `uri` vector value: `text`, or the UTF-16 code units of `utf16` in hex (a text that
+/// holds an unpaired surrogate has no UTF-8 form to put in the file).
+String _textOf(Map<String, Object?> v) => v.containsKey('utf16')
+    ? String.fromCharCodes([
+        for (var i = 0; i < (v['utf16']! as String).length; i += 4)
+          int.parse((v['utf16']! as String).substring(i, i + 4), radix: 16),
+      ])
+    : v['text']! as String;
+
 BigInt _int(Map<String, Object?> value) =>
     BigInt.parse(value['int']! as String);
 
@@ -181,12 +190,7 @@ final Map<String, KindCodec> _codecs = {
     readJson: (r) => r.readBoolean(),
   ),
   'string': KindCodec(
-    parse: (v) => v.containsKey('utf16')
-        ? String.fromCharCodes([
-            for (var i = 0; i < (v['utf16']! as String).length; i += 4)
-              int.parse((v['utf16']! as String).substring(i, i + 4), radix: 16),
-          ])
-        : v['text']! as String,
+    parse: _textOf,
     writeMsgPack: (w, v) => w.writeString(v as String),
     readMsgPack: (r) => r.readString(),
     writeJson: (w, v) => w.writeString(v as String),
@@ -212,6 +216,19 @@ final Map<String, KindCodec> _codecs = {
     readMsgPack: (r) => r.readUuid(),
     writeJson: (w, v) => w.writeUuid(v as UuidValue),
     readJson: (r) => r.readUuid(),
+  ),
+  'uri': KindCodec(
+    parse: (v) => UriValue.parse(_textOf(v)),
+    writeMsgPack: (w, v) {
+      w.writeUri(v as UriValue);
+      return WireReason.none;
+    },
+    readMsgPack: (r) => r.readUri(),
+    writeJson: (w, v) {
+      w.writeUri(v as UriValue);
+      return WireReason.none;
+    },
+    readJson: (r) => r.readUri(),
   ),
   'date': KindCodec(
     parse: (v) => LocalDate.parse(v['text']! as String),

@@ -19,6 +19,7 @@ import 'map_key_order.dart';
 import 'offset_date_time.dart';
 import 'uint128.dart';
 import 'uint64.dart';
+import 'uri_value.dart';
 import 'utf8_text.dart';
 import 'uuid_text.dart';
 import 'wire_reason.dart';
@@ -212,6 +213,21 @@ final class JsonReader {
     return isCanonicalUuidText(_input, _textStart, _textEnd)
         ? UuidValue.raw(String.fromCharCodes(_input, _textStart, _textEnd))
         : _fail(WireReason.nonCanonicalText);
+  }
+
+  /// Reads a uri: a string (OT-WIRE-420) that holds the text of an absolute URI with an authority, as the
+  /// [UriValue] that holds that text. The first fault in the bytes of the string decides (OT-WIRE-421): then an
+  /// escape of any kind is `non-canonical-text`, a text of more than 8,192 bytes is `too-long`, and a text
+  /// outside the grammar is `non-canonical-text`.
+  UriValue? readUri() {
+    if (!_scanPlainText()) {
+      return null;
+    }
+    if (_textEnd - _textStart > maxUriTextBytes) {
+      return _fail(WireReason.tooLong);
+    }
+    return uriValueOfText(decodeUtf8(_input, _textStart, _textEnd)) ??
+        _fail(WireReason.nonCanonicalText);
   }
 
   /// Reads a date: `yyyy-MM-dd` (OT-WIRE-412).

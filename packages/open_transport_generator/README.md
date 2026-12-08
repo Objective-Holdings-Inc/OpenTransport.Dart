@@ -74,6 +74,7 @@ because a Dart `sealed` class and its subtypes must be in one library.
 | `enum` | a Dart `enum`; its integer lives in the codec |
 | `enum` with `flags` | an extension type over `int`: a complete immutable bit-set value type (see below) |
 | `uuid` | `UuidValue` of `package:uuid`, everywhere: member, list element, map key and value, type argument |
+| `uri` | `UriValue` of `package:open_transport`: the wire text beside a `dart:core` `Uri`, equal when the texts are equal (OT-WIRE-422); never a map key, a path parameter or a `clientDefault` (the reader refuses them with `invalid-map-key`, `invalid-parameter-type` and `client-default-ineligible`) |
 | `list`, `map`, `nullable` | `List<T>`, `Map<String, V>` or `Map<UuidValue, V>`, `T?`; held unmodifiable, all the way down |
 | `bytes` | `Uint8List`, held as an unmodifiable view of a copy |
 | `json` | the `JsonValue` tree of `package:open_transport` |
@@ -230,6 +231,8 @@ What changes at a call site:
 - Every constructor parameter is `required`, a nullable one included, except a member whose catalog entry carries
   `clientDefault` (OT-CAT-110): that parameter is named and defaults to the constant. The writer still writes the
   member; a reader still refuses a frame that omits it. A member without the key stays required.
+- A URL or URI that was a `String` or a `Uri` is a `UriValue` (`UriValue.parse('https://example.com/')`): `value.text` is what is on
+  the wire and `value.uri` is the `Uri` for a program's own allow-list; the codec checks syntax only (OT-WIRE-420).
 - An id that was a `String` is a `UuidValue` (`UuidValue.fromString('...')`); a map keyed by a uuid is a `Map<UuidValue, V>`.
 - A date is an `OffsetDateTime`, `LocalDate` or `LocalTime`, a duration a `Duration`, money a `Decimal128`, a 64-bit unsigned
   integer a `Uint64`, and a `json` value a `JsonValue`; none of them is a `DateTime`, a `double` or a `dynamic`.

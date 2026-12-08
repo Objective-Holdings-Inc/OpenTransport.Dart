@@ -121,6 +121,7 @@ const Set<String> generatedLibraryNames = {
   'Uint32SlotValue',
   'Uint64SlotValue',
   'Uint8SlotValue',
+  'UriValue',
   'UuidSlotValue',
   'WireDuration',
   'WireEnums',

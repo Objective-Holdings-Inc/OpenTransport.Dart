@@ -15,6 +15,7 @@ export 'desk_client.dart';
 export 'empty.dart';
 export 'item.dart';
 export 'items_hub_client.dart';
+export 'link.dart';
 export 'local_hub_client.dart';
 export 'public_hub_client.dart';
 export 'session_scenarios_problem.dart';

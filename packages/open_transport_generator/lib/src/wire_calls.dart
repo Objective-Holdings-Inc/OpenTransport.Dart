@@ -51,6 +51,7 @@ const Map<String, String> dartKindTypes = {
   'string': 'String',
   'bytes': 'Uint8List',
   'uuid': 'UuidValue',
+  'uri': 'UriValue',
   'datetime': 'OffsetDateTime',
   'date': 'LocalDate',
   'time': 'LocalTime',

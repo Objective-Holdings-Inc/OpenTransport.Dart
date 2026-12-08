@@ -25,6 +25,7 @@ const List<(String, String?)> _slots = [
   ('string', null),
   ('bytes', null),
   ('uuid', null),
+  ('uri', null),
   ('date', null),
   ('time', null),
   ('datetime', null),
@@ -45,6 +46,7 @@ const Map<String, String> _alphabets = {
   'string': 'ab\\"/ubfnrt0189\u0001\u001fé',
   'bytes': 'QUJDQQ==AB+/-_= "',
   'uuid': '0123456789abcdefABCDEF-" ',
+  'uri': 'ab:/?#@[]%1.-\\"é ',
   'date': '0123456789-"',
   'time': '0123456789:."',
   'datetime': '0123456789-:.TZtz+"',
@@ -59,6 +61,7 @@ const Map<String, String> _alphabets = {
 const Set<String> _hopeless = {
   'boolean',
   'uuid',
+  'uri',
   'date',
   'time',
   'datetime',

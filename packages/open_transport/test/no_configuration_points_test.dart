@@ -150,6 +150,7 @@ void main() {
       'OffsetDateTimeToDart',
       'Uint128',
       'Uint64',
+      'UriValue',
       'WireDuration',
       'WireEnums',
       'WireException',

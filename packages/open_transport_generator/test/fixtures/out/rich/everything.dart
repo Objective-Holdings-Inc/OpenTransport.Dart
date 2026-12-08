@@ -50,9 +50,12 @@ final class Everything with EverythingMappable {
     required this.uint32Value,
     required this.uint64Value,
     required this.uint8Value,
+    required List<UriValue> uriList,
+    required this.uriValue,
     required this.uuidValue,
   }) : bytesValue = Uint8List.fromList(bytesValue).asUnmodifiableView(),
-       jsonList = List<JsonValue>.unmodifiable(jsonList);
+       jsonList = List<JsonValue>.unmodifiable(jsonList),
+       uriList = List<UriValue>.unmodifiable(uriList);
 
   /// Wire member `binary128Value`, position 0.
   @MappableField(hook: SerializationRefused())
@@ -162,7 +165,15 @@ final class Everything with EverythingMappable {
   @MappableField(hook: SerializationRefused())
   final int uint8Value;
 
-  /// Wire member `uuidValue`, position 27.
+  /// Wire member `uriList`, position 27.
+  @MappableField(hook: SerializationRefused())
+  final List<UriValue> uriList;
+
+  /// Wire member `uriValue`, position 28.
+  @MappableField(hook: SerializationRefused())
+  final UriValue uriValue;
+
+  /// Wire member `uuidValue`, position 29.
   @MappableField(hook: SerializationRefused())
   final UuidValue uuidValue;
 }
@@ -197,10 +208,12 @@ abstract final class EverythingCodec {
     'uint32Value',
     'uint64Value',
     'uint8Value',
+    'uriList',
+    'uriValue',
     'uuidValue',
   ];
 
-  /// Writes [value] as a JSON object of its 28 members in position order. Returns the reason of the first refusal.
+  /// Writes [value] as a JSON object of its 30 members in position order. Returns the reason of the first refusal.
   static WireReason writeJson(JsonWriter w, Everything value) {
     var reason = w.writeObjectStart();
     if (reason != WireReason.none) {
@@ -397,6 +410,19 @@ abstract final class EverythingCodec {
     if (reason != WireReason.none) {
       return reason;
     }
+    reason = w.writeMemberName('uriList');
+    if (reason != WireReason.none) {
+      return reason;
+    }
+    reason = _writeJson1(w, value.uriList);
+    if (reason != WireReason.none) {
+      return reason;
+    }
+    reason = w.writeMemberName('uriValue');
+    if (reason != WireReason.none) {
+      return reason;
+    }
+    w.writeUri(value.uriValue);
     reason = w.writeMemberName('uuidValue');
     if (reason != WireReason.none) {
       return reason;
@@ -609,8 +635,22 @@ abstract final class EverythingCodec {
     if (!r.readMemberName(_names, 27)) {
       return null;
     }
-    final m27 = r.readUuid();
+    final m27 = _readJson1(r);
     if (m27 == null) {
+      return null;
+    }
+    if (!r.readMemberName(_names, 28)) {
+      return null;
+    }
+    final m28 = r.readUri();
+    if (m28 == null) {
+      return null;
+    }
+    if (!r.readMemberName(_names, 29)) {
+      return null;
+    }
+    final m29 = r.readUuid();
+    if (m29 == null) {
       return null;
     }
     if (!r.endObject(_names)) {
@@ -644,13 +684,15 @@ abstract final class EverythingCodec {
       uint32Value: m24,
       uint64Value: m25,
       uint8Value: m26,
-      uuidValue: m27,
+      uriList: m27,
+      uriValue: m28,
+      uuidValue: m29,
     );
   }
 
-  /// Writes [value] as a MessagePack array of its 28 members in position order. Returns the reason of the first refusal.
+  /// Writes [value] as a MessagePack array of its 30 members in position order. Returns the reason of the first refusal.
   static WireReason writeMessagePack(MessagePackWriter w, Everything value) {
-    var reason = w.writeArrayHeader(28);
+    var reason = w.writeArrayHeader(30);
     if (reason != WireReason.none) {
       return reason;
     }
@@ -740,6 +782,11 @@ abstract final class EverythingCodec {
     if (reason != WireReason.none) {
       return reason;
     }
+    reason = _writeMessagePack1(w, value.uriList);
+    if (reason != WireReason.none) {
+      return reason;
+    }
+    w.writeUri(value.uriValue);
     reason = w.writeUuid(value.uuidValue);
     if (reason != WireReason.none) {
       return reason;
@@ -750,7 +797,7 @@ abstract final class EverythingCodec {
 
   /// Reads a `Everything` from MessagePack; null after a refusal, with the reason on the reader.
   static Everything? readMessagePack(MessagePackReader r) {
-    if (!r.beginObject(28)) {
+    if (!r.beginObject(30)) {
       return null;
     }
     final m0 = r.readBinary128();
@@ -864,8 +911,16 @@ abstract final class EverythingCodec {
     if (m26 == null) {
       return null;
     }
-    final m27 = r.readUuid();
+    final m27 = _readMessagePack1(r);
     if (m27 == null) {
+      return null;
+    }
+    final m28 = r.readUri();
+    if (m28 == null) {
+      return null;
+    }
+    final m29 = r.readUuid();
+    if (m29 == null) {
       return null;
     }
     r.endContainer();
@@ -897,12 +952,15 @@ abstract final class EverythingCodec {
       uint32Value: m24,
       uint64Value: m25,
       uint8Value: m26,
-      uuidValue: m27,
+      uriList: m27,
+      uriValue: m28,
+      uuidValue: m29,
     );
   }
 }
 
 typedef _C0 = List<JsonValue>;
+typedef _C1 = List<UriValue>;
 
 /// Writes a `list<json>`.
 WireReason _writeJson0(JsonWriter w, _C0 v) {
@@ -966,6 +1024,67 @@ _C0? _readMessagePack0(MessagePackReader r) {
   final items = <JsonValue>[];
   for (var i = 0; i < count; i++) {
     final item = r.readJsonValue();
+    if (item == null) {
+      return null;
+    }
+    items.add(item);
+  }
+  r.endContainer();
+  return items;
+}
+
+/// Writes a `list<uri>`.
+WireReason _writeJson1(JsonWriter w, _C1 v) {
+  final reason = w.writeArrayStart();
+  if (reason != WireReason.none) {
+    return reason;
+  }
+  v.forEach(w.writeUri);
+  w.writeArrayEnd();
+  return WireReason.none;
+}
+
+/// Reads a `list<uri>`.
+_C1? _readJson1(JsonReader r) {
+  var more = r.readArrayStart();
+  if (more == null) {
+    return null;
+  }
+  final items = <UriValue>[];
+  while (more!) {
+    final item = r.readUri();
+    if (item == null) {
+      return null;
+    }
+    items.add(item);
+    more = r.readArrayNext();
+    if (more == null) {
+      return null;
+    }
+  }
+  return items;
+}
+
+/// Writes a `list<uri>`.
+WireReason _writeMessagePack1(MessagePackWriter w, _C1 v) {
+  final reason = w.writeArrayHeader(v.length);
+  if (reason != WireReason.none) {
+    return reason;
+  }
+  v.forEach(w.writeUri);
+  w.endContainer();
+  return WireReason.none;
+}
+
+/// Reads a `list<uri>`.
+_C1? _readMessagePack1(MessagePackReader r) {
+  final count = r.readArrayHeader();
+  if (count == null) {
+    return null;
+  }
+  final items = <UriValue>[];
+  for (var i = 0; i < count; i++) {
+    final item = r.readUri();
     if (item == null) {
       return null;
     }

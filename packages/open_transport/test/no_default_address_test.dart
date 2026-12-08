@@ -30,6 +30,10 @@ const Map<String, ({String reason, Set<String>? kinds})> _allowed = {
     reason: 'the rule that `ws` is accepted only for a loopback host names `localhost` and `127.0.0.0/8`',
     kinds: {'a localhost name', 'an IPv4 loopback or wildcard address'},
   ),
+  'packages/open_transport/test/uri_value_test.dart': (
+    reason: 'the samples of the `uri` grammar: a text with a port is a text of the grammar (OT-WIRE-420), and a port in a sample is the proof that a default port is kept, never an address this library uses',
+    kinds: {'a fixed port in a URL'},
+  ),
   'packages/open_transport/test/session/base_address_test.dart': (
     reason: 'the samples of the loopback rule: ws to a loopback host, and ws to hosts that only look like one',
     kinds: {
@@ -187,7 +191,10 @@ Iterable<File> _files(Directory root) sync* {
         continue;
       }
       final parts = entity.path.split('/');
-      if (parts.any(skipped.contains) ||
+      // `tool/embed_vectors.dart` stages a git-ignored copy of the spec's files for the browser run: they are the
+      // spec's texts, not this repository's, and a vector file names ports and hosts as data.
+      if (entity.path.contains('/test/generated/spec/') ||
+          parts.any(skipped.contains) ||
           !extensions.any(entity.path.endsWith)) {
         continue;
       }
