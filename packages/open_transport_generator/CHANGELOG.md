@@ -2,6 +2,12 @@
 
 ## 0.1.0
 
+- The duplex-hub fixture models `authorizeUrl` as a `uri` member (issue 57, spec commit a60e383, OT-WIRE-420): the
+  generated member of `AccountAuthorize` is a `UriValue`, written with `writeUri` and read with `readUri` on both
+  wires. The committed `duplex_hub` fixture is regenerated with `tool/regenerate_fixtures.dart` (the class and its
+  mapper part), and `generated_duplex_hub_test.dart` sends a `UriValue` through the generated client. No generator
+  change: the `uri` kind of issue 55 already emitted it.
+
 - A `uri` kind (issue 55, spec commit 5728bc4, OT-WIRE-420 to 422, point P82, design lock C18): the reader accepts
   the kind (27 leaf kinds), the generated type of a `uri` member, list item, map value or nullable is `UriValue` of
   `package:open_transport`, and the generated codecs call `readUri` and `writeUri`. A `uri` as a map key, a path

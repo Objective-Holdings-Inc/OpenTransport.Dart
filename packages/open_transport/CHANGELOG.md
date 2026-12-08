@@ -2,6 +2,10 @@
 
 ## 0.1.0
 
+- Spec commit a60e383 (issue 57): the duplex-hub fixture of the specification models `authorizeUrl` as a `uri` member;
+  no runtime change, the `uri` kind of issue 55 already covers it. The vectors are unchanged between 5728bc4 and
+  a60e383.
+
 - A `uri` kind (issue 55, spec commit 5728bc4, OT-WIRE-420 to 422, point P82, design lock C18): `UriValue`, the wire
   text beside a `dart:core` `Uri`, with `readUri` and `writeUri` on both readers and writers. The wire form is the form
   of a `string`; the reader judges the narrowed RFC 3986 grammar of `number-text.md` section 9 (an absolute URI with

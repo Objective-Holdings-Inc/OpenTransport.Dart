@@ -31,7 +31,7 @@ final class AccountAuthorize extends AccountStreamMessage
 
   /// Wire member `authorizeUrl`, position 1.
   @MappableField(hook: SerializationRefused())
-  final String authorizeUrl;
+  final UriValue authorizeUrl;
 }
 
 /// The strict JSON and MessagePack codecs of [AccountAuthorize].
@@ -53,11 +53,9 @@ abstract final class AccountAuthorizeCodec {
     if (reason != WireReason.none) {
       return reason;
     }
-    reason = w.writeString(value.authorizeUrl);
-    if (reason != WireReason.none) {
-      return reason;
-    }
-    w.writeObjectEnd();
+    w
+      ..writeUri(value.authorizeUrl)
+      ..writeObjectEnd();
     return WireReason.none;
   }
 
@@ -79,7 +77,7 @@ abstract final class AccountAuthorizeCodec {
     if (!r.readMemberName(_names, 1)) {
       return null;
     }
-    final m1 = r.readString();
+    final m1 = r.readUri();
     if (m1 == null) {
       return null;
     }
@@ -108,11 +106,9 @@ abstract final class AccountAuthorizeCodec {
     if (reason != WireReason.none) {
       return reason;
     }
-    reason = w.writeString(value.authorizeUrl);
-    if (reason != WireReason.none) {
-      return reason;
-    }
-    w.endContainer();
+    w
+      ..writeUri(value.authorizeUrl)
+      ..endContainer();
     return WireReason.none;
   }
 
@@ -133,7 +129,7 @@ abstract final class AccountAuthorizeCodec {
     if (m0 == null) {
       return null;
     }
-    final m1 = r.readString();
+    final m1 = r.readUri();
     if (m1 == null) {
       return null;
     }

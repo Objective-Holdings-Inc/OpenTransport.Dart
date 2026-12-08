@@ -53,7 +53,10 @@ final List<AccountStreamMessage> everyCase = [
       ),
     ],
   ),
-  AccountAuthorize(accountId: secondId, authorizeUrl: 'https://idp.example/a'),
+  AccountAuthorize(
+    accountId: secondId,
+    authorizeUrl: UriValue.parse('https://idp.example/a'),
+  ),
   const AccountRefused(accountId: null, reason: 'no such kind'),
   AccountRefused(accountId: firstId, reason: 'already connected'),
 ];

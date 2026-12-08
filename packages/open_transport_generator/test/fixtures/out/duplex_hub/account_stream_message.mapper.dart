@@ -29,8 +29,8 @@ class AccountAuthorizeMapper extends ClassMapperBase<AccountAuthorize> {
     _$accountId,
     hook: SerializationRefused(),
   );
-  static String _$authorizeUrl(AccountAuthorize v) => v.authorizeUrl;
-  static const Field<AccountAuthorize, String> _f$authorizeUrl = Field(
+  static UriValue _$authorizeUrl(AccountAuthorize v) => v.authorizeUrl;
+  static const Field<AccountAuthorize, UriValue> _f$authorizeUrl = Field(
     'authorizeUrl',
     _$authorizeUrl,
     hook: SerializationRefused(),
@@ -99,7 +99,7 @@ extension AccountAuthorizeValueCopy<$R, $Out>
 abstract class AccountAuthorizeCopyWith<$R, $In extends AccountAuthorize, $Out>
     implements AccountStreamMessageCopyWith<$R, $In, $Out> {
   @override
-  $R call({UuidValue? accountId, String? authorizeUrl});
+  $R call({UuidValue? accountId, UriValue? authorizeUrl});
   AccountAuthorizeCopyWith<$R2, $In, $Out2> $chain<$R2, $Out2>(
     Then<$Out2, $R2> t,
   );
@@ -114,7 +114,7 @@ class _AccountAuthorizeCopyWithImpl<$R, $Out>
   late final ClassMapperBase<AccountAuthorize> $mapper =
       AccountAuthorizeMapper.ensureInitialized();
   @override
-  $R call({UuidValue? accountId, String? authorizeUrl}) => $apply(
+  $R call({UuidValue? accountId, UriValue? authorizeUrl}) => $apply(
     FieldCopyWithData({
       if (accountId != null) #accountId: accountId,
       if (authorizeUrl != null) #authorizeUrl: authorizeUrl,
