@@ -5,7 +5,7 @@ strict, hard-coded serialization (MessagePack and JSON), the session layer of `s
 an abstract duplex transport, and, in later slices, the native binding and the generator output.
 Targets the Dart VM and dart2wasm.
 
-Status: **pre-alpha, private**. Nothing is published.
+Status: **pre-release**. The source is public under the MIT license; no package is published yet. Packages are published by the release process in [docs/release.md](docs/release.md).
 
 ## Layout
 
