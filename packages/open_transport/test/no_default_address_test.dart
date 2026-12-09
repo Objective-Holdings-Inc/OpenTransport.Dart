@@ -17,6 +17,7 @@ library;
 
 import 'dart:io';
 
+import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
 /// Files that may name a forbidden token, each with the reason and the kinds it may name (null:
@@ -134,7 +135,7 @@ void main() {
       final problems = <String>[];
       var scanned = 0;
       for (final file in _files(root)) {
-        final relative = file.path.substring(root.path.length + 1);
+        final relative = _relativeKey(root, file);
         // An allowed file may name only the kinds of its entry; null allows every kind.
         final allowed = _allowed[relative];
         if (allowed != null && allowed.kinds == null) {
@@ -159,8 +160,9 @@ void main() {
 
 Directory _workspaceRoot() {
   var directory = Directory.current.absolute;
-  while (!File('${directory.path}/packages/open_transport/pubspec.yaml')
-      .existsSync()) {
+  while (!File(
+    p.join(directory.path, 'packages', 'open_transport', 'pubspec.yaml'),
+  ).existsSync()) {
     final parent = directory.parent;
     if (parent.path == directory.path) {
       fail(
@@ -182,7 +184,7 @@ Iterable<File> _files(Directory root) sync* {
     }
   }
   for (final base in ['packages', 'docs']) {
-    final directory = Directory('${root.path}/$base');
+    final directory = Directory(p.join(root.path, base));
     for (final entity in directory.listSync(
       recursive: true,
       followLinks: false,
@@ -190,15 +192,20 @@ Iterable<File> _files(Directory root) sync* {
       if (entity is! File) {
         continue;
       }
-      final parts = entity.path.split('/');
+      final relative = _relativeKey(root, entity);
       // `tool/embed_vectors.dart` stages a git-ignored copy of the spec's files for the browser run: they are the
       // spec's texts, not this repository's, and a vector file names ports and hosts as data.
-      if (entity.path.contains('/test/generated/spec/') ||
-          parts.any(skipped.contains) ||
-          !extensions.any(entity.path.endsWith)) {
+      if (relative.contains('/test/generated/spec/') ||
+          relative.split('/').any(skipped.contains) ||
+          !extensions.any(relative.endsWith)) {
         continue;
       }
       yield entity;
     }
   }
 }
+
+/// The path of [file] below [root] with `/` between the segments on every platform, the form of the keys
+/// of `_allowed` and of the reported findings.
+String _relativeKey(Directory root, File file) =>
+    p.posix.joinAll(p.split(p.relative(file.path, from: root.path)));

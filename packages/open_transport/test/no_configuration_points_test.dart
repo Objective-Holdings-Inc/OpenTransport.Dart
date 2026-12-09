@@ -4,12 +4,11 @@
 @TestOn('vm')
 library;
 
-import 'dart:io';
-
 import 'package:analyzer/dart/analysis/analysis_context_collection.dart';
 import 'package:analyzer/dart/analysis/results.dart';
 import 'package:analyzer/dart/element/element.dart';
 import 'package:analyzer/dart/element/type.dart';
+import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
 /// Words that name a configuration point; no public name may contain one.
@@ -29,7 +28,9 @@ const List<String> _banned = [
 ];
 
 Future<LibraryElement> _publicLibrary() async {
-  final path = File('lib/open_transport.dart').absolute.path;
+  // The analyzer accepts only an absolute, normalized path; `absolute` alone joins with the platform
+  // separator and a `/` of the literal, which Windows leaves mixed.
+  final path = p.normalize(p.absolute('lib', 'open_transport.dart'));
   final collection = AnalysisContextCollection(includedPaths: [path]);
   final result = await collection
       .contextFor(path)
