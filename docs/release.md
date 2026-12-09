@@ -17,9 +17,8 @@ hook never reach an archive.
 ## Where things stand
 
 The Dart release line is `0.2.0`: betas `0.2.0-beta.N`, then `0.2.0`. The `VERSION` file holds it and every script
-reads it from there. `open_transport` 0.1.0 is also on pub.dev (an early upload, 2026-12-08T14:25:44Z, with no
-publisher; the owner retracts it, see the first publish). A version number is never reused, even after a
-retraction, so `0.1.0` stays taken for `open_transport` and the release line starts above it. The other three
+reads it from there. `open_transport` 0.1.0 is also on pub.dev (an early upload, 2026-12-08T14:25:44Z; it is retracted and
+owned by the publisher `objective.holdings`). A version number is never reused, even after a retraction, so `0.1.0` stays taken for `open_transport` and the release line starts above it. The other three
 packages are not on pub.dev. NuGet versions are independent of these.
 
 ## Versions
@@ -113,43 +112,29 @@ Scripts/package_release.sh 0.2.0-beta.1
 
 It prints `Package has 0 warnings.` once per package and exits 0. A warning fails it.
 
-## Settings only the owner can make
+## Why the settings are what they are
 
-On GitHub, once the repository is public:
+The repository is public, Actions are on, the default workflow token is read-only and the rulesets below exist. The steps
+of [The first publish is by hand](#the-first-publish-is-by-hand) make the rest.
 
-- Environment `pub-publish`
-  (<https://github.com/Objective-Holdings-Inc/OpenTransport.Dart/settings/environments>): required reviewers are
-  the owner only; turn off "Allow administrators to bypass configured protection rules" (otherwise any
-  administrator publishes with no review); Deployment branches and tags: "Selected branches and tags" with one
-  rule, ref type Tag, pattern `v*`. Leave "Prevent self-review" off while the owner is the only reviewer (it
-  could leave a run nobody may approve); turn it on with a second reviewer.
-- A tag ruleset on `v*` (<https://github.com/Objective-Holdings-Inc/OpenTransport.Dart/settings/rules>) with
-  "Restrict updates", "Restrict deletions" and "Block force pushes": a published tag never moves. Do not turn on
-  "Restrict creations": the job `tag` creates tags with the workflow token, and GitHub's documentation of ruleset
-  bypass actors (roles, teams, GitHub Apps, Dependabot) does not say that the workflow token can bypass, so the
-  cut would be refused (untested; read the current rules page before trying). Creation is not what protects the
-  registry: the approval of the environment is (next section). A person with write access can also skip
-  `release.yml` and push a tag themselves, which ends in the same approval. If a creation restriction is wanted
-  later, the `tag` job needs a credential that can bypass it, which is a stored secret; that is a decision to
-  take then.
-- Branch protection on `main`, `beta` and `production` (the same settings page, Rules): no force-push, no
-  deletion, and a pull request required on `beta` and `production`, so that what is cut was reviewed.
-- Actions on (<https://github.com/Objective-Holdings-Inc/OpenTransport.Dart/settings/actions>), with the default
-  workflow token read-only.
-- The spec repository `OpenTransport` public before the first run: the workflows clone it with no credential.
-
-On pub.dev, for each of the four packages, in its Admin tab
-(<https://pub.dev/packages/open_transport/admin>, <https://pub.dev/packages/open_transport_generator/admin>,
-<https://pub.dev/packages/open_transport_web/admin>, <https://pub.dev/packages/open_transport_websocket/admin>;
-names as in the registry's documentation and server code, read on 2026-12-08; where a screen differs, stop and
-read the screen):
-
-- Publisher: `objective.holdings` (<https://pub.dev/publishers/objective.holdings>; created at
-  <https://pub.dev/create-publisher> with a domain proof). Moving a package to it is a transfer, irreversible.
-- Automated publishing, enable publishing from GitHub Actions: repository
-  `Objective-Holdings-Inc/OpenTransport.Dart`; tag pattern `v{{version}}` (the same for all four); enable only the
-  `workflow_dispatch` event and leave `push` off (nothing publishes on a push; enabling it only lets more runs
-  obtain a token); require a GitHub Actions environment: `pub-publish`.
+- Environment `pub-publish`: the owner is the only required reviewer; "Allow administrators to bypass configured
+  protection rules" is off (otherwise any administrator publishes with no review); Deployment branches and tags is
+  "Selected branches and tags" with one rule, ref type Tag, pattern `v*`. "Prevent self-review" stays off while the
+  owner is the only reviewer (it could leave a run nobody may approve); turn it on with a second reviewer.
+- The rulesets `protect-main-beta-production` (no deletion, no force push) and `protect-version-tags` (`v*`: no
+  update, no deletion, no force push) mean a published tag never moves. "Restrict creations" is not on: the job `tag`
+  creates tags with the workflow token, and GitHub's documentation of ruleset bypass actors (roles, teams, GitHub
+  Apps, Dependabot) does not say that the workflow token can bypass, so the cut would be refused (untested; read the
+  current rules page before trying). Creation is not what protects the registry: the approval of the environment is
+  (next section). A person with write access can also skip `release.yml` and push a tag themselves, which ends in the
+  same approval. If a creation restriction is wanted later, the `tag` job needs a credential that can bypass it, which
+  is a stored secret; that is a decision to take then.
+  The rulesets do not require a pull request on `beta` and `production`: with one maintainer the approval click is the
+  gate; add that rule when a second person gets write access, because a push to `beta` starts a cut.
+- pub.dev, automated publishing: only the `workflow_dispatch` event is enabled and `push` is off (nothing publishes on
+  a push; enabling it only lets more runs obtain a token). The tag pattern is `v{{version}}` and is the same for all
+  four packages, so one tag and one approval publish the four.
+- The spec repository `OpenTransport` is public: the workflows clone it with no credential.
 
 ## The approver checklist
 
@@ -171,61 +156,73 @@ Anything else: reject, and look at who can push tags, branches and workflows.
 
 ## The first publish is by hand
 
-The owner publishes the first version of each new package by hand from a machine of their own; no agent logs in
-to pub.dev. pub.dev can switch on automated publishing only for a package that exists, and the `pub` command
-cannot publish a new package to a verified publisher: a new package is uploaded under the Google account of whoever
-is logged in, then transferred. `open_transport` is already on pub.dev, so it is only retracted at 0.1.0 and
-transferred.
+The owner publishes the first version of each new package by hand from a machine of their own; no agent logs in to
+pub.dev. pub.dev can switch on automated publishing only for a package that exists, and the `pub` command cannot
+publish a new package to a verified publisher: a new package is uploaded under the Google account of whoever is
+logged in, then transferred. `open_transport` is already on pub.dev, retracted at 0.1.0 and owned by the publisher
+`objective.holdings`, so only the other three are transferred. Where a pub.dev screen differs from a step, stop and
+read the screen.
 
-Do these in order. Do not push to `beta` or `production` before step 6: a push there cuts a release, tags the
+The machine needs `git`, a browser for the Google sign-in and the Dart SDK 3.14 (the version the workflows pin).
+Do the steps in order. Do not push to `beta` or `production` before step 19: a push there cuts a release, tags the
 version and asks for an approval that the registry would refuse for a package that does not exist yet (and the tag
-would then exist at the wrong commit). `main` already holds `VERSION` 0.2.0.
+would then exist at the wrong commit). `main` already holds `VERSION` 0.2.0, so the first version is
+`0.2.0-beta.1`. Every `dart pub publish` prints the file list and asks to confirm: answer `y` only when the list holds
+`lib`, the README, the CHANGELOG, the LICENSE and the pubspec (and `bin` for the generator) and no `test`. The first
+one opens a browser to sign in to Google: that account must be an uploader of `open_transport` and an admin of the
+publisher. `Scripts/package_release.sh` prints `Package has 0 warnings.` four times. It commits the version change
+locally on top of the cloned commit and pushes nothing; the cut in step 19 pushes the cloned commit, and the workflow
+sets the same version on it again. Run step 10 even if a publish failed and you stop: it removes the stored login, so no
+later process on the machine can upload with it. Do not run `git fetch` or `git pull` in the clone: the guard of step 19
+refuses a clone whose `origin/main` moved.
 
-1. Retract `open_transport` 0.1.0 (within seven days of 2026-12-08): <https://pub.dev/packages/open_transport/admin>,
-   the section for recent versions, Retract. The number stays taken; `0.2.0` is the release line.
-2. Transfer `open_transport` to the publisher on the same page: Publisher, type `objective.holdings`, Transfer to
-   Publisher. The publisher is at <https://pub.dev/publishers/objective.holdings>.
-3. On GitHub, switch on Actions and make the settings above (the environment and the rules need the public
-   repository), then run `release.yml` in dry-run mode on `main`
-   (<https://github.com/Objective-Holdings-Inc/OpenTransport.Dart/actions/workflows/release.yml>, Run workflow,
-   mode `dry-run`) and read its result.
-4. From a clean clone of `main`, on your machine, publish all four at `0.2.0-beta.1`, in this order
-   (`open_transport` first: the registry needs the package a dependency names). Write the commit it prints
-   next to `sha=` down; you need it again in step 6.
+1. Open <https://github.com/Objective-Holdings-Inc/OpenTransport.Dart/settings/environments>, open `pub-publish`, clear
+   "Allow administrators to bypass configured protection rules", Save protection rules.
+2. In the same environment, check that Required reviewers lists only the owner.
+3. In the same environment, check that Deployment branches and tags has one rule, ref type Tag, pattern `v*`.
+4. `dart --version` (it must print 3.14).
+5. In a terminal:
 
    ```text
    git clone https://github.com/Objective-Holdings-Inc/OpenTransport.Dart.git first-publish
    cd first-publish
    git config user.email noreply@objective.holdings
-   sha="$(git rev-parse HEAD)"; echo "sha=$sha"
-   Scripts/package_release.sh 0.2.0-beta.1
-   (cd packages/open_transport && dart pub publish)
-   (cd packages/open_transport_generator && dart pub publish)
-   (cd packages/open_transport_web && dart pub publish)
-   (cd packages/open_transport_websocket && dart pub publish)
-   dart pub logout
    ```
 
-   The script prints `Package has 0 warnings.` four times (a hint that an earlier version of `open_transport` is
-   newer is not a warning). Each `dart pub publish` prints the file list and asks to confirm; answer `y` only when
-   the list holds `lib`, the README, the CHANGELOG, the LICENSE and the pubspec (and `bin` for the generator) and
-   no `test`. The first run opens a browser to sign in to Google; that account must be an uploader of
-   `open_transport` and an admin of the publisher. Run `dart pub logout` after the four uploads, and also if one
-   of them failed and you stop: it removes the stored login, so no later process on the machine can upload with
-   it.
-5. Transfer the three new packages to `objective.holdings` in their Admin tabs
-   (<https://pub.dev/packages/open_transport_generator/admin>, <https://pub.dev/packages/open_transport_web/admin>,
-   <https://pub.dev/packages/open_transport_websocket/admin>), then set the Admin settings above on all four.
-6. Cut: `git push origin "${sha:?}:refs/heads/beta"`, with `sha` the commit of step 4 (set it again if this is a
-   new terminal: an empty `sha` would make the refspec a deletion of `beta`; the `:?` refuses it). The cut tags
-   `v0.2.0-beta.1` at it, starts `publish.yml`, and after your approval finds all four versions on pub.dev, skips
-   them and creates the GitHub release. That run proves the approval and the skip, not the token: setup-dart mints
-   it, but nothing is uploaded, so the first upload through it is `-beta.2`. If `beta` already exists at another
-   commit, tag by hand instead:
-   `git tag v0.2.0-beta.1 "$sha" && git push origin v0.2.0-beta.1`, then
-   `gh release create v0.2.0-beta.1 --verify-tag --prerelease --generate-notes`.
+6. `Scripts/package_release.sh 0.2.0-beta.1`
+7. `(cd packages/open_transport && dart pub publish)`
+8. `(cd packages/open_transport_generator && dart pub publish)`
+9. `(cd packages/open_transport_web && dart pub publish)`
+10. `(cd packages/open_transport_websocket && dart pub publish)`
+11. `dart pub logout`
+12. Open <https://pub.dev/packages/open_transport_generator/admin>, Publisher, type `objective.holdings`, Transfer to
+    Publisher.
+13. Open <https://pub.dev/packages/open_transport_web/admin>, Publisher, type `objective.holdings`, Transfer to
+    Publisher.
+14. Open <https://pub.dev/packages/open_transport_websocket/admin>, Publisher, type `objective.holdings`, Transfer to
+    Publisher.
+15. Open <https://pub.dev/packages/open_transport/admin>, Automated publishing, enable publishing from GitHub Actions:
+    repository `Objective-Holdings-Inc/OpenTransport.Dart`, tag pattern `v{{version}}`, event `workflow_dispatch` only
+    (`push` off), require the environment `pub-publish`, Save.
+16. Do step 15 on <https://pub.dev/packages/open_transport_generator/admin>.
+17. Do step 15 on <https://pub.dev/packages/open_transport_web/admin>.
+18. Do step 15 on <https://pub.dev/packages/open_transport_websocket/admin>.
+19. In the same terminal and the same clone, the cut (it tags `v0.2.0-beta.1` at the commit you cloned and starts
+    `publish.yml`):
 
-From then on a push to `beta` (a merged pull request) cuts the next beta (`-beta.2`) and publishes it after the
+    ```text
+    test "$(git rev-parse HEAD^)" = "$(git rev-parse origin/main)" && git push origin refs/remotes/origin/main:refs/heads/beta
+    ```
+
+20. Open <https://github.com/Objective-Holdings-Inc/OpenTransport.Dart/actions/workflows/release.yml>, open the run of
+    the push to `beta`, and wait until it is green (the job `tag` ran). If it is red, stop and report it.
+21. Open <https://github.com/Objective-Holdings-Inc/OpenTransport.Dart/actions/workflows/publish.yml>, open the run of
+    `v0.2.0-beta.1`, check it against [the approver checklist](#the-approver-checklist), Review deployments, select
+    `pub-publish`, Approve and deploy.
+
+The run of step 21 finds all four versions on pub.dev, skips them and creates the GitHub release. It proves the approval
+and the skip, not the token: setup-dart mints it, but nothing is uploaded, so the first upload through it is
+`-beta.2`. From then on a push to `beta` (a merged pull request) cuts the next beta and publishes it after the
 approval click.
 
 ## Rollback
@@ -241,18 +238,18 @@ package cannot be published at that version, retract the ones that were, and cut
 ## What only the owner can do
 
 - Create the pub.dev publisher `objective.holdings` (domain proof), and be an uploader and admin of it.
-- The first upload of each new package, the transfers, the pub.dev settings above, every retraction, and
+- The first upload of each new package, the transfers, the pub.dev settings of the steps above, every retraction, and
   `dart pub logout` after a manual upload.
-- The GitHub settings above, and each approval click.
+- The GitHub settings of the steps above, and each approval click.
 - Every login to a registry. No agent host holds a registry credential, and nothing in the workflows needs one.
 
-## Not tested until the repository is public
+## Not tested until the first publish
 
-GitHub Actions are off, so no workflow has run. `actionlint` (with `shellcheck`) lints the files; the plan logic,
-the version script, the dry run of the four packages and the archives (built with no network by
-`unshare -rn`) were run on a machine. Unproven until the first run: the cloned spec checkout in the runner, the
-`sudo unshare -n` archive step on a runner, the OIDC token, the registry's acceptance of a publish from
-`workflow_dispatch` on a tag with the environment (read from the registry's server code, not tried), the `curl`
-check of an existing version and the registry check of `verify`, `gh workflow run` on a tag, the first upload
-through the token (`-beta.2`), and whether the workflow token can create a tag under
-a tag ruleset that restricts creation.
+`release.yml` has run on GitHub in dry-run mode (plan, verify, the cloned spec checkout, the registry check of
+`verify`); `publish.yml` has not run at all. `actionlint` (with `shellcheck`) lints the files; the plan logic, the
+version script, the dry run of the four packages and the archives (built with no network by `unshare -rn`) were run
+on a machine. Unproven until the first run of `publish.yml`: the `sudo unshare -n` archive step on a runner, the OIDC
+token, the registry's acceptance of a publish from `workflow_dispatch` on a tag with the environment (read from the
+registry's server code, not tried), the `curl` check of an existing version, `gh workflow run` on a tag, the first
+upload through the token (`-beta.2`), and whether the workflow token can create a tag under a tag ruleset that
+restricts creation.
