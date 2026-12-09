@@ -1,6 +1,5 @@
 name: ci
-# GitHub Actions are disabled on this repository by the owner until he switches them on; every gate
-# also runs locally (see AGENTS.md). There is no review bot in this workflow (design lock D6).
+# Every gate also runs locally (see AGENTS.md). There is no review bot in this workflow (design lock D6).
 on:
   push:
     branches: [main, beta, production]
@@ -10,6 +9,10 @@ permissions:
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
+env:
+  # The commit of the spec repository the vectors and scenarios are read from. It moves with a pull request that
+  # adopts a newer spec, never with the spec's branch.
+  OPENTRANSPORT_SPEC_REF: e48a3f5455c14233a41dda510aceca108be0dc03
 jobs:
   test:
     strategy:
@@ -17,6 +20,8 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    env:
+      HAS_TERMS: ${{ secrets.BANNED_TERMS != '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -24,10 +29,14 @@ jobs:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
       # The vector runner finds the spec in a folder named OpenTransport beside this checkout. actions/checkout
-      # refuses a path outside the workspace, so the public spec repository is cloned.
-      - name: Clone the spec repository beside this one
+      # refuses a path outside the workspace, so the public spec repository is fetched at the pinned commit.
+      - name: Check out the spec repository beside this one
         shell: bash
-        run: git clone --depth 1 https://github.com/Objective-Holdings-Inc/OpenTransport.git ../OpenTransport
+        run: |
+          set -euo pipefail
+          git init -q ../OpenTransport
+          git -C ../OpenTransport fetch -q --depth 1 https://github.com/Objective-Holdings-Inc/OpenTransport.git "$OPENTRANSPORT_SPEC_REF"
+          git -C ../OpenTransport checkout -q --detach FETCH_HEAD
       - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1.8.2
         with:
           sdk: stable
@@ -56,10 +65,20 @@ jobs:
       - name: Commit email
         if: ${{ matrix.os == 'ubuntu-latest' }}
         run: |
-          bad="$(git log --format='%ae%n%ce' | sort -u | grep -vx 'noreply@objective.holdings' || true)"
-          if [ -n "$bad" ]; then
-            echo "commits must use noreply@objective.holdings as author and committer email; found:" >&2
-            echo "$bad" >&2
+          set -euo pipefail
+          # Authors are always noreply@objective.holdings. Committers are noreply@objective.holdings, or
+          # noreply@github.com for the merge commits GitHub creates in the web interface.
+          authors="$(git log --format='%ae')"
+          committers="$(git log --format='%ce')"
+          if [ -z "$authors" ] || [ -z "$committers" ]; then
+            echo "no commits found to check" >&2
+            exit 1
+          fi
+          bad_author="$(printf '%s\n' "$authors" | grep -cvxF 'noreply@objective.holdings' || true)"
+          bad_committer="$(printf '%s\n' "$committers" | grep -cvxF -e 'noreply@objective.holdings' -e 'noreply@github.com' || true)"
+          if [ "$bad_author" != 0 ] || [ "$bad_committer" != 0 ]; then
+            echo "author email must be noreply@objective.holdings; committer email must be noreply@objective.holdings or noreply@github.com" >&2
+            echo "commits with another author email: $bad_author; with another committer email: $bad_committer" >&2
             exit 1
           fi
       - name: Banned packages
@@ -68,12 +87,15 @@ jobs:
           dotnet Scripts/BannedTerms.cs --self-test
           dotnet Scripts/BannedTerms.cs --packages
       - name: Banned terms
-        if: ${{ matrix.os == 'ubuntu-latest' && vars.BANNED_TERMS != '' }}
+        if: ${{ matrix.os == 'ubuntu-latest' && env.HAS_TERMS == 'true' }}
         env:
-          OT_BANNED_TERMS: ${{ vars.BANNED_TERMS }}
+          OT_BANNED_TERMS: ${{ secrets.BANNED_TERMS }}
         run: |
           dotnet --version
           dotnet Scripts/BannedTerms.cs
+      - name: Banned terms (skipped, the pattern is not available)
+        if: ${{ matrix.os == 'ubuntu-latest' && env.HAS_TERMS != 'true' }}
+        run: echo "::notice::The banned-terms scan was skipped because the BANNED_TERMS secret is not available to this run (a pull request from a fork)."
       - name: Test on the Dart VM
         working-directory: packages/open_transport
         run: dart test
