@@ -102,7 +102,11 @@ final class SessionOptions {
   /// Raised with what a host hook threw or failed with: the credential validator, the refresh policy,
   /// or an operation handler. It is for the host's log only; nothing of it reaches the wire, where
   /// the session closes `internal-error` or the call ends with `PROBLEM` 500 carrying the code name
-  /// only (OT-SES-227, OT-SES-261, OT-SES-410).
+  /// only (OT-SES-227, OT-SES-261, OT-SES-410). It runs after the session closed or the call ended
+  /// (a failure that comes after its deadline passed is reported when it comes), so a hook that
+  /// throws cannot keep either open. The hook must not throw: its own error is not swallowed, it
+  /// is raised as an uncaught error of the zone, and for a session fault it also ends the run of
+  /// the server (`SessionServer.dispose` rethrows it).
   final void Function(Object error, StackTrace stackTrace)? onHostFault;
 
   /// When set, the server waits for this future after it has judged `AUTHENTICATE` and before it

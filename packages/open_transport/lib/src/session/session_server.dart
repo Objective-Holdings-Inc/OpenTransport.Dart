@@ -263,12 +263,12 @@ final class SessionServer {
         await _refuseAuthenticate();
         return;
       }
-      final expiry = CredentialExpiry.cap(
+      final acceptedExpiry = CredentialExpiry.cap(
         now,
         validation?.expiry,
         _options.maximumCredentialLifetime,
       );
-      if (!CredentialExpiry.isLaterThan(expiry, now)) {
+      if (!CredentialExpiry.isLaterThan(acceptedExpiry, now)) {
         await _refuseAuthenticate();
         return;
       }
@@ -293,10 +293,18 @@ final class SessionServer {
         if (!peekAbort.isCompleted) {
           peekAbort.complete();
         }
+        SessionFrame? taken;
         try {
-          await peek;
+          taken = await peek;
         } on SessionCancelled {
           // The peek is abandoned so the control loop owns the next read.
+        }
+        if (taken != null) {
+          // The frame came in the same turn as the hold ended: it is judged like one that came during it.
+          if (!_stopping && !_closing) {
+            await _close(SessionCloseCode.protocolViolation);
+          }
+          return;
         }
         await hold;
       }
@@ -304,6 +312,14 @@ final class SessionServer {
         return;
       }
       final sendAt = _options.clock.utcNow;
+      // OT-SES-226: the anonymous lifetime is the cap from the send, so `expiresIn` equals it exactly.
+      final expiry = token == null
+          ? CredentialExpiry.cap(
+              sendAt,
+              null,
+              _options.maximumCredentialLifetime,
+            )
+          : acceptedExpiry;
       if (!CredentialExpiry.isLaterThan(expiry, sendAt)) {
         await _refuseAuthenticate();
         return;
@@ -660,10 +676,14 @@ final class SessionServer {
         rethrow;
       } on Object catch (error, stackTrace) {
         // OT-SES-410: a failed handler ends the call with 500 `internal-error` and the code name only;
-        // what it threw goes to the host's log, never to the wire.
-        _options.onHostFault?.call(error, stackTrace);
-        if (stream.peerReset == null && !_closing && !_stopping) {
-          await call.writeProblem(ProblemCodes.internalError);
+        // what it threw goes to the host's log, never to the wire. The call ends first, so a log hook
+        // that throws cannot leave the direction open.
+        try {
+          if (stream.peerReset == null && !_closing && !_stopping) {
+            await call.writeProblem(ProblemCodes.internalError);
+          }
+        } finally {
+          _options.onHostFault?.call(error, stackTrace);
         }
       }
     } on SessionCancelled {
@@ -718,8 +738,9 @@ final class SessionServer {
   /// from the start of the validation, which the validator and the policy share. Returns null when
   /// the session closed here or is already closing: the deadline passed or the hook failed, so the
   /// session closes `internal-error` with no `PROBLEM`, and a result that completes later is dropped
-  /// (the hook's future is still listened to, so a late error is observed, not left unhandled). A
-  /// fault is reported to [SessionOptions.onHostFault]; nothing of it reaches the wire.
+  /// (the hook's future is still listened to, so a late error is not left unhandled but reported). A
+  /// fault, a late one included, is reported to [SessionOptions.onHostFault]; nothing of it reaches
+  /// the wire.
   ///
   /// A hook that blocks its caller cannot be interrupted on one isolate, and its result then
   /// arrives before any timer can run. The result is judged against [deadlineAt] on the clock, so
@@ -754,24 +775,38 @@ final class SessionServer {
         futures.add(timeout.future.then<Object?>((_) => const _TimeoutMark()));
       }
       final winner = await Future.any(futures);
-      if (winner is _HostFault) {
-        _options.onHostFault?.call(winner.error, winner.stackTrace);
+      if (winner is _AbortMark || winner is _TimeoutMark) {
+        // The hook is still running: a failure of it that comes later is reported all the same.
+        unawaited(
+          judging.then<void>((late) {
+            if (late is _HostFault) {
+              _options.onHostFault?.call(late.error, late.stackTrace);
+            }
+          }),
+        );
       }
-      if (_closing || _stopping) {
-        return null;
+      try {
+        if (_closing || _stopping) {
+          return null;
+        }
+        final expired =
+            winner is _TimeoutMark ||
+            _isPast(deadlineAt) ||
+            (handshake && _handshakeTimedOut);
+        if (expired || winner is _HostFault) {
+          await _close(SessionCloseCode.internalError);
+          return null;
+        }
+        if (winner is _AbortMark) {
+          throw const SessionCancelled();
+        }
+        return winner as T;
+      } finally {
+        // After the session is closed, so a log hook that throws cannot keep it open.
+        if (winner is _HostFault) {
+          _options.onHostFault?.call(winner.error, winner.stackTrace);
+        }
       }
-      final expired =
-          winner is _TimeoutMark ||
-          _isPast(deadlineAt) ||
-          (handshake && _handshakeTimedOut);
-      if (expired || winner is _HostFault) {
-        await _close(SessionCloseCode.internalError);
-        return null;
-      }
-      if (winner is _AbortMark) {
-        throw const SessionCancelled();
-      }
-      return winner as T;
     } finally {
       timer?.cancel();
     }
@@ -803,55 +838,39 @@ final class SessionServer {
 
   /// The control read in flight. A read that a race abandoned (the peek of a held authentication) is
   /// the next reader's read, so at most one control read is pending and no frame goes to a reader
-  /// nobody awaits (issue 15).
-  Future<Uint8List?> _controlBytes() {
-    final pending = _pendingControlRead;
-    if (pending != null) {
-      return pending;
-    }
-    final read = _transport.control.read();
-    _pendingControlRead = read;
-    void done() {
-      if (identical(_pendingControlRead, read)) {
+  /// nobody awaits (issue 15). The read leaves the slot only when a reader takes its result
+  /// ([_readControlUntil]): a frame that arrives while no reader waits is still there for the next one.
+  Future<Uint8List?> _controlBytes() =>
+      _pendingControlRead ??= _transport.control.read();
+
+  Future<SessionFrame?> _readControl() => _readControlUntil(null);
+
+  Future<SessionFrame?> _readControlForPeek(Completer<void> peekAbort) =>
+      _readControlUntil(peekAbort.future);
+
+  /// Takes the next control frame, unless [stop] or the end of the session comes first.
+  Future<SessionFrame?> _readControlUntil(Future<void>? stop) async {
+    final read = _controlBytes();
+    var abandoned = false;
+    try {
+      final winner = await Future.any<Object?>([
+        ?stop?.then<Object?>((_) => const _AbortMark()),
+        _abort.future.then<Object?>((_) => const _AbortMark()),
+        read.then<Object?>((value) => value ?? const _EmptyControl()),
+      ]);
+      if (winner is _AbortMark) {
+        abandoned = true;
+        throw const SessionCancelled();
+      }
+      if (winner is _EmptyControl) {
+        return null;
+      }
+      return await _decodeControl(winner as Uint8List);
+    } finally {
+      if (!abandoned && identical(_pendingControlRead, read)) {
         _pendingControlRead = null;
       }
     }
-
-    // Registered before any reader, so the slot is clear when a reader sees the result. The error
-    // itself reaches the reader that awaits [read].
-    read.then<void>((_) => done(), onError: (Object _) => done());
-    return read;
-  }
-
-  Future<SessionFrame?> _readControl() async {
-    final read = _controlBytes();
-    final winner = await Future.any<Object?>([
-      _abort.future.then<Object?>((_) => const _AbortMark()),
-      read.then<Object?>((value) => value ?? const _EmptyControl()),
-    ]);
-    if (winner is _AbortMark) {
-      throw const SessionCancelled();
-    }
-    if (winner is _EmptyControl) {
-      return null;
-    }
-    return _decodeControl(winner as Uint8List);
-  }
-
-  Future<SessionFrame?> _readControlForPeek(Completer<void> peekAbort) async {
-    final read = _controlBytes();
-    final winner = await Future.any<Object?>([
-      peekAbort.future.then<Object?>((_) => const _AbortMark()),
-      _abort.future.then<Object?>((_) => const _AbortMark()),
-      read.then<Object?>((value) => value ?? const _EmptyControl()),
-    ]);
-    if (winner is _AbortMark) {
-      throw const SessionCancelled();
-    }
-    if (winner is _EmptyControl) {
-      return null;
-    }
-    return _decodeControl(winner as Uint8List);
   }
 
   Future<SessionFrame?> _decodeControl(Uint8List raw) async {

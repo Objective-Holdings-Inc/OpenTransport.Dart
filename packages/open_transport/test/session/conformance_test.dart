@@ -618,7 +618,31 @@ void main() {
         expect(faults, [isA<StateError>()]);
       });
 
-      test('a validator that fails after the deadline won is observed, not an uncaught error (pin)', () async {
+      test('a failing onHostFault does not keep a refresh fault from closing internal-error (issue 36)', () async {
+        final uncaught = <Object>[];
+        await runZonedGuarded(() async {
+          final harness = SessionHarness.startReady(
+            transport: transport,
+            validator: _ThrowOnRefresh(),
+            onHostFault: (error, _) =>
+                throw const FormatException('the log failed'),
+          );
+          await harness.handshake();
+          harness.time.advance(const Duration(seconds: 150));
+          await harness.writeRefresh('member-renewed');
+          await _expectInternalErrorOnly(harness);
+          await pump();
+          await expectLater(
+            harness.server.dispose(),
+            throwsA(isA<FormatException>()),
+          );
+        }, (error, _) => uncaught.add(error));
+        expect(uncaught, [
+          isA<FormatException>(),
+        ], reason: 'raised, not swallowed');
+      });
+
+      test('a validator that fails after the deadline won reaches onHostFault, not an uncaught error (issue 36)', () async {
         final late = Completer<CredentialValidation>();
         final faults = <Object>[];
         final harness = SessionHarness.startReady(
@@ -640,7 +664,8 @@ void main() {
         await _expectInternalErrorOnly(harness);
         late.completeError(StateError('late'));
         await pump();
-        expect(faults, isEmpty, reason: 'the race was already decided');
+        expect(faults, [isA<StateError>()]);
+        expect(harness.server.closeCode, SessionCloseCode.internalError);
       });
 
       for (final sync in [true, false]) {
