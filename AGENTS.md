@@ -25,7 +25,7 @@ you did not start.
 The Dart and Flutter implementation of OpenTransport: the strict serialization (MessagePack and JSON
 with no options), and in later slices the client, the transports and the generator output. The
 language-neutral contract (spec, slot table, vectors, conformance, draft matrix) lives in the sibling
-repository `OpenTransport`; this repository pins a spec tag and passes its vectors. The .NET
+repository `OpenTransport`; this repository pins a spec commit (`spec-pin.txt`) and passes its vectors. The .NET
 implementation lives in `OpenTransport.NET` and is the byte-for-byte reference for what this
 repository must reproduce.
 

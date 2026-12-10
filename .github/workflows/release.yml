@@ -93,9 +93,25 @@ jobs:
         with:
           persist-credentials: false
       # The vector runner finds the spec in a folder named OpenTransport beside this checkout. actions/checkout
-      # refuses a path outside the workspace, so the public spec repository is cloned.
-      - name: Clone the spec repository beside this one
-        run: git clone --depth 1 https://github.com/Objective-Holdings-Inc/OpenTransport.git ../OpenTransport
+      # refuses a path outside the workspace, so the public spec repository is fetched at the commit of spec-pin.txt,
+      # the same file ci.yml reads.
+      - name: Check out the spec repository beside this one
+        shell: bash
+        run: |
+          set -euo pipefail
+          spec="$(tr -d '[:space:]' < spec-pin.txt)"
+          if ! [[ "$spec" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "spec-pin.txt must hold one 40-digit lowercase commit id" >&2
+            exit 1
+          fi
+          git init -q ../OpenTransport
+          git -C ../OpenTransport fetch -q --depth 1 https://github.com/Objective-Holdings-Inc/OpenTransport.git "$spec"
+          git -C ../OpenTransport checkout -q --detach FETCH_HEAD
+          head="$(git -C ../OpenTransport rev-parse HEAD)"
+          if [ "$head" != "$spec" ]; then
+            echo "the spec checkout is at $head, not at the pin $spec" >&2
+            exit 1
+          fi
       - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1.8.2
         with:
           sdk: 3.14.0

@@ -20,7 +20,7 @@ Status: **pre-release**. The source is public under the MIT license; no package 
 
 The spec, the slot table and the vectors live in the sibling repository `OpenTransport`
 (`/repos/OpenTransport` beside this clone). The vector runner finds it through the `OPENTRANSPORT_SPEC`
-environment variable or the sibling folder.
+environment variable or the sibling folder. The workflows check the spec out at the commit in `spec-pin.txt`.
 
 ## Base address
 

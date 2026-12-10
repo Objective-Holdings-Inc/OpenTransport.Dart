@@ -134,7 +134,10 @@ of [The first publish is by hand](#the-first-publish-is-by-hand) make the rest.
 - pub.dev, automated publishing: only the `workflow_dispatch` event is enabled and `push` is off (nothing publishes on
   a push; enabling it only lets more runs obtain a token). The tag pattern is `v{{version}}` and is the same for all
   four packages, so one tag and one approval publish the four.
-- The spec repository `OpenTransport` is public: the workflows clone it with no credential.
+- The spec repository `OpenTransport` is public: the workflows fetch it with no credential, at the one commit named in
+  `spec-pin.txt` (`ci.yml` and `release.yml` read the same file and fail when the checkout is at another commit), so a
+  beta is verified against the spec commit of the pin and never against the tip of the spec branch. A pull request that
+  adopts a newer spec moves the file.
 
 ## The approver checklist
 
@@ -151,6 +154,8 @@ and start, so they guard against mistakes, not against that person. Before appro
    expect. A commit pushed straight to `beta` that changes only a library file passes the second check alone.
 4. The job `package` passed, and its log lists the four directories in order and `Package has 0 warnings.` four
    times.
+5. `spec-pin.txt` names a commit of the `main` branch of the spec repository. GitHub serves a commit of a fork
+   under the address of the parent repository, so the workflow cannot tell the two apart.
 
 Anything else: reject, and look at who can push tags, branches and workflows.
 
@@ -245,7 +250,7 @@ package cannot be published at that version, retract the ones that were, and cut
 
 ## Not tested until the first publish
 
-`release.yml` has run on GitHub in dry-run mode (plan, verify, the cloned spec checkout, the registry check of
+`release.yml` has run on GitHub in dry-run mode (plan, verify, the pinned spec checkout, the registry check of
 `verify`); `publish.yml` has not run at all. `actionlint` (with `shellcheck`) lints the files; the plan logic, the
 version script, the dry run of the four packages and the archives (built with no network by `unshare -rn`) were run
 on a machine. Unproven until the first run of `publish.yml`: the `sudo unshare -n` archive step on a runner, the OIDC
