@@ -1,6 +1,7 @@
 @TestOn('vm || wasm')
 library;
 
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:open_transport/session.dart';
@@ -53,11 +54,32 @@ void main() {
         expect(body.title, 'internal-error');
         expect(body.detail, isNull);
         expect(await harness.readStream(stream), isNull, reason: 'FIN');
+        await pump();
         expect(faults, [isA<ArgumentError>()]);
         expect(harness.server.closeCode, isNull);
       },
     );
   }
+
+  test('OT-SES-410 a failing onHostFault does not keep the PROBLEM 500 from the call (issue 36)', () async {
+    final uncaught = <Object>[];
+    await runZonedGuarded(() async {
+      final harness = SessionHarness.startReady(
+        handler: _ThrowingHandler(writeFirst: false),
+        onHostFault: (error, _) =>
+            throw const FormatException('the log failed'),
+      );
+      addTearDown(harness.dispose);
+      await harness.handshake();
+      final stream = await harness.openGet();
+      final problem = await harness.readStream(stream);
+      expect(problem?.type, FrameType.problem);
+      expect(harness.readProblem(problem!).status, 500);
+      expect(await harness.readStream(stream), isNull, reason: 'FIN');
+      await pump();
+    }, (error, _) => uncaught.add(error));
+    expect(uncaught, [isA<FormatException>()], reason: 'raised, not swallowed');
+  });
 
   test('OT-SES-310 unknown operation is 404', () async {
     final harness = SessionHarness.startReady();

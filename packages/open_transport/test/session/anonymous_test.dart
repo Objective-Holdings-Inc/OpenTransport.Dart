@@ -1,6 +1,8 @@
 @TestOn('vm || wasm')
 library;
 
+import 'dart:async';
+
 import 'package:open_transport/session.dart';
 import 'package:test/test.dart';
 
@@ -46,6 +48,32 @@ void main() {
         await harness.writeRefresh('member');
         await harness.waitClosed(SessionCloseCode.protocolViolation);
         expect(validator.calls, 0);
+      });
+
+      test('OT-SES-226 expiresIn is the cap and the expiry is the cap after the send, not after the accept', () async {
+        final hold = Completer<void>();
+        final harness = SessionHarness.startReady(
+          transport: transport,
+          allowAnonymous: true,
+          holdAuthentication: hold.future,
+        );
+        addTearDown(harness.dispose);
+        await harness.writeHello();
+        await harness.writeAuthenticate(null);
+        expect((await harness.readControl())?.type, FrameType.hello);
+        await pump();
+        harness.time.advance(const Duration(seconds: 7));
+        hold.complete();
+        final authenticated = await harness.readControl();
+        expect(authenticated?.type, FrameType.authenticated);
+        expect(
+          harness.readAuthenticated(authenticated!).expiresInMicroseconds,
+          3600000000,
+        );
+        expect(
+          harness.server.expiry,
+          harnessStart.add(const Duration(hours: 1, seconds: 7)),
+        );
       });
 
       test(

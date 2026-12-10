@@ -235,6 +235,47 @@ void main() {
     expect(counting.mostPendingReads, 1);
   });
 
+  test('OT-SES-222 a frame sent while AUTHENTICATED is being written is read, not lost (issue 36)', () async {
+    final hold = Completer<void>();
+    late final SessionHarness harness;
+    harness = SessionHarness.create(
+      holdAuthentication: hold.future,
+      // The second control write is AUTHENTICATED: the client's next frame arrives before the control
+      // loop has started its read.
+      wrapServer: (server) => _ReadCountingSession(
+        server,
+        beforeWrite: (index) {
+          if (index == 1) {
+            unawaited(harness.writeAuthenticate('admin'));
+          }
+        },
+      ),
+    );
+    addTearDown(harness.dispose);
+    harness.server.start();
+    await harness.writeHello();
+    await harness.writeAuthenticate('member');
+    expect((await harness.readControl())?.type, FrameType.hello);
+    await pump();
+    hold.complete();
+    expect((await harness.readControl())?.type, FrameType.authenticated);
+    await harness.waitClosed(SessionCloseCode.protocolViolation);
+  });
+
+  test('OT-SES-222 a frame sent in the turn the hold ends is judged, not lost (issue 36)', () async {
+    final hold = Completer<void>();
+    final harness = SessionHarness.create(holdAuthentication: hold.future);
+    addTearDown(harness.dispose);
+    harness.server.start();
+    await harness.writeHello();
+    await harness.writeAuthenticate('member');
+    expect((await harness.readControl())?.type, FrameType.hello);
+    await pump();
+    hold.complete();
+    await harness.writeRefresh('member-renewed');
+    await harness.waitClosed(SessionCloseCode.protocolViolation);
+  });
+
   test('OT-SES-020 datagram closes protocol-violation', () async {
     final harness = SessionHarness.startReady();
     addTearDown(harness.dispose);
@@ -343,8 +384,8 @@ void main() {
 
 /// A server session whose control stream counts the reads that have not completed.
 final class _ReadCountingSession implements DuplexSession {
-  _ReadCountingSession(this._inner)
-    : _control = _ReadCountingStream(_inner.control);
+  _ReadCountingSession(this._inner, {void Function(int index)? beforeWrite})
+    : _control = _ReadCountingStream(_inner.control, beforeWrite);
 
   final DuplexSession _inner;
   final _ReadCountingStream _control;
@@ -387,9 +428,11 @@ final class _ReadCountingSession implements DuplexSession {
 }
 
 final class _ReadCountingStream implements DuplexStream {
-  _ReadCountingStream(this._inner);
+  _ReadCountingStream(this._inner, this._beforeWrite);
 
   final DuplexStream _inner;
+  final void Function(int index)? _beforeWrite;
+  int _writes = 0;
   int _pending = 0;
   int most = 0;
 
@@ -411,7 +454,10 @@ final class _ReadCountingStream implements DuplexStream {
     Uint8List frame, {
     bool terminal = false,
     Future<void>? abandon,
-  }) => _inner.write(frame, terminal: terminal, abandon: abandon);
+  }) {
+    _beforeWrite?.call(_writes++);
+    return _inner.write(frame, terminal: terminal, abandon: abandon);
+  }
 
   @override
   void cancelRead() => _inner.cancelRead();

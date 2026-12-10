@@ -56,6 +56,8 @@ void main() {
     'handshake-validation-throw-closes',
     // Walked step by step on both transports in anonymous_test.dart.
     'anonymous-session',
+    // OT-SES-226: the anonymous expiry is measured from the send of AUTHENTICATED (issue 52).
+    'anonymous-expiry-from-authenticated',
   };
 
   // server-keep-alive sends a QUIC PING (WebTransport) then a WebSocket ping.
@@ -65,9 +67,6 @@ void main() {
     'unidirectional-stream-refused',
     'server-opened-stream-refused',
     'server-keep-alive',
-    // The anonymous expiry is measured from the send of AUTHENTICATED (OT-SES-226, spec e785e9e); this server still
-    // measures from the arrival of AUTHENTICATE (issue 52).
-    'anonymous-expiry-from-authenticated',
   };
 
   // The anonymous-operation scenarios of the spec (OT-SES-226, OT-SES-316, OT-SES-830, OT-CAT-120) whose subject is a
@@ -135,9 +134,13 @@ void main() {
   // Every scenario of the spec that names anonymous is classified: the one this library walks, or a server subject that
   // is out of scope. A new anonymous scenario, or one whose subject is not a server, fails here until it is classified.
   test('every anonymous scenario of the spec is walked or a classified server subject', () {
-    const walked = {'session.json': 'anonymous-session'};
-    // The later-slice ids above, each named by an open issue: the anonymous expiry (issue 52) and the REFRESHED an
-    // anonymous client refuses (issue 53).
+    const walked = {
+      'session.json': {
+        'anonymous-session',
+        'anonymous-expiry-from-authenticated',
+      },
+    };
+    // The later-slice ids above, each named by an open issue: the REFRESHED an anonymous client refuses (issue 53).
     const laterSlice = {
       'session.json': sessionLaterSlice,
       'refresh.json': refreshLaterSlice,
@@ -180,7 +183,7 @@ void main() {
       };
       final outOfScope = serverOutOfScope[file] ?? const <String>{};
       for (final entry in anonymous.entries) {
-        if (walked[file] == entry.key ||
+        if ((walked[file] ?? const <String>{}).contains(entry.key) ||
             (laterSlice[file] ?? const <String>{}).contains(entry.key)) {
           classified++;
         } else if (outOfScope.contains(entry.key)) {
@@ -206,7 +209,7 @@ void main() {
       reason: 'the scenario files were not found',
     );
     expect(problems, isEmpty);
-    // One walked scenario, six server subjects and two later-slice scenarios, the whole of what the spec names anonymous.
+    // Two walked scenarios, six server subjects and one later-slice scenario, the whole of what the spec names anonymous.
     expect(classified, 9);
   });
 
@@ -618,7 +621,31 @@ void main() {
         expect(faults, [isA<StateError>()]);
       });
 
-      test('a validator that fails after the deadline won is observed, not an uncaught error (pin)', () async {
+      test('a failing onHostFault does not keep a refresh fault from closing internal-error (issue 36)', () async {
+        final uncaught = <Object>[];
+        await runZonedGuarded(() async {
+          final harness = SessionHarness.startReady(
+            transport: transport,
+            validator: _ThrowOnRefresh(),
+            onHostFault: (error, _) =>
+                throw const FormatException('the log failed'),
+          );
+          await harness.handshake();
+          harness.time.advance(const Duration(seconds: 150));
+          await harness.writeRefresh('member-renewed');
+          await _expectInternalErrorOnly(harness);
+          await pump();
+          await expectLater(
+            harness.server.dispose(),
+            throwsA(isA<FormatException>()),
+          );
+        }, (error, _) => uncaught.add(error));
+        expect(uncaught, [
+          isA<FormatException>(),
+        ], reason: 'raised, not swallowed');
+      });
+
+      test('a validator that fails after the deadline won reaches onHostFault, not an uncaught error (issue 36)', () async {
         final late = Completer<CredentialValidation>();
         final faults = <Object>[];
         final harness = SessionHarness.startReady(
@@ -640,7 +667,8 @@ void main() {
         await _expectInternalErrorOnly(harness);
         late.completeError(StateError('late'));
         await pump();
-        expect(faults, isEmpty, reason: 'the race was already decided');
+        expect(faults, [isA<StateError>()]);
+        expect(harness.server.closeCode, SessionCloseCode.internalError);
       });
 
       for (final sync in [true, false]) {
