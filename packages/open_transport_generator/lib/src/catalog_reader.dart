@@ -1017,7 +1017,7 @@ final class _Reader {
       id: id,
       pattern: _string(map, 'pattern', path, nonEmpty: true),
       mount: _string(map, 'mount', path, nonEmpty: true),
-      security: _readSecurity(map['security'], pointer(path, 'security')),
+      security: _readSecurity(map, path),
       hubs: [
         if (hubsValue is List<Object?>)
           for (var i = 0; i < hubsValue.length; i++)
@@ -1080,7 +1080,7 @@ final class _Reader {
     return RawHub(
       id: id,
       pattern: pattern,
-      security: _readSecurity(map['security'], pointer(path, 'security')),
+      security: _readSecurity(map, path),
       record: _readRecord(map['record'], pointer(path, 'record')),
       operations: [
         if (operationsValue is List<Object?>)
@@ -1126,11 +1126,13 @@ final class _Reader {
     return RecordDecl(type: type, patch: patch);
   }
 
-  SecurityDecl? _readSecurity(Object? value, String path) {
-    if (value == null) {
+  /// The `security` of a service or a hub: absent is none, and a present value that is not an object is `schema`.
+  SecurityDecl? _readSecurity(Map<String, Object?> owner, String ownerPath) {
+    if (!owner.containsKey('security')) {
       return null;
     }
-    final map = _object(value, path, {'roles'}, {'roles'});
+    final path = pointer(ownerPath, 'security');
+    final map = _object(owner['security'], path, {'roles'}, {'roles'});
     if (map == null) {
       return null;
     }
