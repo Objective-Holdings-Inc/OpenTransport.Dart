@@ -304,34 +304,70 @@ void main() {
   test(
     'N6 PROBLEM status outside the closed list is protocol-violation',
     () async {
-      final harness = SessionHarness.startReady();
-      addTearDown(harness.dispose);
+      final duplex = MemoryDuplexPair();
+      var counter = 0;
       final client = SessionClient(
-        transport: harness.duplex.client,
+        transport: duplex.client,
         options: SessionClientOptions(
           catalogVersion: '2.1',
-          clock: harness.time,
           enableAutoRefresh: false,
         ),
-        tokens: (_) async => 'member',
+        tokens: (_) async => 'token-${counter++}',
       );
       addTearDown(client.dispose);
-      await client.handshake();
-      await harness.duplex.server.control.write(
+      final failed = <Problem>[];
+      client.onAuthenticationRefreshFailed(failed.add);
+      unawaited(client.handshake());
+      await duplex.server.control.read();
+      await duplex.server.control.write(
+        FrameBytes.encodePayload(
+          FrameType.hello,
+          duplex.server.codec,
+          (take) => ProtocolCodec.writeHello(
+            duplex.server.codec,
+            const Hello('2.1'),
+            take,
+          ),
+        ),
+      );
+      await duplex.server.control.read();
+      await duplex.server.control.write(
+        FrameBytes.encodePayload(
+          FrameType.authenticated,
+          duplex.server.codec,
+          (take) => ProtocolCodec.writeAuthenticated(
+            duplex.server.codec,
+            const Authenticated(300000000),
+            take,
+          ),
+        ),
+      );
+      await pump();
+      // The PROBLEM answers a REFRESH, so only its status can refuse it (a PROBLEM that answers none is OT-SES-262).
+      final refresh = client.refreshAuthentication();
+      expect(
+        FrameCodec.tryRead(
+          (await duplex.server.control.read())!,
+          duplex.server.transport,
+          SessionLimits.messagePayload,
+        ).frame?.type,
+        FrameType.refresh,
+      );
+      await duplex.server.control.write(
         FrameBytes.encodePayload(
           FrameType.problem,
-          harness.duplex.server.codec,
+          duplex.server.codec,
           (take) => ProtocolCodec.writeProblem(
-            harness.duplex.server.codec,
+            duplex.server.codec,
             ProblemCodes.create(418, 'teapot'),
             take,
           ),
         ),
       );
-      await harness.duplex.client.whenClosed.timeout(
-        const Duration(seconds: 2),
-      );
+      await duplex.client.whenClosed.timeout(const Duration(seconds: 2));
       expect(client.closeCode, SessionCloseCode.protocolViolation);
+      expect(failed, isEmpty);
+      await expectLater(refresh, throwsA(isA<SessionCancelled>()));
     },
   );
 
