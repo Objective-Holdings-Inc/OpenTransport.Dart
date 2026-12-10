@@ -90,6 +90,9 @@ final class SessionClient {
   StreamSubscription<DuplexStream>? _accept;
   SessionTimer? _refreshTimer;
   Completer<Duration>? _refreshWait;
+  // A REFRESH written and not yet answered (OT-SES-262). The wait ends with the answer or the session, never with
+  // the caller: this stays true when a refresh call ends early.
+  bool _refreshAwaitsAnswer = false;
   String? _lastToken;
   int _refusalCount = 0;
   bool _forceNext = false;
@@ -294,9 +297,16 @@ final class SessionClient {
         return;
       }
       switch (frame.type) {
+        case FrameType.refreshed || FrameType.problem
+            when !_refreshAwaitsAnswer:
+          // OT-SES-262: it answers no REFRESH. Refused, and acted on in no way.
+          await _close(SessionCloseCode.protocolViolation);
+          return;
         case FrameType.refreshed:
+          _refreshAwaitsAnswer = false;
           _handleRefreshed(frame);
         case FrameType.problem:
+          _refreshAwaitsAnswer = false;
           _handleRefreshProblem(frame);
         case FrameType.drain:
           break;
@@ -403,6 +413,7 @@ final class SessionClient {
       (take) =>
           ProtocolCodec.writeRefresh(_transport.codec, Refresh(token), take),
     );
+    _refreshAwaitsAnswer = true;
     await _writeControl(refresh);
   }
 

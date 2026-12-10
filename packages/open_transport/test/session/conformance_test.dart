@@ -110,18 +110,18 @@ void main() {
     'refresh-hook-throw-closes',
     'refresh-validation-deadline-expires',
     'refresh-validation-refusal-keeps-session',
+    // OT-SES-262, walked on both transports in unsolicited_control_test.dart (issue 53).
+    'client-unsolicited-refreshed',
+    'client-unsolicited-control-problem',
+    'client-refreshed-on-anonymous-session',
+    'client-second-refreshed-after-the-answer',
+    'client-refreshed-after-a-refused-refresh',
   };
 
   const refreshLaterSlice = {
     'refresh-websocket-fallback',
     'refresh-during-record-stream',
     'refresh-demote-unary-finishes',
-    // OT-SES-262 (spec e785e9e): the client does not yet refuse an unsolicited REFRESHED or control PROBLEM (issue 53).
-    'client-unsolicited-refreshed',
-    'client-unsolicited-control-problem',
-    'client-refreshed-on-anonymous-session',
-    'client-second-refreshed-after-the-answer',
-    'client-refreshed-after-a-refused-refresh',
   };
 
   test('OT-SES session.json in-slice ids are known', () {
@@ -131,7 +131,7 @@ void main() {
     });
   });
 
-  // Every scenario of the spec that names anonymous is classified: the one this library walks, or a server subject that
+  // Every scenario of the spec that names anonymous is classified: one this library walks, or a server subject that
   // is out of scope. A new anonymous scenario, or one whose subject is not a server, fails here until it is classified.
   test('every anonymous scenario of the spec is walked or a classified server subject', () {
     const walked = {
@@ -139,11 +139,7 @@ void main() {
         'anonymous-session',
         'anonymous-expiry-from-authenticated',
       },
-    };
-    // The later-slice ids above, each named by an open issue: the REFRESHED an anonymous client refuses (issue 53).
-    const laterSlice = {
-      'session.json': sessionLaterSlice,
-      'refresh.json': refreshLaterSlice,
+      'refresh.json': {'client-refreshed-on-anonymous-session'},
     };
     const serverOutOfScope = {
       'session.json': sessionServerOutOfScope,
@@ -183,8 +179,7 @@ void main() {
       };
       final outOfScope = serverOutOfScope[file] ?? const <String>{};
       for (final entry in anonymous.entries) {
-        if ((walked[file] ?? const <String>{}).contains(entry.key) ||
-            (laterSlice[file] ?? const <String>{}).contains(entry.key)) {
+        if ((walked[file] ?? const <String>{}).contains(entry.key)) {
           classified++;
         } else if (outOfScope.contains(entry.key)) {
           classified++;
@@ -209,7 +204,7 @@ void main() {
       reason: 'the scenario files were not found',
     );
     expect(problems, isEmpty);
-    // Two walked scenarios, six server subjects and one later-slice scenario, the whole of what the spec names anonymous.
+    // Three walked scenarios and six server subjects, the whole of what the spec names anonymous.
     expect(classified, 9);
   });
 
