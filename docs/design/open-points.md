@@ -521,7 +521,7 @@ throws an `ArgumentError` for an `Iterable` or a `Map` (a cost on every construc
 3. **The generated names depend on other types.** `Flat5` beside `Flat5Codec`, `Flat5Mapper`, `Flat5Mappable`, `Flat5CopyWith` or
    `Flat5ValueCopy` collides (S5-Q7); OT-CAT-091 cannot list them. The generator refuses it as `generated-name-collision`.
 4. **A closed use that no member names had no home in the catalog.** Resolved by the spec's `closedUses` (S5-Q11).
-5. **`uninhabitable-type`, services, hubs and operations are not checked by the generator** (by design; `CatalogCheck` checks them).
+5. **`uninhabitable-type` was not checked by the generator** and is since issue 73 (`CatalogCheck` stays the conformance validator of the catalog format).
 6. **A flags value in Dart is not an `Object`.** The `flags` row of `slots.json` says "extension type over int"; an extension type
    without `implements` is not a subtype of `Object`, so a generic helper `T extends Object` cannot hold one. Not a defect of the
    row, noted for generators that compose codecs generically (the generated code does not).

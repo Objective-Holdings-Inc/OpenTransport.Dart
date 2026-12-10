@@ -311,6 +311,11 @@ final class SessionServer {
       if (_stopping || _closing) {
         return;
       }
+      if (_handshakeTimedOut) {
+        // The budget passed in the turn the hold ended: the abort was taken for the abandoned peek above.
+        await _close(SessionCloseCode.handshakeTimeout);
+        return;
+      }
       final sendAt = _options.clock.utcNow;
       // OT-SES-226: the anonymous lifetime is the cap from the send, so `expiresIn` equals it exactly.
       final expiry = token == null

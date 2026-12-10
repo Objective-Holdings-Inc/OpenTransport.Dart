@@ -60,6 +60,22 @@ void main() {
       });
     });
   }
+
+  for (final transport in SessionTransportKind.values) {
+    test(
+      'OT-SES-262 on ${transport.name}: a REFRESH whose write failed is not awaiting an answer (issue 71)',
+      () async {
+        final rig = await _Rig.ready(transport, failRefreshWrite: true);
+        await expectLater(
+          rig.client.refreshAuthentication(),
+          throwsA(isA<StateError>()),
+        );
+        expect(rig.client.closeCode, isNull);
+        await rig.writeRefreshed(600000000);
+        await rig.expectRefused();
+      },
+    );
+  }
 }
 
 /// A client past its handshake against the harness server, which also writes the unsolicited frames.
@@ -75,6 +91,7 @@ final class _Rig {
   static Future<_Rig> ready(
     SessionTransportKind transport, {
     bool anonymous = false,
+    bool failRefreshWrite = false,
     List<String> tokens = const ['member', 'member-renewed'],
   }) async {
     final harness = SessionHarness.startReady(
@@ -84,7 +101,9 @@ final class _Rig {
     addTearDown(harness.dispose);
     var next = 0;
     final client = SessionClient(
-      transport: harness.duplex.client,
+      transport: failRefreshWrite
+          ? _RefreshWriteFails(harness.duplex.client)
+          : harness.duplex.client,
       options: SessionClientOptions(
         catalogVersion: '2.1',
         clock: harness.time,
@@ -147,4 +166,78 @@ final class _Rig {
       reason: 'no failed refresh is reported',
     );
   }
+}
+
+/// A [DuplexSession] whose control stream refuses to write a `REFRESH`, as a failing transport does.
+final class _RefreshWriteFails implements DuplexSession {
+  _RefreshWriteFails(this._inner)
+    : control = _RefreshRefusingStream(_inner.control);
+
+  final DuplexSession _inner;
+
+  @override
+  final DuplexStream control;
+
+  @override
+  SessionTransportKind get transport => _inner.transport;
+
+  @override
+  SessionCodecKind get codec => _inner.codec;
+
+  @override
+  Future<DuplexStream> openStream() => _inner.openStream();
+
+  @override
+  Stream<DuplexStream> acceptStreams() => _inner.acceptStreams();
+
+  @override
+  Future<void> sendDatagram(Uint8List payload) => _inner.sendDatagram(payload);
+
+  @override
+  Stream<Uint8List> get datagrams => _inner.datagrams;
+
+  @override
+  Future<void> close(SessionCloseCode code) => _inner.close(code);
+
+  @override
+  SessionCloseCode? get closeCode => _inner.closeCode;
+
+  @override
+  Future<void> get whenClosed => _inner.whenClosed;
+
+  @override
+  void cancelPending() => _inner.cancelPending();
+}
+
+final class _RefreshRefusingStream implements DuplexStream {
+  _RefreshRefusingStream(this._inner);
+
+  final DuplexStream _inner;
+
+  @override
+  Future<void> write(
+    Uint8List frame, {
+    bool terminal = false,
+    Future<void>? abandon,
+  }) {
+    if (frame[0] == FrameType.refresh.wire) {
+      return Future<void>.error(StateError('the control write failed'));
+    }
+    return _inner.write(frame, terminal: terminal, abandon: abandon);
+  }
+
+  @override
+  Future<Uint8List?> read() => _inner.read();
+
+  @override
+  void cancelRead() => _inner.cancelRead();
+
+  @override
+  Future<void> finish() => _inner.finish();
+
+  @override
+  Future<void> reset(StreamResetCode code) => _inner.reset(code);
+
+  @override
+  StreamResetCode? get peerReset => _inner.peerReset;
 }

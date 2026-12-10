@@ -276,6 +276,21 @@ void main() {
     await harness.waitClosed(SessionCloseCode.protocolViolation);
   });
 
+  test('OT-SES-222 the handshake budget passing in the turn the hold ends is judged (issue 72)', () async {
+    final hold = Completer<void>();
+    final harness = SessionHarness.create(holdAuthentication: hold.future);
+    addTearDown(harness.dispose);
+    harness.server.start();
+    await harness.writeHello();
+    await harness.writeAuthenticate('member');
+    expect((await harness.readControl())?.type, FrameType.hello);
+    await pump();
+    hold.complete();
+    harness.time.advance(const Duration(seconds: 10));
+    await harness.waitClosed(SessionCloseCode.handshakeTimeout);
+    expect(harness.server.isReady, isFalse);
+  });
+
   test('OT-SES-020 datagram closes protocol-violation', () async {
     final harness = SessionHarness.startReady();
     addTearDown(harness.dispose);

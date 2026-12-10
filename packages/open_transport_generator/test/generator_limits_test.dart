@@ -115,6 +115,162 @@ void main() {
     );
   });
 
+  // OT-CAT-022 stops the closing of templates "for any input". The body of every template is closed on its own, so the
+  // bound is on the whole catalog: the member visits of all closings share one budget, and the finite-value pass that
+  // follows visits only what those closings and the declared types gave it.
+  group('the work of closing the templates is bounded for the whole catalog', () {
+    String templates(int count, String Function(int i) members) => [
+      for (var i = 0; i < count; i++)
+        '{"name":"X$i","entry":"object","parameters":["T"],"members":[${members(i)}]}',
+    ].join(',');
+
+    test('a mesh of templates that name each other with their own parameter is refused, not run for hours', () {
+      // 50 templates, each with 50 list members of every template with its own parameter: regular, every closing is
+      // under 512 uses, and 2,500 body uses close 50 uses of 50 members each.
+      final text = catalogOf(
+        templates(
+          50,
+          (i) => [
+            for (var j = 0; j < 50; j++)
+              member('m${j.toString().padLeft(2, '0')}', 'list<X$j<T>>', j),
+          ].join(','),
+        ),
+      );
+      final findings = refused(text);
+      expect(findings, hasLength(1), reason: '$findings');
+      expect(
+        findings.single,
+        startsWith('generic-instantiation-limit /types/'),
+      );
+    });
+
+    test('templates that each reach a long chain with their own parameter are refused before the finite-value pass', () {
+      // 100 chained templates F0..F99 and 1,100 templates that name F0 with their own parameter: each closes a chain of
+      // 100 uses, 110,000 nodes in all, and `required` members keep every node on the finite-value pass.
+      final chain = [
+        for (var i = 0; i < 99; i++)
+          '{"name":"F$i","entry":"object","parameters":["A"],"members":[${member('next', 'F${i + 1}<A>', 0)}]}',
+        '{"name":"F99","entry":"object","parameters":["A"],"members":[${member('value', 'A', 0)}]}',
+      ].join(',');
+      final owners = [
+        for (var k = 0; k < 1100; k++)
+          '{"name":"Y$k","entry":"object","parameters":["P$k"],"members":[${member('first', 'F0<P$k>', 0)}]}',
+      ].join(',');
+      final findings = refused(catalogOf('$chain,$owners'));
+      expect(findings, hasLength(1), reason: '$findings');
+      expect(
+        findings.single,
+        startsWith('generic-instantiation-limit /types/'),
+      );
+    });
+  });
+
+  // One member visit of a closing is bounded by the size of the expression it would build, counted on the structure, not
+  // by the visits alone. A timeout cannot interrupt the synchronous closing, so each test measures the time: the visits
+  // that build the expressions take minutes for these catalogs, the refusal before the first one takes milliseconds.
+  group('one visit of a closing is bounded by the size of what it would build', () {
+    String tree(int depth, String leaf) => depth == 0
+        ? leaf
+        : 'P<${tree(depth - 1, leaf)},${tree(depth - 1, leaf)}>';
+    String chain(int depth, String leaf) =>
+        depth == 0 ? leaf : 'P<${chain(depth - 1, leaf)},K>';
+    String members(int count, String type) => [
+      for (var i = 0; i < count; i++)
+        member('m${i.toString().padLeft(4, '0')}', type, i),
+    ].join(',');
+    const p =
+        '{"name":"P","entry":"object","parameters":["A","B"],"members":[]}';
+
+    List<String> refusedWithin(String text, List<String> uses) {
+      final clock = Stopwatch()..start();
+      final findings = refused(text, uses: uses);
+      clock.stop();
+      expect(clock.elapsed, lessThan(const Duration(seconds: 10)));
+      return findings;
+    }
+
+    test('a member that names its parameter 256 times, closed with an argument of 766 parts, is refused at once', () {
+      final types = [
+        object('K', ''),
+        p,
+        '{"name":"Big","entry":"object","parameters":["T"],"members":[${members(100, tree(8, 'T'))}]}',
+      ].join(',');
+      expect(refusedWithin(catalogOf(types), ['Big<${tree(8, 'K')}>']), [
+        'generic-instantiation-limit /closedUses/0',
+      ]);
+    });
+
+    test('a member that names its parameter 256 times, closed with a name of 3,000 characters, is refused at once', () {
+      // 766 parts is under the parts limit, and the text is 256 x 3,000 characters.
+      final names = [
+        for (var i = 0; i < 300; i++)
+          'L${i.toString().padLeft(3, '0')}${'a' * 2990}',
+      ];
+      final types = [
+        for (final name in names) object(name, ''),
+        p,
+        '{"name":"Big","entry":"object","parameters":["T"],"members":[${members(100, tree(8, 'T'))}]}',
+      ].join(',');
+      final findings = refusedWithin(catalogOf(types), [
+        for (final name in names) 'Big<$name>',
+      ]);
+      expect(findings, hasLength(300), reason: '${findings.take(3)}');
+      expect(
+        findings.every(
+          (f) => f.startsWith('generic-instantiation-limit /closedUses/'),
+        ),
+        isTrue,
+      );
+    });
+
+    test('the finite-value pass does not build the members of a use that the closing refused for its depth', () {
+      // `T<X>` closes to `Q<P<..A..>, X>`, which nests 66 levels: refused for its depth alone, so it is not closed. The
+      // finite-value pass reaches it as a needed type, and each of the members of `Q` would be 256 copies of `X`.
+      final x = 'P<${chain(58, 'K')},${tree(7, 'K')}>';
+      final types = [
+        object('K', ''),
+        p,
+        '{"name":"Q","entry":"object","parameters":["C","B"],"members":[${members(600, tree(8, 'B'))}]}',
+        '{"name":"T","entry":"object","parameters":["A"],"members":[${member('q', 'Q<${chain(5, 'A')},A>', 0)}]}',
+        object('R', member('t', 'T<$x>', 0)),
+      ].join(',');
+      final findings = refusedWithin(catalogOf(types), const []);
+      expect(findings, [
+        'generic-instantiation-limit /types/4',
+        'type-nesting-too-deep /types/4/members/0/type',
+      ]);
+    });
+  });
+
+  // The finite-value pass has a budget of its own work, as the closing has: after a refusal for depth alone the closing
+  // stops, and the pass would go on through every distinct closed use that required members reach (4 members per level
+  // over 10 levels: 4^10 of them, each nested 600 levels deep).
+  test('the finite-value pass stops at its budget on a catalog whose closing was refused for depth', () {
+    String wrap(String pattern, String inner) =>
+        '${[for (final w in pattern.split('')) 'W$w<'].join()}$inner${'>' * pattern.length}';
+    final patterns = [
+      'a' * 59,
+      'b' * 59,
+      List.generate(59, (i) => i.isEven ? 'a' : 'b').join(),
+      List.generate(59, (i) => i.isEven ? 'b' : 'a').join(),
+    ];
+    final types = [
+      '{"name":"Wa","entry":"object","parameters":["T"],"members":[]}',
+      '{"name":"Wb","entry":"object","parameters":["T"],"members":[]}',
+      for (var level = 0; level < 10; level++)
+        '{"name":"L$level","entry":"object","parameters":["A"],"members":[${[for (var i = 0; i < 4; i++) member('m$i', level == 9 ? 'int32' : 'L${level + 1}<${wrap(patterns[i], 'A')}>', i)].join(',')}]}',
+    ].join(',');
+    final clock = Stopwatch()..start();
+    final findings = refused(catalogOf(types));
+    clock.stop();
+    expect(
+      findings.where((f) => f.startsWith('generic-instantiation-limit ')),
+      hasLength(1),
+      reason: '$findings',
+    );
+    expect(clock.elapsed, lessThan(const Duration(seconds: 20)));
+  });
+
   group('type parameters', () {
     for (final name in [
       'String',

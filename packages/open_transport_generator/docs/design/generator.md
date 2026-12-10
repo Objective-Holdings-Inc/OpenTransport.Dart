@@ -30,12 +30,16 @@ The input is a catalog JSON file. The reader is the generator's own:
 2. **The structure the generator consumes** (`catalog_reader.dart`): the exact keys of the document, the types and
    every member, case and enum value, the type-expression grammar of section 5, and every rule whose violation would make
    the generated code wrong or the generation loop forever: names (OT-CAT-010), orders and positions (OT-CAT-020), parents
-   and cycles (OT-CAT-021), generic arity and regular recursion with the instantiation limit (OT-CAT-022), enums
+   and cycles (OT-CAT-021), generic arity and regular recursion with the instantiation limit (OT-CAT-022; a template's own
+   body is closed with its parameters bare, so a template whose closure overflows is refused though nothing uses it, and
+   the member visits of all closings of a catalog share one budget of 100,000, a number the reference checker's work
+   cap also has, counted in another unit, and 8 MiB of characters of the member types that closings build; a member whose closed expression would exceed the parts limit or 16 KiB of text is refused before it is built, counted on its structure), finite values (OT-CAT-023: `uninhabitable-type`, judged only on a catalog that has no `non-regular-generic` and
+   whose closing has hit no limit: the reference reports it next to those, the generator does not), enums
    (OT-CAT-030), union tags and cases (OT-CAT-040), type expressions (OT-CAT-050, 051, 052), reserved names (OT-CAT-091,
    092). A finding is `{code, path, message}`: a code of `catalog.md` section 12 and the JSON pointer of the faulty
    element. Findings are sorted by path, then code (the order of `conformance/catalog/refusals.json`), all are printed, and
    the exit code is non-zero.
-3. **What it does not check**: `uninhabitable-type` and the rules that only a merge or a drift guard needs.
+3. **What it does not check**: the rules that only a merge or a drift guard needs.
    `CatalogCheck` (`tools/CatalogCheck` of the spec repository) is the conformance validator of the catalog format; the
    generator is not a second one. The tests run `CatalogCheck` on every fixture catalog they generate from (a documented
    step, below), and run the generator's reader against every refusal case of `refusals.json` that falls within its

@@ -91,7 +91,7 @@ final class SessionClient {
   SessionTimer? _refreshTimer;
   Completer<Duration>? _refreshWait;
   // A REFRESH written and not yet answered (OT-SES-262). The wait ends with the answer or the session, never with
-  // the caller: this stays true when a refresh call ends early.
+  // the caller: this stays true when a refresh call ends early, and is cleared only when the write of the REFRESH throws.
   bool _refreshAwaitsAnswer = false;
   String? _lastToken;
   int _refusalCount = 0;
@@ -413,8 +413,15 @@ final class SessionClient {
       (take) =>
           ProtocolCodec.writeRefresh(_transport.codec, Refresh(token), take),
     );
+    // Set before the write: the answer can be read before the write's future completes.
     _refreshAwaitsAnswer = true;
-    await _writeControl(refresh);
+    try {
+      await _writeControl(refresh);
+    } catch (_) {
+      // No REFRESH was sent, so none awaits an answer (OT-SES-262); the caller still gets the error.
+      _refreshAwaitsAnswer = false;
+      rethrow;
+    }
   }
 
   Future<void> _writeControl(Uint8List frame) =>

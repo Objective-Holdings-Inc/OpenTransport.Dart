@@ -286,6 +286,22 @@ const int _maxNesting = 64;
 const int _maxExpressionLength = 4096;
 const int _maxExpressionParts = 1024;
 
+/// The member visits of all closings of one catalog. The number is the reference checker's work cap (`MAX_WORK`); the
+/// unit is not the reference's, which counts the closed uses the finite-value pass reaches.
+const int _maxCloseWork = 100000;
+
+/// The separators that a member type may have once its parameters are closed. A closed use of at most 1,024 parts has at
+/// most 1,023 separators (one fewer than its parts) and the wrappers around it, a list or a map (at most 64 deep) and a
+/// nullable (at most one per list or map), add at most 3 each, 384 in all. A member that has more holds a use of more
+/// than 1,024 parts, which the closing refuses (OT-CAT-022), so refusing it here changes no verdict.
+const int _maxVisitSeparators = _maxExpressionParts + 6 * _maxNesting;
+
+/// The characters that a member type may have once its parameters are closed, and the characters of all the member types
+/// that the closings of one catalog build. Names have no length limit of their own, so the parts limit does not bound the
+/// text: 1,024 parts of names of 3,000 characters are 3 MB, and every nested use is printed again.
+const int _maxVisitChars = 16 * 1024;
+const int _maxCloseChars = 8 * 1024 * 1024;
+
 /// Reads and checks a catalog from UTF-8 [bytes]. Throws a [CatalogRefusal] with every finding when the text is
 /// refused; invalid UTF-8 is a `schema` finding of the document.
 Catalog readCatalogBytes(List<int> bytes) {
@@ -389,6 +405,36 @@ final class _Reader {
 
   /// The types whose members have a fault that makes their ranks meaningless.
   final Set<String> _memberFaults = {};
+
+  /// Whether closing the templates hit a limit of OT-CAT-022: the finite-value check does not run on that catalog.
+  bool _limitReported = false;
+
+  /// The member visits of every closing of the catalog so far, and the characters of the member types they built; the
+  /// budgets are [_maxCloseWork] and [_maxCloseChars] for all of them.
+  int _closeWork = 0;
+  int _closeChars = 0;
+
+  /// Takes one member visit of [chars] characters from the budgets of the catalog. The 512 closed uses of OT-CAT-022 bound
+  /// one closing, and the body of every template is closed on its own, so without these budgets the work would grow with
+  /// the number of templates times the uses in their bodies. When a budget is gone the catalog is refused with
+  /// `generic-instantiation-limit` at [origin], once, and no closing goes on.
+  bool _spend(String origin, int chars) {
+    if (_closeWork > _maxCloseWork || _closeChars > _maxCloseChars) {
+      return false;
+    }
+    _closeWork++;
+    _closeChars += chars;
+    if (_closeWork > _maxCloseWork || _closeChars > _maxCloseChars) {
+      _limitReported = true;
+      _add(
+        'generic-instantiation-limit',
+        origin,
+        'closing the templates of the catalog needs more than $_maxCloseWork member visits or $_maxCloseChars characters: the check stops here (OT-CAT-022)',
+      );
+      return false;
+    }
+    return true;
+  }
 
   void _add(String code, String path, String message) =>
       _findings.putIfAbsent((code, path), () => Finding(code, path, message));
@@ -1081,7 +1127,9 @@ final class _Reader {
       id: id,
       pattern: pattern,
       security: _readSecurity(map, path),
-      record: _readRecord(map['record'], pointer(path, 'record')),
+      record: map.containsKey('record')
+          ? _readRecord(map['record'], pointer(path, 'record'))
+          : null,
       operations: [
         if (operationsValue is List<Object?>)
           for (var i = 0; i < operationsValue.length; i++)
@@ -1096,10 +1144,8 @@ final class _Reader {
     );
   }
 
+  /// The `record` of a hub: a present value that is not an object is `schema`, and a null is not absent.
   RecordDecl? _readRecord(Object? value, String path) {
-    if (value == null) {
-      return null;
-    }
     final map = _object(value, path, {'type', 'patch'}, {'type', 'patch'});
     if (map == null) {
       return null;
@@ -2808,9 +2854,27 @@ final class _Reader {
       (u) => _close(u, path, templates, parents, memberTypes, closed, uses),
     );
     for (final t in types) {
-      if (_byName[t.name] != t ||
-          t.isEnum ||
-          (t.isObject && t.parameters.isNotEmpty)) {
+      if (_byName[t.name] != t || t.isEnum) {
+        continue;
+      }
+      if (t.isObject && t.parameters.isNotEmpty) {
+        // OT-CAT-022: the body of a template is closed with its own parameters bare, so a template whose closure
+        // overflows is refused though no use of it exists. Each use is closed on its own and only the first overflow
+        // of the catalog is reported; the closed uses are not kept.
+        final body = [
+          for (final m in t.members)
+            if (memberTypes[t.name]![m] case final type?)
+              (type, pointer(m.path, 'type')),
+          if (parents[t.name] case final parent?)
+            (parent, pointer(t.path, 'parent')),
+        ];
+        for (final (type, path) in body) {
+          uses(type, (u) {
+            if (!_limitReported) {
+              _close(u, path, templates, parents, memberTypes, {}, uses);
+            }
+          });
+        }
         continue;
       }
       final parent = parents[t.name];
@@ -2828,8 +2892,225 @@ final class _Reader {
       root(type, path);
     }
     _closeEntries(templates, parents, memberTypes, closed, uses);
+    if (!_limitReported) {
+      _checkFiniteValues(types, parents, memberTypes);
+    }
     return [for (final key in closed.keys.toList()..sort()) closed[key]!];
   }
+
+  /// OT-CAT-023: every declared type has a finite value. A node is a declared type (a template with its own parameters
+  /// bare), a closed use of a template, or a union taken as a parent (`@Name`: its own members only). A node has a value
+  /// when everything its required members name has one; a list, a map and a nullable slot can be empty and need nothing,
+  /// an enum has a value, and a union needs one of its cases. The nodes are the closed uses that required members reach,
+  /// each visited once. Every member the pass substitutes is measured and charged to a budget of its own first (the work
+  /// and the characters of the closing's budgets), so the pass is bounded by the declared types and that budget whatever
+  /// the closing stopped at.
+  void _checkFiniteValues(
+    List<_RawType> types,
+    Map<String, DeclRef?> parents,
+    Map<String, Map<_RawMember, TypeRef?>> memberTypes,
+  ) {
+    String keyOf(DeclRef use, bool base) => base ? '@$use' : '$use';
+    final needs = <String, List<String>>{};
+    final unions = <String>{};
+    // The pass has the work and the characters of the closing for itself, as the reference's pass has its own cap: after
+    // a refusal for depth alone the closing has stopped, and the closed uses that required members reach can be as many
+    // as 4 members per level over any number of levels. A member is charged when it is measured, before it is built.
+    var passWork = 0;
+    var passChars = 0;
+    final queue = <(DeclRef, bool, String)>[
+      for (final t in types)
+        if (_byName[t.name] == t && !t.isEnum)
+          (
+            DeclRef(t.name, [for (final p in t.parameters) ParamRef(p)]),
+            false,
+            t.path,
+          ),
+    ];
+    for (var next = 0; next < queue.length; next++) {
+      final (use, base, path) = queue[next];
+      final key = keyOf(use, base);
+      if (needs.containsKey(key)) {
+        continue;
+      }
+      final list = needs[key] = [];
+      final decl = _byName[use.name];
+      if (decl == null || decl.isEnum) {
+        continue;
+      }
+      final bound = {
+        for (var i = 0; i < decl.parameters.length && i < use.args.length; i++)
+          decl.parameters[i]: use.args[i],
+      };
+      final argumentSizes = {
+        for (final entry in bound.entries)
+          entry.key: _measure(entry.value, const {}),
+      };
+      // A need is substituted only when its size is one a visit of the closing accepts, so no expression that the
+      // closing did not look at is built here: the closing refuses a member that is over it, and a catalog that has been
+      // refused for its depth alone has such members and is not closed further.
+      void need(TypeRef type, {bool asBase = false}) {
+        final substituted = type.substitute(bound);
+        if (substituted is DeclRef && _byName.containsKey(substituted.name)) {
+          list.add(keyOf(substituted, asBase));
+          queue.add((substituted, asBase, path));
+        }
+      }
+
+      bool tooBig(TypeRef type) {
+        final size = _measure(type, argumentSizes);
+        passWork++;
+        passChars += size.chars;
+        if (!_overVisit(size) &&
+            passWork <= _maxCloseWork &&
+            passChars <= _maxCloseChars) {
+          return false;
+        }
+        _limitReported = true;
+        _add(
+          'generic-instantiation-limit',
+          path,
+          "the finite-value check stops at '${use.name}': the member types it closes are too many or too large to check (OT-CAT-022)",
+        );
+        return true;
+      }
+
+      if (decl.isUnion && !base) {
+        unions.add(key);
+        for (final c in decl.cases) {
+          if (_byName.containsKey(c.type)) {
+            need(DeclRef(c.type));
+          } else {
+            // A case that is not declared is a need that nothing visits, which is met.
+            list.add(c.type);
+          }
+        }
+        continue;
+      }
+      if (decl.isObject && decl.parameters.length != use.args.length) {
+        continue;
+      }
+      for (final m in decl.members) {
+        if (memberTypes[decl.name]?[m] case final type?) {
+          if (tooBig(type)) {
+            return;
+          }
+          need(type);
+        }
+      }
+      final parent = decl.isObject ? parents[decl.name] : null;
+      if (parent != null) {
+        if (tooBig(parent)) {
+          return;
+        }
+        final named = parent.substitute(bound);
+        need(
+          parent,
+          asBase: named is DeclRef && (_byName[named.name]?.isUnion ?? false),
+        );
+      }
+    }
+
+    bool met(String need) => !needs.containsKey(need);
+    final pending = <String, int>{};
+    final dependents = <String, List<String>>{};
+    final inhabited = <String>{};
+    final ready = <String>[];
+    for (final MapEntry(:key, value: list) in needs.entries) {
+      final open = [
+        for (final need in list)
+          if (!met(need)) need,
+      ];
+      for (final need in open) {
+        dependents.putIfAbsent(need, () => []).add(key);
+      }
+      final count = unions.contains(key)
+          ? (open.length < list.length || list.isEmpty ? 0 : 1)
+          : open.length;
+      pending[key] = count;
+      if (count == 0) {
+        inhabited.add(key);
+        ready.add(key);
+      }
+    }
+    for (var next = 0; next < ready.length; next++) {
+      for (final dependent in dependents[ready[next]] ?? const <String>[]) {
+        final left = pending[dependent]! - 1;
+        pending[dependent] = left;
+        if (left == 0 && inhabited.add(dependent)) {
+          ready.add(dependent);
+        }
+      }
+    }
+
+    // A type whose parent chain has a cycle, or reaches one, is judged by `parent-cycle` and not here (the reference
+    // skips it). Each name is settled once, so the walks of all the types together are linear.
+    final cyclic = <String, bool>{};
+    bool chainHasCycle(String start) {
+      final path = <String>[];
+      final onPath = <String>{};
+      var result = false;
+      for (String? name = start; name != null; name = parents[name]?.name) {
+        final known = cyclic[name];
+        if (known != null) {
+          result = known;
+          break;
+        }
+        if (!onPath.add(name)) {
+          result = true;
+          break;
+        }
+        path.add(name);
+      }
+      for (final name in path) {
+        cyclic[name] = result;
+      }
+      return result;
+    }
+
+    for (final t in types) {
+      if (_byName[t.name] != t || t.isEnum || chainHasCycle(t.name)) {
+        continue;
+      }
+      final key = t.isObject
+          ? '${DeclRef(t.name, [for (final p in t.parameters) ParamRef(p)])}'
+          : t.name;
+      if (needs.containsKey(key) && !inhabited.contains(key)) {
+        _add(
+          'uninhabitable-type',
+          t.path,
+          t.isObject
+              ? "'${t.name}' has no finite value: its required members lead back to itself"
+              : "'${t.name}' has no finite value: none of its cases has one",
+        );
+      }
+    }
+  }
+
+  /// The separators (`<`, `>` and `,`) and the characters in the text of [type] with each parameter of [arguments]
+  /// replaced by an argument of that size, counted on the structure: the text is not built, so the count costs the size of
+  /// [type] and no more, whatever the arguments name.
+  _Size _measure(TypeRef type, Map<String, _Size> arguments) => switch (type) {
+    KindRef(:final kind) => _Size(0, kind.length),
+    ParamRef(:final name) => arguments[name] ?? _Size(0, name.length),
+    ListRef(:final item) => _measure(item, arguments) + const _Size(2, 6),
+    NullableRef(:final item) => _measure(item, arguments) + const _Size(2, 10),
+    MapRef(:final value, :final uuidKey) =>
+      _measure(value, arguments) +
+          (uuidKey ? const _Size(3, 10) : const _Size(2, 5)),
+    DeclRef(:final name, :final args) =>
+      args.isEmpty
+          ? _Size(0, name.length)
+          : args.fold(
+              _Size(args.length + 1, name.length + args.length + 1),
+              (sum, a) => sum + _measure(a, arguments),
+            ),
+  };
+
+  /// Whether a member type of that [size] after closing is over what one visit may build: more parts than OT-CAT-022
+  /// allows a closed use, or more characters than any closed use of a catalog of this size can have.
+  bool _overVisit(_Size size) =>
+      size.separators > _maxVisitSeparators || size.chars > _maxVisitChars;
 
   /// The entries of `closedUses` (OT-CAT-004): each a closed use of a template, in order, unique, and not already named
   /// or reached by the rest of the catalog, including the types operations name.
@@ -2890,16 +3171,18 @@ final class _Reader {
     if (texts.toSet().length != texts.length) {
       return;
     }
+    final entryTexts = {
+      for (final entry in entries.entries) entry.key: entry.value.toString(),
+    };
     for (final i in entries.keys) {
-      final key = entries[i].toString();
+      final key = entryTexts[i]!;
       var redundant = base.contains(key);
       for (final j in entries.keys) {
         if (redundant || j == i) {
           continue;
         }
-        final reachesIt =
-            reached[j]!.containsKey(key) && entries[j].toString() != key;
-        final reachesBack = reached[i]!.containsKey(entries[j].toString());
+        final reachesIt = reached[j]!.containsKey(key) && entryTexts[j] != key;
+        final reachesBack = reached[i]!.containsKey(entryTexts[j]);
         // Of two entries that reach each other, the later one is redundant.
         if (reachesIt && (!reachesBack || j < i)) {
           redundant = true;
@@ -2933,6 +3216,7 @@ final class _Reader {
     }
     if (closed.length >= _maxClosedUses ||
         key.split(RegExp(r'[<>,]')).length > _maxExpressionParts) {
+      _limitReported = true;
       _add(
         'generic-instantiation-limit',
         origin,
@@ -2949,7 +3233,29 @@ final class _Reader {
       for (var i = 0; i < template.parameters.length; i++)
         template.parameters[i]: use.args[i],
     };
+    final argumentSizes = {
+      for (final entry in bound.entries)
+        entry.key: _measure(entry.value, const {}),
+    };
     void visit(TypeRef type) {
+      if (_closeWork > _maxCloseWork || _closeChars > _maxCloseChars) {
+        return;
+      }
+      final size = _measure(type, argumentSizes);
+      if (_overVisit(size)) {
+        // Counted on the structure, so that the expression is never built, printed or walked: one visit costs at most
+        // the size of the member type and of the arguments, whatever they name.
+        _limitReported = true;
+        _add(
+          'generic-instantiation-limit',
+          origin,
+          'a member type of ${template.name} closes to an expression of more than $_maxExpressionParts parts or $_maxVisitChars characters',
+        );
+        return;
+      }
+      if (!_spend(origin, size.chars)) {
+        return;
+      }
       final substituted = type.substitute(bound);
       if (_withinDepth(substituted, origin) == null) {
         return;
@@ -3189,4 +3495,15 @@ final class _ReachWalk {
   Set<String> _names(bool request) => request ? requestNames : readNames;
 
   static String _side(bool request) => request ? 'req:' : 'read:';
+}
+
+/// The separators and characters of the text of a type expression (see `_Reader._measure`).
+final class _Size {
+  const _Size(this.separators, this.chars);
+
+  final int separators;
+  final int chars;
+
+  _Size operator +(_Size other) =>
+      _Size(separators + other.separators, chars + other.chars);
 }
