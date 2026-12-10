@@ -45,7 +45,10 @@ repository must reproduce.
    `Decimal128`. Floats are rounded and printed with exact big-integer arithmetic.
 4. **Targets (design lock D4; spec D15, OT-WIRE-701).** The Dart VM and dart2wasm are the targets; the
    browser target is dart2wasm only. dart2js is UNSUPPORTED for 1.0 (owner decision, 2026-12-06, issue
-   OpenTransport.Dart-archive#80): no dart2js build is a supported mode. The `ensureExactIntegers()` guard is how this package meets
+   OpenTransport.Dart-archive#80): no dart2js build is a supported mode.
+   The libraries of the runtime, WebSocket and browser WebTransport packages must still COMPILE with dart2js, because
+   Flutter's web build also builds the dart2js fallback of a `--wasm` build: no integer literal above 2^53 that
+   JavaScript cannot represent (CI compiles `Scripts/js_compile_check.dart`). The `ensureExactIntegers()` guard is how this package meets
    OT-WIRE-701: where `int` is not exact it throws an `UnsupportedError` when a reader or writer is created
    (and in the 64-bit and wider value factories and conversions), so no value is read or written
    inexactly. Two repo-local Chrome tests check it
@@ -103,6 +106,7 @@ dart run tool/rust_notices.dart --check               # native/THIRD-PARTY-NOTIC
 cd ../..
 dart test Scripts/test                                # the release version script
 dart Scripts/set_version.dart check                   # the published packages are consistent
+dart compile js -o build/js_compile_check.js Scripts/js_compile_check.dart   # the libraries compile with dart2js
 dotnet Scripts/BannedTerms.cs --self-test
 dotnet Scripts/BannedTerms.cs --packages
 OT_BANNED_TERMS='<pattern>' dotnet Scripts/BannedTerms.cs

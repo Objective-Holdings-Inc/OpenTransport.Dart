@@ -99,8 +99,9 @@ final writer = MessagePackWriter()
 ```
 
 The browser target is dart2wasm only. **dart2js is unsupported for 1.0** (owner decision, 2026-12-06): its `int`
-is a double, and no dart2js build is a supported mode. The session layer (`package:open_transport/session.dart`)
-does not compile with dart2js. The `ensureExactIntegers()` guard is how this package meets OT-WIRE-701: every
+is a double, and no dart2js build is a supported mode. The libraries of this package
+still compile with dart2js, because Flutter's web build also builds the dart2js fallback of a `--wasm` build; a JavaScript run is
+refused at run time. The `ensureExactIntegers()` guard is how this package meets OT-WIRE-701: every
 reader and writer calls it when it is created (an application may also call it from `main`), and where `int` is not
 exact it throws a clear `UnsupportedError` before any value is read or written.
 `dart test -p chrome test/dart2js_refusal_test.dart` checks it (in the repository, not in the pub.dev archive).

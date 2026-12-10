@@ -2,7 +2,10 @@
 /// `max(L / 2, min(0.8 L, L - refreshBeforeExpiration))`.
 abstract final class RefreshSchedule {
   /// The largest lifetime whose `0.8 L` arithmetic fits in a signed 63-bit int.
-  static const int maxMicroseconds = 0x1FFFFFFFFFFFFFFF ~/ 4;
+  ///
+  /// Written as a shift because dart2js refuses a literal of this size. On JavaScript the value is not exact (its
+  /// shifts have 32 bits), which cannot matter: `ensureExactIntegers()` refuses before a lifetime is read.
+  static const int maxMicroseconds = (1 << 59) - 1;
 
   /// Whether [microseconds] is a lifetime the schedule can take (OT-SES-111, OT-SES-258).
   static bool canSchedule(int microseconds) =>

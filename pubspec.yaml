@@ -5,8 +5,13 @@ publish_to: none
 environment:
   sdk: ^3.14.0
 
-# The tests of Scripts/set_version.dart (dart test Scripts/test, from this directory).
+# The tests of Scripts/set_version.dart (dart test Scripts/test, from this directory), and the libraries that
+# Scripts/js_compile_check.dart imports (the dart2js compile gate). The workspace members resolve to their own
+# folders, so no version constraint is written here for set_version.dart to keep in step.
 dev_dependencies:
+  open_transport: any
+  open_transport_web: any
+  open_transport_websocket: any
   test: ^1.26.3
 
 workspace:

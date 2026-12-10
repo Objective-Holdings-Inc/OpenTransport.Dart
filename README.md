@@ -75,8 +75,9 @@ REFRESH to reach the server in the same turn the authentication hold ends. The o
 between the VM and dart2wasm; the property behind it, that such a frame is answered and never lost, is a test on both.
 
 The browser target is dart2wasm only. **dart2js is unsupported for 1.0** (owner decision, 2026-12-06): its `int`
-is a double and cannot hold the 64-bit and wider kinds, and no dart2js build is a supported mode. The session layer
-does not compile with dart2js (`refresh_schedule.dart` holds a 64-bit literal). The serialization library's
+is a double and cannot hold the 64-bit and wider kinds, and no dart2js build is a supported mode. The runtime, WebSocket and
+browser WebTransport libraries still compile with dart2js, because Flutter's web build also builds the dart2js fallback of a `--wasm` build (CI compiles
+`Scripts/js_compile_check.dart`); a JavaScript run is refused at run time. The serialization library's
 `ensureExactIntegers()` guard is how this package meets OT-WIRE-701: every reader and writer calls it when it is
 created, and where `int` is not exact it throws a clear `UnsupportedError` before any value is read or written. Two
 Chrome tests check it (`dart test -p chrome test/dart2js_refusal_test.dart` in `packages/open_transport`,

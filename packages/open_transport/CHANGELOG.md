@@ -2,6 +2,10 @@
 
 ## 0.2.0
 
+- The libraries compile with dart2js, which `flutter build web --wasm` also runs as its fallback:
+  `RefreshSchedule.maxMicroseconds` is `(1 << 59) - 1`, the same value on the VM and dart2wasm as the 61-bit literal it
+  replaces (dart2js refuses such a literal: "can't be represented exactly in JavaScript"). A JavaScript run is still
+  refused at run time by `ensureExactIntegers()`. CI compiles `Scripts/js_compile_check.dart`.
 - First publication on pub.dev (`0.2.0-beta.N`, then `0.2.0`). The archive holds `lib`, the README, the CHANGELOG and the
   LICENSE; the tests, tools and benchmarks stay in the repository, because they read the spec checkout beside it.
   `package:decimal` is constrained to the patch releases of 3.2 (`>=3.2.7 <3.3.0`; it was `3.2.7`) because the

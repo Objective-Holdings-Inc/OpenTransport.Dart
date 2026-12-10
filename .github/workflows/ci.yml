@@ -58,6 +58,11 @@ jobs:
         run: |
           dart test Scripts/test
           dart Scripts/set_version.dart check
+      # A Flutter web build with --wasm also builds the dart2js fallback, so the libraries a web application imports must
+      # compile with dart2js although a JavaScript run is refused (AGENTS.md, rule 4). Compile only, never run.
+      - name: Compile the libraries with dart2js
+        if: ${{ matrix.os == 'ubuntu-latest' }}
+        run: dart compile js -o build/js_compile_check.js Scripts/js_compile_check.dart
       # The registry's own checks of every published package, at the version of the tree. The release
       # workflow runs the same at the version it cuts.
       - name: Dry-run the publish of every package

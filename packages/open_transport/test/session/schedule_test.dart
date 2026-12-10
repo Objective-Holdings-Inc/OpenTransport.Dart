@@ -43,6 +43,31 @@ void main() {
     expect(fired, 0);
   });
 
+  // The constant is written as `(1 << 59) - 1` so that dart2js can compile it: a 61-bit literal is a compile error
+  // there. On the VM and dart2wasm its value is the one the literal gave: a quarter of 2^61 - 1, floored.
+  test(
+    'the lifetime cap is a quarter of 2^61 - 1, floored, and 0.8 L fits',
+    () {
+      final quarter = (BigInt.one << 61) - BigInt.one;
+      expect(
+        BigInt.from(RefreshSchedule.maxMicroseconds),
+        quarter ~/ BigInt.from(4),
+      );
+      expect(
+        BigInt.from(RefreshSchedule.maxMicroseconds) * BigInt.from(4) <=
+            (BigInt.one << 63) - BigInt.one,
+        isTrue,
+      );
+      expect(
+        RefreshSchedule.delay(
+          const Duration(microseconds: RefreshSchedule.maxMicroseconds),
+          Duration.zero,
+        ).inMicroseconds,
+        RefreshSchedule.maxMicroseconds * 4 ~/ 5,
+      );
+    },
+  );
+
   test('OT-SES-258 a lifetime that overflows the schedule is refused', () {
     expect(RefreshSchedule.canSchedule(0), isFalse);
     expect(RefreshSchedule.canSchedule(-1), isFalse);
