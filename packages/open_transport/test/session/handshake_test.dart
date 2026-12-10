@@ -8,6 +8,7 @@ import 'package:open_transport/session.dart';
 import 'package:test/test.dart';
 
 import 'support/harness.dart';
+import 'support/holding_session.dart';
 
 void main() {
   test('OT-SES-200 first control frame must be HELLO', () async {
@@ -358,6 +359,33 @@ void main() {
     final harness = SessionHarness.startReady();
     addTearDown(harness.dispose);
     await harness.handshake();
+    harness.time.advance(const Duration(seconds: 305));
+    await harness.waitClosed(SessionCloseCode.authExpired);
+  });
+
+  // A peer that never lets the AUTHENTICATED write finish (no flow-control credit) must not get a
+  // session that outlives its credential: the expiry timer runs from the moment the session is
+  // ready, not from the end of that write. The session already serves streams in that window.
+  test('OT-SES-225 a session whose AUTHENTICATED write never finishes still '
+      'closes auth-expired', () async {
+    late final HoldingControlSession held;
+    final harness = SessionHarness.create(
+      wrapServer: (server) =>
+          held = HoldingControlSession(server, FrameType.authenticated),
+    );
+    harness.server.start();
+    addTearDown(harness.dispose);
+    addTearDown(held.release);
+    await harness.writeHello();
+    expect((await harness.readControl())?.type, FrameType.hello);
+    await harness.writeAuthenticate('member');
+    await held.entered.timeout(const Duration(seconds: 2));
+    expect(harness.server.isReady, isTrue);
+    final get = await harness.openGet();
+    await harness.handler.entered.future.timeout(const Duration(seconds: 2));
+    expect(harness.server.liveStreamCount, 1);
+    expect(get.peerReset, isNull);
+
     harness.time.advance(const Duration(seconds: 305));
     await harness.waitClosed(SessionCloseCode.authExpired);
   });

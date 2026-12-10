@@ -9,15 +9,27 @@ final class FakeSessionClock implements SessionClock {
   final List<_FakeTimer> _timers = [];
   final List<void Function()> _queued = [];
 
+  /// How long before its due time a timer fires, as a system timer does: it counts whole
+  /// milliseconds on a monotonic clock while the code under test reads the wall clock. Zero (the
+  /// default) fires a timer when the clock reaches its due time.
+  Duration timerEarliness = Duration.zero;
+
+  /// How many timers the code under test has created, for a test that counts the re-arms of a timer.
+  int timersCreated = 0;
+
   @override
   DateTime get utcNow => _utcNow;
 
   @override
   SessionTimer schedule(Duration delay, void Function() callback) {
     final timer = _FakeTimer(callback);
-    final due = delay < Duration.zero ? Duration.zero : delay;
+    // A system timer takes the whole milliseconds of the wait and drops the rest.
+    final due = delay < Duration.zero
+        ? Duration.zero
+        : Duration(milliseconds: delay.inMilliseconds);
     timer.due = _utcNow.add(due);
     _timers.add(timer);
+    timersCreated++;
     return timer;
   }
 
@@ -27,7 +39,7 @@ final class FakeSessionClock implements SessionClock {
   void advance(Duration delta, {bool invoke = true}) {
     _utcNow = _utcNow.add(delta);
     for (final timer in _timers) {
-      timer.collectDue(_utcNow, _queued);
+      timer.collectDue(_utcNow.add(timerEarliness), _queued);
     }
     if (invoke) {
       invokeQueued();

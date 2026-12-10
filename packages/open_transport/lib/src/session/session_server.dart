@@ -896,22 +896,32 @@ final class SessionServer {
     return decoded.frame;
   }
 
+  /// Arms the one-shot expiry timer for the time left until [expiry] plus grace, in place of any
+  /// earlier one (OT-SES-225).
+  ///
+  /// The wait is rounded up to a whole millisecond, the unit of a system timer, which drops the
+  /// rest: a wait of 0.4 ms would be a timer of 0 ms that runs at once and, finding the clock still
+  /// early, arms again until the clock passes the deadline. A timer can run before the deadline
+  /// (it counts on another clock than the wall clock read here); the session then waits for the
+  /// remainder, so it ends at the deadline and not at the next event that happens to close it.
   void _scheduleExpiry(DateTime expiry) {
     _expiryTimer?.cancel();
-    var due = expiry
+    final left = expiry
         .add(_options.expiryGrace)
         .difference(_options.clock.utcNow);
-    if (due < Duration.zero) {
-      due = Duration.zero;
-    }
+    final due = left <= Duration.zero
+        ? Duration.zero
+        : Duration(milliseconds: (left.inMicroseconds + 999) ~/ 1000);
     _expiryTimer = _options.clock.schedule(due, () {
       final current = _expiry;
       if (current == null || _closing || _stopping) {
         return;
       }
-      if (!_options.clock.utcNow.isBefore(current.add(_options.expiryGrace))) {
-        unawaited(_close(SessionCloseCode.authExpired));
+      if (_options.clock.utcNow.isBefore(current.add(_options.expiryGrace))) {
+        _scheduleExpiry(current);
+        return;
       }
+      unawaited(_close(SessionCloseCode.authExpired));
     });
   }
 

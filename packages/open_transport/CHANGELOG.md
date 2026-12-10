@@ -2,6 +2,11 @@
 
 ## 0.2.0
 
+- A session ends at its credential's expiry plus grace (OT-SES-225, issue 86). The expiry timer of `SessionServer` read
+  the clock when it fired and, finding it before the deadline, neither closed the session nor armed the timer again, so a
+  callback that ran early (a system timer takes whole milliseconds and counts on another clock than the wall clock) left
+  the session open past its credential. It now arms the timer for the time that is left, rounded up to a whole
+  millisecond, so a timer that is early again waits again and never spins.
 - The libraries compile with dart2js, which `flutter build web --wasm` also runs as its fallback:
   `RefreshSchedule.maxMicroseconds` is `(1 << 59) - 1`, the same value on the VM and dart2wasm as the 61-bit literal it
   replaces (dart2js refuses such a literal: "can't be represented exactly in JavaScript"). A JavaScript run is still
