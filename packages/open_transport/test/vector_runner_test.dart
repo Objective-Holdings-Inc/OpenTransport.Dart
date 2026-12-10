@@ -40,9 +40,7 @@ void main() {
 
   setUpAll(() async {
     source = await openSpecSource();
-    final catalog = Catalog.parse(
-      await source.read('fixture.opentransport.json'),
-    );
+    final catalog = Catalog.parse(await source.read('objects.catalog.json'));
     for (final name in _vectorFiles) {
       final file = await VectorFile.load(source, name);
       reports[name] = runVectorFile(file, catalog: catalog);

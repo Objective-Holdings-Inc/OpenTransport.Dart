@@ -1,4 +1,4 @@
-import 'dart:convert';
+import 'lossless_json.dart';
 
 /// A type expression of a vector slot: a name with type arguments, such as `int32`,
 /// `nullable<int32>`, `list<Flat5>` or `Page<int32>`.
@@ -263,7 +263,7 @@ final class ObjectDef {
   final List<String> parameters;
 }
 
-/// The fixture catalog (`vectors/fixture.opentransport.json`), with the position of every member
+/// The fixture catalog (`conformance/catalog/objects.catalog.json`, a catalog document), with the position of every member
 /// checked against the rank the runner computes from OT-WIRE-523.
 final class Catalog {
   Catalog._(this._objects, this._enums, this._unions, this._declarations);
@@ -271,10 +271,11 @@ final class Catalog {
   /// Reads the fixture text. Throws a [FormatException] naming every member whose `position` differs
   /// from its rank: a disagreement between the fixture and the rule fails the runner.
   factory Catalog.parse(String text) {
-    final fixture = jsonDecode(text) as Map<String, Object?>;
+    final fixture = parseLosslessJson(text)! as Map<String, Object?>;
     final objects = <String, ObjectDef>{};
     final enums = <String, EnumDef>{};
     final unions = <String, UnionDef>{};
+    final unionLevels = <String, TypeDecl>{};
     final tagDisagreements = <String>[];
     for (final raw in fixture['types']! as List<Object?>) {
       final type = raw! as Map<String, Object?>;
@@ -291,9 +292,14 @@ final class Catalog {
         case 'enum':
           enums[name] = EnumDef(name, type['underlying']! as String, [
             for (final m in type['members']! as List<Object?>)
-              _declaredBits((m! as Map<String, Object?>)['value']! as String),
+              _declaredBits((m! as Map<String, Object?>)['value']! as BigInt),
           ], flags: type['flags'] == true);
         case 'union':
+          // A union is the abstract base of its cases (OT-CAT-040): its own members are the first level of every case.
+          unionLevels[name] = TypeDecl(name, [
+            for (final m in (type['members'] as List<Object?>?) ?? const [])
+              _member(m! as Map<String, Object?>),
+          ]);
           // The tag of a case is the rank of its id by UTF-8 bytes (OT-WIRE-530); a case id is
           // ASCII (OT-WIRE-527), so comparing code units is comparing bytes. The fixture's tag must
           // be that rank, as its positions must be the ranks of OT-WIRE-523.
@@ -302,7 +308,7 @@ final class Catalog {
               c! as Map<String, Object?>,
           ]..sort((a, b) => (a['id']! as String).compareTo(b['id']! as String));
           for (var rank = 0; rank < cases.length; rank++) {
-            if (cases[rank]['tag'] != rank) {
+            if (_int(cases[rank]['tag']) != rank) {
               tagDisagreements.add(
                 '$name.${cases[rank]['id']}: the fixture says tag ${cases[rank]['tag']}, '
                 'OT-WIRE-530 ranks it $rank',
@@ -317,7 +323,10 @@ final class Catalog {
           throw FormatException('unknown catalog entry ${type['entry']}');
       }
     }
-    final declarations = {for (final o in objects.values) o.decl.name: o.decl};
+    final declarations = {
+      for (final o in objects.values) o.decl.name: o.decl,
+      ...unionLevels,
+    };
     final disagreements = [...tagDisagreements];
     for (final decl in declarations.values) {
       final ranked = memberOrder(decl.name, declarations);
@@ -338,16 +347,24 @@ final class Catalog {
     return Catalog._(objects, enums, unions, declarations);
   }
 
-  /// The 64-bit pattern of a declared member value: the text is read as a [BigInt] first, so a
-  /// `uint64` member at 2^63 or above does not overflow an `int` parse.
-  static int _declaredBits(String text) =>
-      BigInt.parse(text).toSigned(64).toInt();
+  /// The 64-bit pattern of a declared member value: a JSON integer, read exactly as a [BigInt], so a `uint64` member
+  /// at 2^63 or above keeps its bits.
+  static int _declaredBits(BigInt value) => value.toSigned(64).toInt();
+
+  /// A small JSON integer of the catalog (`order`, `position`, `tag`), or null when the key is absent.
+  static int? _int(Object? value) {
+    final big = value as BigInt?;
+    if (big != null && !big.isValidInt) {
+      throw FormatException('a small integer was expected, not $big');
+    }
+    return big?.toInt();
+  }
 
   static MemberDecl _member(Map<String, Object?> m) => MemberDecl(
     m['name']! as String,
     m['type']! as String,
-    order: m['order'] as int?,
-    position: m['position'] as int?,
+    order: _int(m['order']),
+    position: _int(m['position']),
   );
 
   final Map<String, ObjectDef> _objects;

@@ -236,26 +236,40 @@ void main() {
     _assertFile('record-hub.json', recordInSlice, recordLaterSlice);
   });
 
-  // The session-only hub scenarios of hubs.json (OT-CAT-061) are walked in hub_session_only_test.dart, and the three
-  // calls through the generated client in open_transport_generator/test/generated_session_only_hub_test.dart. The other
-  // scenarios of hubs.json are not classified by this slice.
-  test('OT-CAT-061 hubs.json session-only hub scenarios exist', () {
-    const walked = {
-      'hub-session-only-unary',
-      'hub-session-only-server-stream',
-      'hub-session-only-client-stream',
-      'hub-session-only-needs-a-principal',
-    };
-    final document = jsonDecode(
-      File(
-        '${locateSpec(Directory.current).path}/conformance/scenarios/hubs.json',
-      ).readAsStringSync(),
-    ) as Map<String, Object?>;
-    final ids = {
-      for (final scenario in document['scenarios']! as List<Object?>)
-        (scenario! as Map<String, Object?>)['id']! as String,
-    };
-    expect(ids.containsAll(walked), isTrue, reason: '$walked in $ids');
+  // Every scenario of hubs.json is classified. The session-only hub scenarios (OT-CAT-061) are walked in
+  // hub_session_only_test.dart and, through the generated client, in generated_session_only_hub_test.dart; the client
+  // side of the three client-channel scenarios is walked in hubs_client_channel_test.dart.
+  const hubsWalked = {
+    'client-channel-push',
+    'push-of-another-operation',
+    'hub-session-only-unary',
+    'hub-session-only-server-stream',
+    'hub-session-only-client-stream',
+    'hub-session-only-needs-a-principal',
+  };
+
+  // `client-channel-push-before-ready` is walked on its client side only: the hub's call before the OPEN is never queued
+  // (OT-SES-613), which the session server has no hub state to run (OpenTransport.Dart issue 80).
+  const hubsClientHalfWalked = {'client-channel-push-before-ready'};
+
+  // The scenarios whose subject is the server and that no test of this library walks (OpenTransport.Dart issue 80): the
+  // session server serves `<hub>/client` as one operation through its handler and has no hub state to run them against.
+  const hubsServerGap = {
+    'client-channel-second-open',
+    'client-channel-cancel-then-reopen',
+    'client-channel-forbidden',
+    'client-channel-with-role',
+    'client-channel-of-hub-without-push',
+    'client-channel-message-refused',
+    'client-channel-too-slow',
+    'hub-state-per-session',
+  };
+
+  test('OT-CAT-061 hubs.json: every scenario is walked or a named gap', () {
+    _assertFile('hubs.json', {
+      ...hubsWalked,
+      ...hubsClientHalfWalked,
+    }, hubsServerGap);
   });
 
   // The `uri-*` scenarios of operations.json (OT-WIRE-420 to 422, design lock C18). `uri-round-trip` has a client
@@ -921,6 +935,11 @@ void _assertFile(String file, Set<String> inSlice, Set<String> laterSlice) {
       (scenario! as Map<String, Object?>)['id']! as String,
   };
   // Every miss is reported at once, so one run names each unclassified id.
+  expect(
+    inSlice.intersection(laterSlice),
+    isEmpty,
+    reason: '$file: a scenario is classified as walked and as later',
+  );
   expect([
     for (final id in ids)
       if (!inSlice.contains(id) && !laterSlice.contains(id))

@@ -16,7 +16,7 @@ import '../../open_transport/tool/spec_locator.dart';
 /// The spec files the generated tests read, relative to the spec checkout.
 const List<String> specFiles = [
   'vectors/objects.json',
-  'vectors/fixture.opentransport.json',
+  'conformance/catalog/objects.catalog.json',
 ];
 
 void main() {

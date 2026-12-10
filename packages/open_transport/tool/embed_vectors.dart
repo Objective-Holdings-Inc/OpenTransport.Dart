@@ -23,7 +23,7 @@ const List<String> specFiles = [
   'vectors/decimal-arith.json',
   'vectors/wire.json',
   'vectors/objects.json',
-  'vectors/fixture.opentransport.json',
+  'conformance/catalog/objects.catalog.json',
   'vectors/generator-diagnostics.json',
   'vectors/manifest.json',
   'vectors/session.json',

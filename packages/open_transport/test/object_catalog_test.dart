@@ -10,6 +10,7 @@ import 'dart:convert';
 import 'package:test/test.dart';
 
 import 'support/catalog.dart';
+import 'support/lossless_json.dart';
 import 'support/spec_source.dart';
 import 'support/spec_source_loader.dart';
 
@@ -19,7 +20,7 @@ void main() {
 
   setUpAll(() async {
     source = await openSpecSource();
-    fixtureText = await source.read('fixture.opentransport.json');
+    fixtureText = await source.read('objects.catalog.json');
   });
 
   test('every position of the fixture is the rank OT-WIRE-523 gives', () {
@@ -42,16 +43,16 @@ void main() {
   });
 
   test('a position that differs from its rank fails the runner', () {
-    final fixture = jsonDecode(fixtureText) as Map<String, Object?>;
+    final fixture = parseLosslessJson(fixtureText)! as Map<String, Object?>;
     final flat5 = (fixture['types']! as List<Object?>)
         .cast<Map<String, Object?>>()
         .firstWhere((t) => t['name'] == 'Flat5');
     final alpha = (flat5['members']! as List<Object?>)
         .cast<Map<String, Object?>>()
         .firstWhere((m) => m['name'] == 'alpha');
-    alpha['position'] = 3;
+    alpha['position'] = BigInt.from(3);
     expect(
-      () => Catalog.parse(jsonEncode(fixture)),
+      () => Catalog.parse(encodeLosslessJson(fixture)),
       throwsA(
         isA<FormatException>().having(
           (e) => e.message,
@@ -71,16 +72,16 @@ void main() {
   });
 
   test('a tag that differs from its rank fails the runner', () {
-    final fixture = jsonDecode(fixtureText) as Map<String, Object?>;
+    final fixture = parseLosslessJson(fixtureText)! as Map<String, Object?>;
     final shape = (fixture['types']! as List<Object?>)
         .cast<Map<String, Object?>>()
         .firstWhere((t) => t['name'] == 'Shape');
     final circle = (shape['cases']! as List<Object?>)
         .cast<Map<String, Object?>>()
         .firstWhere((c) => c['id'] == 'circle');
-    circle['tag'] = 1;
+    circle['tag'] = BigInt.one;
     expect(
-      () => Catalog.parse(jsonEncode(fixture)),
+      () => Catalog.parse(encodeLosslessJson(fixture)),
       throwsA(
         isA<FormatException>().having(
           (e) => e.message,
@@ -89,6 +90,56 @@ void main() {
         ),
       ),
     );
+  });
+
+  // OT-CAT-040: a union is the abstract base of its cases, so its own members are the first level of every case and take
+  // the first ranks of OT-WIRE-523. The fixture's `Shape` has none; these two tests give it one.
+  group('the own members of a union are the first level of its cases', () {
+    Map<String, Object?> typeNamed(Map<String, Object?> fixture, String name) =>
+        (fixture['types']! as List<Object?>)
+            .cast<Map<String, Object?>>()
+            .firstWhere((t) => t['name'] == name);
+
+    Map<String, Object?> shapeWithMember({required bool shiftCases}) {
+      final fixture = parseLosslessJson(fixtureText)! as Map<String, Object?>;
+      typeNamed(fixture, 'Shape')['members'] = [
+        {'name': 'z', 'type': 'int32', 'position': BigInt.zero},
+      ];
+      if (shiftCases) {
+        for (final name in ['Circle', 'Square']) {
+          for (final m
+              in (typeNamed(fixture, name)['members']! as List<Object?>)
+                  .cast<Map<String, Object?>>()) {
+            m['position'] = (m['position']! as BigInt) + BigInt.one;
+          }
+        }
+      }
+      return fixture;
+    }
+
+    test('they come first in every case, and the positions of the case members follow them', () {
+      final catalog = Catalog.parse(
+        encodeLosslessJson(shapeWithMember(shiftCases: true)),
+      );
+      for (final name in ['Circle', 'Square']) {
+        expect(catalog.membersOf(name).first.name, 'z', reason: name);
+      }
+    });
+
+    test('a case whose positions ignore them is refused', () {
+      expect(
+        () => Catalog.parse(
+          encodeLosslessJson(shapeWithMember(shiftCases: false)),
+        ),
+        throwsA(
+          isA<FormatException>().having(
+            (e) => e.message,
+            'message',
+            allOf(contains('Circle.label'), contains('position 0')),
+          ),
+        ),
+      );
+    });
   });
 
   test('the base type members are a fixed prefix of every subtype', () {
@@ -210,7 +261,7 @@ void main() {
 
   test('the case ids of the fixture unions are accepted', () {
     final catalog = Catalog.parse(fixtureText);
-    final fixture = jsonDecode(fixtureText) as Map<String, Object?>;
+    final fixture = parseLosslessJson(fixtureText)! as Map<String, Object?>;
     final unions = [
       for (final t
           in (fixture['types']! as List<Object?>).cast<Map<String, Object?>>())

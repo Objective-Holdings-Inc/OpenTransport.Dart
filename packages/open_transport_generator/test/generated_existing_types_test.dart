@@ -15,8 +15,8 @@ import 'package:open_transport/session.dart';
 import 'package:test/test.dart';
 import 'package:uuid/uuid_value.dart';
 
-import '../../open_transport/test/session/support/harness.dart';
 import 'fixtures/out/existing_types/existing_types.dart';
+import 'support/session_rig.dart';
 
 final UuidValue firstId = UuidValue.fromString(
   '11111111-2222-3333-4444-555555555555',
@@ -393,77 +393,38 @@ Future<ConnectorsHubClient> _connect(
   _StubServer server, {
   required SessionCodecKind codec,
 }) async {
-  final harness = SessionHarness.startReady(
-    codec: codec,
-    catalog: _HubCatalog(),
-    handler: server,
-    validator: _TokenValidator(),
-  );
   addTearDown(() => expect(server.faults, isEmpty));
-  addTearDown(harness.dispose);
-  final session = SessionClient(
-    transport: harness.duplex.client,
-    options: SessionClientOptions(
-      catalogVersion: '1.0',
-      clock: harness.time,
-      enableAutoRefresh: false,
-    ),
-    tokens: (_) async => 'user',
+  final session = await connectSession(
+    codec: codec,
+    // The operations of the fixture hub, by the composed path of the catalog.
+    catalog: HubCatalog([
+      OperationDescriptor(
+        key: 'v1/connectors/stream',
+        shape: CallShape.duplex,
+        parameters: const [],
+        roles: const ['User'],
+      ),
+      OperationDescriptor(
+        key: 'v1/connectors/latest/{kind}',
+        shape: CallShape.unary,
+        parameters: const [ParameterSlot('kind', SlotKind.int32)],
+        roles: const ['User'],
+      ),
+      OperationDescriptor(
+        key: 'v1/connectors/grant/{rights}',
+        shape: CallShape.unary,
+        parameters: const [ParameterSlot('rights', SlotKind.int32)],
+        roles: const ['User'],
+      ),
+    ]),
+    handler: server,
+    // One bearer token, `user`, that holds the role `User`.
+    validator: RoleTokenValidator({
+      'user': const ['User'],
+    }),
+    token: 'user',
   );
-  addTearDown(session.dispose);
-  await session.handshake();
   return ConnectorsHubClient(session);
-}
-
-/// The two operations of the fixture hub, by the composed path of the catalog.
-final class _HubCatalog implements OperationCatalog {
-  final OperationDescriptor _stream = OperationDescriptor(
-    key: 'v1/connectors/stream',
-    shape: CallShape.duplex,
-    parameters: const [],
-    roles: const ['User'],
-  );
-  final OperationDescriptor _latest = OperationDescriptor(
-    key: 'v1/connectors/latest/{kind}',
-    shape: CallShape.unary,
-    parameters: const [ParameterSlot('kind', SlotKind.int32)],
-    roles: const ['User'],
-  );
-
-  final OperationDescriptor _grant = OperationDescriptor(
-    key: 'v1/connectors/grant/{rights}',
-    shape: CallShape.unary,
-    parameters: const [ParameterSlot('rights', SlotKind.int32)],
-    roles: const ['User'],
-  );
-
-  @override
-  String get version => '1.0';
-
-  @override
-  OperationDescriptor? tryGet(String key) => switch (key) {
-    'v1/connectors/stream' => _stream,
-    'v1/connectors/latest/{kind}' => _latest,
-    'v1/connectors/grant/{rights}' => _grant,
-    _ => null,
-  };
-}
-
-/// One bearer token, `user`, that holds the role `User`.
-final class _TokenValidator implements CredentialValidator {
-  @override
-  Future<CredentialValidation> validate(String? token, DateTime now) async =>
-      token == 'user'
-      ? CredentialValidation.accept(
-          SessionPrincipal(
-            subject: 's1',
-            issuer: 'https://issuer.example',
-            roles: const ['User'],
-            issuedAt: now,
-          ),
-          expiry: now.add(const Duration(seconds: 300)),
-        )
-      : CredentialValidation.refused;
 }
 
 /// The stub server of the hub: decodes each request of the duplex call with the generated codec, records it and answers

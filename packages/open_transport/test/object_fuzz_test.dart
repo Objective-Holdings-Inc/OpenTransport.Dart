@@ -184,7 +184,7 @@ void main() {
 
   setUpAll(() async {
     catalog = Catalog.parse(
-      await (await openSpecSource()).read('fixture.opentransport.json'),
+      await (await openSpecSource()).read('objects.catalog.json'),
     );
   });
 

@@ -17,7 +17,11 @@ final class _DirectorySpecSource implements SpecSource {
 
   @override
   Future<String> read(String name) {
-    final folder = name == 'slots.json' ? 'spec' : 'vectors';
+    final folder = switch (name) {
+      'slots.json' => 'spec',
+      'objects.catalog.json' => 'conformance/catalog',
+      _ => 'vectors',
+    };
     return File('${_root.path}/$folder/$name').readAsString();
   }
 }

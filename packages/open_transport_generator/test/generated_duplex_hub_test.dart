@@ -12,8 +12,8 @@ import 'package:open_transport/session.dart';
 import 'package:test/test.dart';
 import 'package:uuid/uuid_value.dart';
 
-import '../../open_transport/test/session/support/harness.dart';
 import 'fixtures/out/duplex_hub/duplex_hub.dart';
+import 'support/session_rig.dart';
 
 final UuidValue firstId = UuidValue.fromString(
   '11111111-2222-3333-4444-555555555555',
@@ -159,67 +159,27 @@ Future<ConnectorsHubClient> _connect(
   required SessionCodecKind codec,
   required String token,
 }) async {
-  final harness = SessionHarness.startReady(
-    codec: codec,
-    catalog: _HubCatalog(),
-    handler: server,
-    validator: _TokenValidator(),
-  );
   addTearDown(() => expect(server.faults, isEmpty));
-  addTearDown(harness.dispose);
-  final session = SessionClient(
-    transport: harness.duplex.client,
-    options: SessionClientOptions(
-      catalogVersion: '1.0',
-      clock: harness.time,
-      enableAutoRefresh: false,
-    ),
-    tokens: (_) async => token,
-  );
-  addTearDown(session.dispose);
-  await session.handshake();
-  return ConnectorsHubClient(session);
-}
-
-/// `v1/connectors/stream` of the fixture: the composed path of the catalog, a duplex call, role `User`.
-final class _HubCatalog implements OperationCatalog {
-  final OperationDescriptor _stream = OperationDescriptor(
-    key: 'v1/connectors/stream',
-    shape: CallShape.duplex,
-    parameters: const [],
-    roles: const ['User'],
-  );
-
-  @override
-  String get version => '1.0';
-
-  @override
-  OperationDescriptor? tryGet(String key) =>
-      key == _stream.key ? _stream : null;
-}
-
-/// Two bearer tokens: `user` holds the role `User`, `member` does not.
-final class _TokenValidator implements CredentialValidator {
-  @override
-  Future<CredentialValidation> validate(String? token, DateTime now) async {
-    final roles = switch (token) {
-      'user' => const ['User'],
-      'member' => const ['member'],
-      _ => null,
-    };
-    if (roles == null) {
-      return CredentialValidation.refused;
-    }
-    return CredentialValidation.accept(
-      SessionPrincipal(
-        subject: 's1',
-        issuer: 'https://issuer.example',
-        roles: roles,
-        issuedAt: now,
+  final session = await connectSession(
+    codec: codec,
+    catalog: HubCatalog([
+      // `v1/connectors/stream` of the fixture: the composed path of the catalog, a duplex call, role `User`.
+      OperationDescriptor(
+        key: 'v1/connectors/stream',
+        shape: CallShape.duplex,
+        parameters: const [],
+        roles: const ['User'],
       ),
-      expiry: now.add(const Duration(seconds: 300)),
-    );
-  }
+    ]),
+    handler: server,
+    // Two bearer tokens: `user` holds the role `User`, `member` does not.
+    validator: RoleTokenValidator({
+      'user': const ['User'],
+      'member': const ['member'],
+    }),
+    token: token,
+  );
+  return ConnectorsHubClient(session);
 }
 
 /// The stub server of the hub: decodes every request with the generated codec, records it, and answers with the same

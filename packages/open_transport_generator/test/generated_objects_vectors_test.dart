@@ -30,7 +30,7 @@ void main() {
 
   setUpAll(() async {
     final SpecSource source = await openSpecSource();
-    oracle = Catalog.parse(await source.read('fixture.opentransport.json'));
+    oracle = Catalog.parse(await source.read('objects.catalog.json'));
     file = await VectorFile.load(source, 'objects.json');
     unrepresentable.clear();
     generated = runVectorFile(file, catalog: oracle, codecFor: generatedCodec);

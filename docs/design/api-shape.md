@@ -259,7 +259,7 @@ Flat5? read(MessagePackReader r) {
 ## The runner
 
 `test/support` holds a catalog-driven interpreter in the test code only (`catalog.dart`, `object_codecs.dart`,
-`slot_codecs.dart`): it reads `fixture.opentransport.json` and drives the primitives above for the object types (with
+`slot_codecs.dart`): it reads `objects.catalog.json` (a catalog document, with a small lossless JSON reader of its own in `lossless_json.dart`, since `dart:convert` holds an integer beyond 2^63 as a `double`) and drives the primitives above for the object types (with
 parents and closed generics), enums, flags, unions and `json` trees named by `objects.json`, on both wires. It computes the rank
 of OT-WIRE-523 for every fixture member and the tag of OT-WIRE-530 for every union case, and fails when the fixture's
 `position` or `tag` differs (`Catalog.parse` throws), and it runs `generator-diagnostics.json` as a pure function of the same
