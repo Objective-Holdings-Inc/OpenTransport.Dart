@@ -56,6 +56,8 @@ void main() {
     'handshake-validation-throw-closes',
     // Walked step by step on both transports in anonymous_test.dart.
     'anonymous-session',
+    // OT-SES-226: the anonymous expiry is measured from the send of AUTHENTICATED (issue 52).
+    'anonymous-expiry-from-authenticated',
   };
 
   // server-keep-alive sends a QUIC PING (WebTransport) then a WebSocket ping.
@@ -65,9 +67,6 @@ void main() {
     'unidirectional-stream-refused',
     'server-opened-stream-refused',
     'server-keep-alive',
-    // The anonymous expiry is measured from the send of AUTHENTICATED (OT-SES-226, spec e785e9e); this server still
-    // measures from the arrival of AUTHENTICATE (issue 52).
-    'anonymous-expiry-from-authenticated',
   };
 
   // The anonymous-operation scenarios of the spec (OT-SES-226, OT-SES-316, OT-SES-830, OT-CAT-120) whose subject is a
@@ -135,9 +134,13 @@ void main() {
   // Every scenario of the spec that names anonymous is classified: the one this library walks, or a server subject that
   // is out of scope. A new anonymous scenario, or one whose subject is not a server, fails here until it is classified.
   test('every anonymous scenario of the spec is walked or a classified server subject', () {
-    const walked = {'session.json': 'anonymous-session'};
-    // The later-slice ids above, each named by an open issue: the anonymous expiry (issue 52) and the REFRESHED an
-    // anonymous client refuses (issue 53).
+    const walked = {
+      'session.json': {
+        'anonymous-session',
+        'anonymous-expiry-from-authenticated',
+      },
+    };
+    // The later-slice ids above, each named by an open issue: the REFRESHED an anonymous client refuses (issue 53).
     const laterSlice = {
       'session.json': sessionLaterSlice,
       'refresh.json': refreshLaterSlice,
@@ -180,7 +183,7 @@ void main() {
       };
       final outOfScope = serverOutOfScope[file] ?? const <String>{};
       for (final entry in anonymous.entries) {
-        if (walked[file] == entry.key ||
+        if ((walked[file] ?? const <String>{}).contains(entry.key) ||
             (laterSlice[file] ?? const <String>{}).contains(entry.key)) {
           classified++;
         } else if (outOfScope.contains(entry.key)) {
@@ -206,7 +209,7 @@ void main() {
       reason: 'the scenario files were not found',
     );
     expect(problems, isEmpty);
-    // One walked scenario, six server subjects and two later-slice scenarios, the whole of what the spec names anonymous.
+    // Two walked scenarios, six server subjects and one later-slice scenario, the whole of what the spec names anonymous.
     expect(classified, 9);
   });
 
