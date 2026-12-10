@@ -135,8 +135,10 @@ jobs:
         if: ${{ matrix.os == 'ubuntu-latest' }}
         working-directory: packages/open_transport_web
         run: dart test -x chrome -x live
+      # The generator tests run on Linux and on Windows, where paths and file modes differ (issue 44). The macOS leg does
+      # not run them.
       - name: Test the generator
-        if: ${{ matrix.os == 'ubuntu-latest' }}
+        if: ${{ matrix.os == 'ubuntu-latest' || matrix.os == 'windows-latest' }}
         working-directory: packages/open_transport_generator
         run: dart test
       # The offline tests of the native package: the fake layer, and the real library's handle and token

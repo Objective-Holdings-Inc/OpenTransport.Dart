@@ -6,12 +6,17 @@ library;
 import 'dart:io';
 
 import 'package:open_transport_generator/open_transport_generator.dart';
+import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
 import 'support/catalog_text.dart';
 import 'support/mini_catalog.dart';
 
 typedef Run = ({int code, String out, String err});
+
+/// [path] with the separators of the platform written as `/`: the config tests name their paths as the spec does, and the
+/// tool writes them with the separator of the platform it runs on.
+String slashes(String path) => path.replaceAll(r'\', '/');
 
 Future<Run> run(List<String> args) async {
   final out = StringBuffer();
@@ -41,8 +46,8 @@ void main() {
 
     test('defaults: the output folder, the barrel named after it, build_runner on, closed uses come from the catalog', () {
       final config = parse('catalog: api/catalog.json');
-      expect(config.catalogPath, '/app/api/catalog.json');
-      expect(config.outputPath, '/app/lib/src/generated');
+      expect(slashes(config.catalogPath), '/app/api/catalog.json');
+      expect(slashes(config.outputPath), '/app/lib/src/generated');
       expect(config.library, 'generated');
       expect(config.buildRunner, isTrue);
     });
@@ -51,7 +56,7 @@ void main() {
       final config = parse(
         'catalog: c.json\noutput: lib/api\nlibrary: my_api\nbuild_runner: false',
       );
-      expect(config.outputPath, '/app/lib/api');
+      expect(slashes(config.outputPath), '/app/lib/api');
       expect(config.library, 'my_api');
       expect(config.buildRunner, isFalse);
     });
@@ -231,25 +236,28 @@ void main() {
       );
     });
 
-    test('an unreadable config, a config that is not UTF-8 and a config that is a folder are messages and exit 64', () async {
+    test('an unreadable config is a message and exit 64', () async {
       final unreadable = write('unreadable.yaml', 'catalog: c.json');
       await Process.run('chmod', ['000', unreadable]);
       addTearDown(() => Process.run('chmod', ['644', unreadable]));
-      final a = await run(['--config', unreadable]);
-      expect(a.code, 64);
-      expect(a.err, contains('unreadable.yaml'));
+      final result = await run(['--config', unreadable]);
+      expect(result.code, 64);
+      expect(result.err, contains('unreadable.yaml'));
+    }, skip: _noChmod);
+
+    test('a config that is not UTF-8 and a config that is a folder are messages and exit 64', () async {
       // A UTF-16 file, as a Windows editor saves one.
       final utf16 = File('${work.path}/utf16.yaml')
         ..writeAsBytesSync([0xff, 0xfe, 0x63, 0x00, 0x61, 0x00]);
-      final b = await run(['--config', utf16.path]);
-      expect(b.code, 64);
-      expect(b.err, contains('UTF-8'));
+      final notUtf8 = await run(['--config', utf16.path]);
+      expect(notUtf8.code, 64);
+      expect(notUtf8.err, contains('UTF-8'));
       Directory('${work.path}/folder.yaml').createSync();
-      final c = await run(['--config', '${work.path}/folder.yaml']);
-      expect(c.code, 64);
+      final folder = await run(['--config', '${work.path}/folder.yaml']);
+      expect(folder.code, 64);
     });
 
-    test('an unreadable catalog, a catalog that is a folder, not UTF-8 or too large is a finding and exit 1', () async {
+    test('an unreadable catalog is a finding and exit 1', () async {
       final config = write(
         'open_transport.yaml',
         'catalog: catalog.json\noutput: out\nbuild_runner: false',
@@ -258,27 +266,35 @@ void main() {
         ..writeAsStringSync(miniCatalog);
       await Process.run('chmod', ['000', catalog.path]);
       addTearDown(() => Process.run('chmod', ['644', catalog.path]));
-      final a = await run(['--config', config]);
-      expect(a.code, 1);
-      expect(a.err, contains('catalog.json'));
-      await Process.run('chmod', ['644', catalog.path]);
-      catalog.writeAsBytesSync([0x7b, 0xff, 0x7d]);
-      final b = await run(['--config', config]);
-      expect(b.code, 1);
-      expect(b.err, contains('schema'));
+      final result = await run(['--config', config]);
+      expect(result.code, 1);
+      expect(result.err, contains('catalog.json'));
+    }, skip: _noChmod);
+
+    test('a catalog that is a folder, not UTF-8 or too large is a finding and exit 1', () async {
+      final config = write(
+        'open_transport.yaml',
+        'catalog: catalog.json\noutput: out\nbuild_runner: false',
+      );
+      final catalog = File('${work.path}/catalog.json')
+        ..writeAsBytesSync([0x7b, 0xff, 0x7d]);
+      final notUtf8 = await run(['--config', config]);
+      expect(notUtf8.code, 1);
+      expect(notUtf8.err, contains('schema'));
       catalog.deleteSync();
       Directory(catalog.path).createSync();
-      final c = await run(['--config', config]);
-      expect(c.code, 1);
-      expect(c.err, contains('not a file'));
+      final folder = await run(['--config', config]);
+      expect(folder.code, 1);
+      expect(folder.err, contains('not a file'));
       Directory(catalog.path).deleteSync();
-      // A sparse file of 17 MiB: the size is read from the file system, the file is never read.
+      // A file of 17 MiB (sparse where the file system allows): the size is read from the file system, the file is
+      // never read.
       catalog.openSync(mode: FileMode.write)
         ..truncateSync(17 * 1024 * 1024)
         ..closeSync();
-      final d = await run(['--config', config]);
-      expect(d.code, 1);
-      expect(d.err, contains('catalog-too-large'));
+      final tooLarge = await run(['--config', config]);
+      expect(tooLarge.code, 1);
+      expect(tooLarge.err, contains('catalog-too-large'));
     });
 
     test(
@@ -300,7 +316,7 @@ void main() {
         expect(
           [
             for (final e in Directory('${work.path}/out').listSync())
-              e.path.split('/').last,
+              p.basename(e.path),
           ],
           ['note.dart'],
           reason: 'the whole run is refused before the first file is written',
@@ -355,3 +371,9 @@ void main() {
     );
   });
 }
+
+/// `chmod 000` is how these tests make a file unreadable, and Windows has no `chmod`, so the two tests that need it are
+/// not run there; the rest of the cases of each kind are.
+final String? _noChmod = Platform.isWindows
+    ? 'a file cannot be made unreadable with chmod on Windows'
+    : null;
