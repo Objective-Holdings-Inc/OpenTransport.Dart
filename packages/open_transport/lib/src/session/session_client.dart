@@ -203,7 +203,12 @@ final class SessionClient {
         'An anonymous session cannot be refreshed (OT-SES-250): there is no token provider.',
       );
     }
-    if (_controlEnded || _stopping || _abort.isCompleted) {
+    // The close code is set when a close starts; the control loop sees the end some turns later, and how many is the
+    // scheduler's business, so a transport that has closed is as ended as a control loop that has stopped.
+    if (_controlEnded ||
+        _stopping ||
+        _abort.isCompleted ||
+        _transport.closeCode != null) {
       throw const SessionCancelled();
     }
     final wait = Completer<Duration>();

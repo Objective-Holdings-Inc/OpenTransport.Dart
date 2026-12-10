@@ -81,6 +81,13 @@ jobs:
             echo "commits with another author email: $bad_author; with another committer email: $bad_committer" >&2
             exit 1
           fi
+      # The file-based gates (`dotnet Scripts/BannedTerms.cs`) need SDK 10 or later. The version is pinned here, so the
+      # gate does not depend on what the runner image happens to carry.
+      - name: Install the .NET SDK of the file-based gates
+        if: ${{ matrix.os == 'ubuntu-latest' }}
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.100
       - name: Banned packages
         if: ${{ matrix.os == 'ubuntu-latest' }}
         run: |
@@ -104,7 +111,7 @@ jobs:
         working-directory: packages/open_transport
         run: |
           dart run tool/embed_vectors.dart
-          dart test -p chrome --compiler dart2wasm test/vector_runner_test.dart
+          dart test -p chrome --compiler dart2wasm test/vector_runner_test.dart test/session
       - name: Documentation
         working-directory: packages/open_transport
         run: dart doc --validate-links

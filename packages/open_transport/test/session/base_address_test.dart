@@ -1,4 +1,4 @@
-@TestOn('vm')
+@TestOn('vm || wasm')
 library;
 
 import 'package:open_transport/session.dart';

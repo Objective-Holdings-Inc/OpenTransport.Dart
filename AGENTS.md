@@ -88,7 +88,7 @@ dart analyze --fatal-infos .
 cd packages/open_transport
 dart test                                             # native VM
 dart run tool/embed_vectors.dart                      # copies the spec files for the browser run
-dart test -p chrome --compiler dart2wasm test/vector_runner_test.dart
+dart test -p chrome --compiler dart2wasm test/vector_runner_test.dart test/session
 dart doc --validate-links
 dart pub publish --dry-run
 cd ../open_transport_websocket

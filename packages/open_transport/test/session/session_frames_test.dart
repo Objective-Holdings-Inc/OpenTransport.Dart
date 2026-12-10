@@ -1,5 +1,5 @@
 // SessionFrames.read distinguishes a clean finish, a codec refusal, and a peer reset.
-@TestOn('vm')
+@TestOn('vm || wasm')
 library;
 
 import 'dart:typed_data';

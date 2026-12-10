@@ -2,6 +2,7 @@
 library;
 
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:open_transport/session.dart';
 import 'package:test/test.dart';
@@ -10,6 +11,7 @@ import 'support/harness.dart';
 
 void main() {
   _endedSessionRefreshes();
+  _refreshOnAClosedTransport();
 
   test('OT-SES-252 accepted REFRESH answers REFRESHED', () async {
     final harness = SessionHarness.startReady();
@@ -298,4 +300,128 @@ void _endedSessionRefreshes() {
       },
     );
   }
+}
+
+/// A session whose transport has closed is over (`refreshAuthentication` throws `SessionCancelled` when the session has ended), whether or not the control loop has read its end yet. The
+/// control loop sees the end a few turns after the close, and how many turns that takes is the scheduler's business
+/// (dart2wasm takes more than the VM): the call is refused on the close code, which is set when the close starts,
+/// before the token provider is asked.
+void _refreshOnAClosedTransport() {
+  test('refreshAuthentication on a closed transport throws SessionCancelled before the control loop has seen the end', () async {
+    final harness = SessionHarness.startReady();
+    addTearDown(harness.dispose);
+    final held = _ControlEndHeld(harness.duplex.client);
+    var tokensAsked = 0;
+    final client = SessionClient(
+      transport: held,
+      options: SessionClientOptions(
+        catalogVersion: '2.1',
+        clock: harness.time,
+        enableAutoRefresh: false,
+      ),
+      tokens: (_) async => tokensAsked++ == 0 ? 'member' : 'member-renewed',
+    );
+    addTearDown(client.dispose);
+    // Runs first: a failing expectation must not leave the held read pending.
+    addTearDown(() {
+      if (!held.release.isCompleted) {
+        held.release.complete();
+      }
+    });
+    await client.handshake();
+    final asked = tokensAsked;
+    harness.time.advance(const Duration(seconds: 150));
+    held.hold = true;
+    await harness.duplex.client.close(SessionCloseCode.done);
+    expect(held.closeCode, SessionCloseCode.done);
+    await expectLater(
+      client.refreshAuthentication(),
+      throwsA(isA<SessionCancelled>()),
+    );
+    expect(tokensAsked, asked, reason: 'the token provider is not asked');
+  });
+}
+
+/// A [DuplexSession] whose control stream gives its read results back only when [release] completes, once [hold] is set:
+/// the client's control loop cannot see the end of the control stream while the transport itself has closed.
+final class _ControlEndHeld implements DuplexSession {
+  _ControlEndHeld(this._inner) {
+    control = _HeldControl(_inner.control, this);
+  }
+
+  final DuplexSession _inner;
+
+  /// Whether read results are held back.
+  bool hold = false;
+
+  /// Lets the held read results through.
+  final Completer<void> release = Completer<void>();
+
+  @override
+  late final DuplexStream control;
+
+  @override
+  SessionTransportKind get transport => _inner.transport;
+
+  @override
+  SessionCodecKind get codec => _inner.codec;
+
+  @override
+  Future<DuplexStream> openStream() => _inner.openStream();
+
+  @override
+  Stream<DuplexStream> acceptStreams() => _inner.acceptStreams();
+
+  @override
+  Future<void> sendDatagram(Uint8List payload) => _inner.sendDatagram(payload);
+
+  @override
+  Stream<Uint8List> get datagrams => _inner.datagrams;
+
+  @override
+  Future<void> close(SessionCloseCode code) => _inner.close(code);
+
+  @override
+  SessionCloseCode? get closeCode => _inner.closeCode;
+
+  @override
+  Future<void> get whenClosed => _inner.whenClosed;
+
+  @override
+  void cancelPending() => _inner.cancelPending();
+}
+
+final class _HeldControl implements DuplexStream {
+  _HeldControl(this._inner, this._owner);
+
+  final DuplexStream _inner;
+  final _ControlEndHeld _owner;
+
+  @override
+  Future<Uint8List?> read() async {
+    final result = await _inner.read();
+    if (_owner.hold) {
+      await _owner.release.future;
+    }
+    return result;
+  }
+
+  @override
+  Future<void> write(
+    Uint8List frame, {
+    bool terminal = false,
+    Future<void>? abandon,
+  }) => _inner.write(frame, terminal: terminal, abandon: abandon);
+
+  @override
+  void cancelRead() => _inner.cancelRead();
+
+  @override
+  Future<void> finish() => _inner.finish();
+
+  @override
+  Future<void> reset(StreamResetCode code) => _inner.reset(code);
+
+  @override
+  StreamResetCode? get peerReset => _inner.peerReset;
 }

@@ -262,7 +262,11 @@ void main() {
     await harness.waitClosed(SessionCloseCode.protocolViolation);
   });
 
-  test('OT-SES-222 a frame sent in the turn the hold ends is judged, not lost (issue 36)', () async {
+  // Issue 36's property, on every platform: a frame sent as the hold ends is answered, never lost. Which of two answers
+  // it gets depends on the order of two continuations (see the next test): the server read it before AUTHENTICATED and
+  // closes protocol-violation, or it reads AUTHENTICATED and the REFRESH is a frame of a ready session, answered with a
+  // PROBLEM (409) on an open session. A lost frame would be neither, and the read below would time out.
+  test('OT-SES-222 a frame sent as the hold ends is answered, never lost (issue 36)', () async {
     final hold = Completer<void>();
     final harness = SessionHarness.create(holdAuthentication: hold.future);
     addTearDown(harness.dispose);
@@ -273,8 +277,40 @@ void main() {
     await pump();
     hold.complete();
     await harness.writeRefresh('member-renewed');
-    await harness.waitClosed(SessionCloseCode.protocolViolation);
+    final first = await harness.readControl();
+    if (first == null) {
+      await harness.waitClosed(SessionCloseCode.protocolViolation);
+      return;
+    }
+    expect(first.type, FrameType.authenticated);
+    final answer = await harness.readControl();
+    expect(answer?.type, FrameType.problem);
+    expect(harness.readProblem(answer!).status, 409);
+    expect(harness.server.closeCode, isNull);
   });
+
+  // VM only. The test writes the REFRESH right after it completes the hold, and the branch under test needs the server to
+  // read that frame before it resumes from the hold. Which of the two comes first is the scheduler's order: on the VM the
+  // write comes first, on dart2wasm the server has already sent AUTHENTICATED, and the REFRESH is a normal frame of a
+  // ready session (the server answers PROBLEM 409 and stays open, as a probe on dart2wasm showed); the test above keeps the property on wasm. Neither
+  // order is wrong, so the test cannot be portable; the frame during the hold is walked on both platforms above.
+  test(
+    'OT-SES-222 a frame sent in the turn the hold ends is judged, not lost (issue 36)',
+    testOn: 'vm',
+    () async {
+      final hold = Completer<void>();
+      final harness = SessionHarness.create(holdAuthentication: hold.future);
+      addTearDown(harness.dispose);
+      harness.server.start();
+      await harness.writeHello();
+      await harness.writeAuthenticate('member');
+      expect((await harness.readControl())?.type, FrameType.hello);
+      await pump();
+      hold.complete();
+      await harness.writeRefresh('member-renewed');
+      await harness.waitClosed(SessionCloseCode.protocolViolation);
+    },
+  );
 
   test('OT-SES-222 the handshake budget passing in the turn the hold ends is judged (issue 72)', () async {
     final hold = Completer<void>();

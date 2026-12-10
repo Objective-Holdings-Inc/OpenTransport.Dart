@@ -63,11 +63,16 @@ copies the spec files into the git-ignored `test/generated/spec` first:
 ```text
 cd packages/open_transport
 dart run tool/embed_vectors.dart
-dart test -p chrome --compiler dart2wasm test/vector_runner_test.dart
+dart test -p chrome --compiler dart2wasm test/vector_runner_test.dart test/session
 ```
 
 `CHROME_EXECUTABLE` names the browser when it is not on the path. The runner reports, per file, how many
 cases passed, are pending-owner, are out-of-scope and failed; failed must be 0.
+
+`test/session` is the session slice: the files marked `vm || wasm` run in Chrome too. One file is marked `vm` and is not
+selected there: `conformance_test.dart` reads the spec checkout through `dart:io`. One test of a `vm || wasm` file is VM-only: in `handshake_test.dart`, the one that needs a
+REFRESH to reach the server in the same turn the authentication hold ends. The order of those two continuations differs
+between the VM and dart2wasm; the property behind it, that such a frame is answered and never lost, is a test on both.
 
 The browser target is dart2wasm only. **dart2js is unsupported for 1.0** (owner decision, 2026-12-06): its `int`
 is a double and cannot hold the 64-bit and wider kinds, and no dart2js build is a supported mode. The session layer
