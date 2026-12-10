@@ -953,6 +953,54 @@ fn take_token(token: *mut i64) -> Option<i64> {
     Some(handle)
 }
 
+/// The allocator of the test binary: it counts the deallocations of one address that a test watches, on the thread of the
+/// test only, so the other tests' threads cannot change the count. A token that is dropped by `Box::from_raw` is
+/// deallocated once; one that is read and left behind is never deallocated, which the live-token counter cannot tell.
+#[cfg(test)]
+mod watched_allocator {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
+
+    thread_local! {
+        // Constant initialisers without a destructor: reading them never allocates, so the allocator may use them.
+        static WATCHED: Cell<usize> = const { Cell::new(0) };
+        static FREED: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub struct Watched;
+
+    // SAFETY: every call is passed to the system allocator unchanged; the counting touches only thread-local cells.
+    unsafe impl GlobalAlloc for Watched {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            unsafe { System.alloc(layout) }
+        }
+
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            WATCHED.with(|watched| {
+                if watched.get() == ptr as usize {
+                    FREED.with(|freed| freed.set(freed.get() + 1));
+                }
+            });
+            unsafe { System.dealloc(ptr, layout) }
+        }
+    }
+
+    /// Counts, from now on and on this thread, the deallocations of `address`.
+    pub fn watch(address: usize) {
+        WATCHED.set(address);
+        FREED.set(0);
+    }
+
+    /// How many times the watched address was deallocated since `watch`.
+    pub fn freed() -> usize {
+        FREED.get()
+    }
+}
+
+#[cfg(test)]
+#[global_allocator]
+static ALLOCATOR: watched_allocator::Watched = watched_allocator::Watched;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -983,10 +1031,24 @@ mod tests {
         let finalized = ot_token_new(42);
         assert_eq!(ot_token_count(), baseline + 2);
         assert_eq!(unsafe { *freed }, 41);
+        // The counter alone does not say that the memory was given back: the allocator does.
+        watched_allocator::watch(freed as usize);
         ot_token_free(freed);
+        assert_eq!(
+            watched_allocator::freed(),
+            1,
+            "ot_token_free deallocates the token once"
+        );
         assert_eq!(ot_token_count(), baseline + 1);
-        // No runtime: the handle is not in a table, and finalize frees only the token.
+        // No runtime: the handle is not in a table, and finalize frees only the token (and allocates nothing that could
+        // take the address of the freed token before the count is read).
+        watched_allocator::watch(finalized as usize);
         ot_finalize_stream(finalized);
+        assert_eq!(
+            watched_allocator::freed(),
+            1,
+            "ot_finalize_stream deallocates the token once"
+        );
         assert_eq!(ot_token_count(), baseline);
         for refused in [std::ptr::null_mut(), 0x1 as *mut i64, 0x1001 as *mut i64] {
             ot_token_free(refused);

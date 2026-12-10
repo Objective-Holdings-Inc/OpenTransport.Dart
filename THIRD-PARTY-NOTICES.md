@@ -4,6 +4,12 @@ Third-party text or code that is copied or transcribed into this repository. Dep
 pubspec or a `Cargo.toml` are not listed here; they keep their own licences and are not copied. This file is in
 the repository and in no pub.dev archive: none of the entries below is in a published package.
 
+The Rust crates that `packages/open_transport_native/native/Cargo.lock` locks are not copied into the repository either, and
+their licences are listed with the texts the crates carry in
+`packages/open_transport_native/native/THIRD-PARTY-NOTICES.txt`, which `packages/open_transport_native/tool/rust_notices.dart`
+generates from the lock. Nothing of the native package is published while it has `publish_to: none`; a published archive or
+a binary of it needs that file with it.
+
 ## The Huffman code table of RFC 7541
 
 - Where: `packages/open_transport_native/native/src/huffman.rs`, the arrays `CODES` and the bit lengths, the

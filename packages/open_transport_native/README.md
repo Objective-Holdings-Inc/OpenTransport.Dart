@@ -66,9 +66,34 @@ or does nothing.
 
 ## Build
 
-`hook/build.dart` compiles `native/` for the host. Linux x86_64 is the platform
-this package is exercised on. Android, iOS, Windows and macOS stay in the
-hook's target list and are not verified here. No prebuilt binary is shipped.
+`hook/build.dart` compiles `native/` with `native_toolchain_rust` when a Dart or Flutter build asks for the native
+assets. **No prebuilt binary is shipped and none is promised**: every build here is from source, so a build needs
+`rustup` (the toolchain and the targets that `native/rust-toolchain.toml` pins) and a C compiler for the target
+(the `ring` crate compiles C and assembly through `cc`). Whether a published package would ship prebuilt binaries or
+keep building from source is not decided (issue 22); this README changes when it is.
+
+What this repository shows for each platform:
+
+| Platform | Rust target | State |
+| --- | --- | --- |
+| Linux x86_64 | `x86_64-unknown-linux-gnu` | built by the hook, `dart test` and `cargo test` locally; a CI job for it is configured (GitHub Actions are off until the owner switches them on) |
+| Linux aarch64 | `aarch64-unknown-linux-gnu` | in the target list; not built here |
+| macOS | `aarch64-apple-darwin`, `x86_64-apple-darwin` | in the target list; not built here, and what a build needs there is not checked here |
+| Windows | `x86_64-pc-windows-msvc`, `aarch64-pc-windows-msvc` | in the target list; not built here (the Dart packages run on a hosted Windows runner, the native hook does not). `x86_64` uses the MSVC C compiler (Visual Studio Build Tools); `ring` forces `clang` for `aarch64` (`ring`'s `build.rs`) |
+| Android | `aarch64-linux-android`, `armv7-linux-androideabi`, `x86_64-linux-android` | in the target list; not built here. The Android NDK supplies the C compiler and the linker |
+| iOS | `aarch64-apple-ios`, `aarch64-apple-ios-sim`, `x86_64-apple-ios` | in the target list; not built here, and what a build needs there is not checked here |
+
+A row that says "not built here" is not a claim that the package works there: nothing of it was run on that platform.
+
+Two notes for a development server on the same machine as the client:
+
+- On an Android emulator the machine it runs on is not reached by the loopback names but by the address that the
+  emulator gives it (the Android documentation names it). `connectNativeSession` takes a `connectHost` that is dialled
+  instead of the host of the URL, while the URL's host stays the name the certificate is checked against. Nothing here
+  was run on an emulator.
+- Windows does not resolve the loopback names that end in the reserved development suffix. When the operating system's
+  resolver finds nothing for such a name, the core dials loopback, IPv4 first and then IPv6 (the resolver fallback in
+  `native/src/session.rs`, covered by a Rust unit test). A name that the resolver does answer keeps its answer.
 
 ## Conformance
 

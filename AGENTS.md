@@ -99,6 +99,7 @@ cd ../open_transport_native
 dart test test/native_duplex_test.dart test/base_address_test.dart
 dart test test/handle_accounting_test.dart            # its own process: it loads the Rust core
 OT_NATIVE_CONFORMANCE=1 OT_NOTES_HOST=<OpenTransport.Samples.Notes.dll> dart test test/conformance_test.dart
+dart run tool/rust_notices.dart --check               # native/THIRD-PARTY-NOTICES.txt is what Cargo.lock gives
 cd ../..
 dart test Scripts/test                                # the release version script
 dart Scripts/set_version.dart check                   # the published packages are consistent
