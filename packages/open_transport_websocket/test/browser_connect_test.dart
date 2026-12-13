@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 // The real browser `WebSocket` under `connectWebSocketSession` (issue 66), in Chrome. With no server to reach,
 // it proves the path a page can prove alone: the adapter opens a socket, and a connection that fails (here a
 // name that cannot resolve, RFC 6761 `.invalid`) is WebSocketConnectException with no status, because a page

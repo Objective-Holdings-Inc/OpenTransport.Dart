@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 /// Whether the `int` of this platform is a signed 64-bit integer with exact wrap-around.
 ///
 /// True on the Dart VM and on dart2wasm. False on dart2js, where an `int` is a double, so

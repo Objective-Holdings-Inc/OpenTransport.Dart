@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 /// The reason a wire form is refused: the result of every read and of every write that can fail.
 ///
 /// [none] is success. Every other member is one of the closed list of reason codes of the

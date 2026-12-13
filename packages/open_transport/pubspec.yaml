@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Objective Holdings Inc.
+# SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+# Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 name: open_transport
 description: Strict, hard-coded serialization for OpenTransport on Dart native and dart2wasm. IEEE 754 integers, binary floats and decimals with exactly one wire form each.
 version: 0.2.0

@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 // Catalog free text (the title, a description, an obsolete message) is data. It is written into comments and printed to a
 // terminal, so it is checked once, here: what could hide code from a reader or drive a terminal is refused, and every
 // line terminator that Dart or a terminal knows ends a line.

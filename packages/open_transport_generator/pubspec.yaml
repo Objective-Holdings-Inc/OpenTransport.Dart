@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Objective Holdings Inc.
+# SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+# Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 name: open_transport_generator
 description: Generates immutable Dart DTOs, enums, flags, unions and typed session clients with their strict OpenTransport MessagePack and JSON codecs from an OpenTransport catalog.
 version: 0.2.0

@@ -18,6 +18,8 @@
   WebTransport, `RESET` on the WebSocket; OT-SES-332, OT-SES-500); one that a handler writes (`OperationCall.writeProblem`, the demote of a refresh) is too, unless the client's `END` was read. The
   scenarios of `hubs.json` whose subject is the server and that the library can run are walked in
   `hubs_client_channel_server_test.dart`; `client-channel-too-slow` (the queue of OT-SES-613) stays a named gap (issue 97).
+- Licensed under the Objective Holdings Source-Available License 1.0 (`LICENSE`, in the archive). Versions published
+  before this one were released under the MIT License and stay under it.
 - A wait the host timer cannot take no longer fires at once or early (issue 89). A browser `setTimeout` reads its wait
   as a signed 32-bit number, so on dart2wasm a wait above 2^31-1 ms (about 24.8 days) fires at once or after a shorter
   time, and a credential lifetime that long made the expiry timer of `SessionServer` arm itself again every few

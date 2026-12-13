@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 // Against the OpenTransport.NET WebSocket host (`MapOpenTransportWebSocket`), started by this test on
 // loopback port 0 from test/host. Skips unless OPENTRANSPORT_NET names a checkout of OpenTransport.NET;
 // with it set, a missing dotnet, a bad checkout or a failed build fails.

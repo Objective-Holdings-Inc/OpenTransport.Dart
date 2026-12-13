@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 /// The one-byte frame types of spec/session.md section 3.2 (OT-SES-100).
 enum FrameType {
   /// `HELLO` (01), control stream, first frame of each direction.

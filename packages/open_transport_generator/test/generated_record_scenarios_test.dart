@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 // The five record-hub scenarios of `conformance/scenarios/record-hub.json` (OpenTransport.NET PR 172) through the
 // generated client of the spec's own scenario catalog, against a scripted record hub on the in-memory session:
 // stale-patch-conflict, refused-patch-kept-open, patch-validation, deleted-by-another-writer, stop-watching.

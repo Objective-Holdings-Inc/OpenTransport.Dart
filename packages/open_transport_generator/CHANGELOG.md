@@ -2,6 +2,8 @@
 
 ## 0.2.0
 
+- Licensed under the Objective Holdings Source-Available License 1.0 (`LICENSE`, in the archive). Versions published
+  before this one were released under the MIT License and stay under it.
 - First publication on pub.dev (`0.2.0-beta.N`, then `0.2.0`). It has a `LICENSE` of its own. The archive holds `bin`,
   `lib`, the README, the CHANGELOG and the LICENSE; the tests, the tools and the design note under `docs` stay in
   the repository (the note is out of date, issue 25). The code it generates needs `open_transport` of the same

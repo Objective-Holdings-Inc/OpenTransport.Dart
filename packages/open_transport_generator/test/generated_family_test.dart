@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 // A union whose cases derive from it through an abstract type: the union, the abstract type and the cases are one
 // library, a `switch` over the union is exhaustive, a case is also a type of its own, and members of the abstract level
 // come before those of the case on both wires.

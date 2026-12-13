@@ -3,6 +3,8 @@
 ## 0.2.0
 
 - `whenPeerReset` of the stream (`DuplexStream`, issue 98): completes with the code when a `RESET` of the peer arrives, also after the peer's `END`; a finish never completes it.
+- Licensed under the Objective Holdings Source-Available License 1.0 (`LICENSE`, in the archive). Versions published
+  before this one were released under the MIT License and stay under it.
 - First publication on pub.dev (`0.2.0-beta.N`, then `0.2.0`), with the `open_transport` of the same release (it
   depends on that release up to, not including, the next patch: the published packages move in lockstep). The archive holds `lib`, the README, the CHANGELOG and the
   LICENSE; the tests, the recorded frame and the C# loopback host stay in the repository.

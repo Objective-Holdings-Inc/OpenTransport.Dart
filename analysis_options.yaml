@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Objective Holdings Inc.
+# SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+# Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 # One analysis configuration for the whole workspace. No rule is ignored anywhere: not in this file,
 # not with an `ignore` comment.
 include: package:lints/recommended.yaml

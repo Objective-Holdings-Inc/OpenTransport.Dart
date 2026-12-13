@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 // OT-WIRE-402 to 405: bytes are `bin` and padded base64, uuids are fixext 16 code 0x11 and lowercase
 // canonical text. `dart:convert` is used here only as an independent oracle.
 /// The VM and dart2wasm are the supported targets (design lock D4); dart2js is unsupported for 1.0.

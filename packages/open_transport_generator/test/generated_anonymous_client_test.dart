@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 // The client side of the anonymous-operation marker (OT-SES-226, OT-SES-316, `catalog.md` OT-CAT-120) through the
 // generated client of the spec's own scenario catalog: a session opened with no token sends `AUTHENTICATE` with a null
 // token and no other credential, calls the operation the catalog marks anonymous (`v1/public/welcome`), and gets the

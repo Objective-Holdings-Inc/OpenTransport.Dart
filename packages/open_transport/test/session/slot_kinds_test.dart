@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 // OPEN carries a slot of every path-parameter kind of OT-CAT-062 (OT-SES-110): the value of the slot is the wire form of
 // its kind and nothing else. The expected bytes are the goldens of vectors/wire.json (boolean, time, datetime) and the
 // canonical forms of OT-WIRE-102 and OT-WIRE-103; the refusals are the refusal vectors of the same kinds, read through

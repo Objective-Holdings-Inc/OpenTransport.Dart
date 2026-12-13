@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 // The `json` kind on MessagePack (OT-WIRE-540, 541, 542, 600, 603, 604, design lock D19): a value tree
 // of nil, booleans, the int family, float 64, str, array and map, keys in ascending order of their UTF-8
 // bytes, the depth limit of 64. Every refusal asserts its exact reason; the vectors of `objects.json` prove

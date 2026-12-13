@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 /// dart2js is unsupported for 1.0 (design lock D4). Its `int` is a double and cannot hold the 64-bit
 /// and wider kinds, so every entry point throws a clear error instead of returning a wrong value
 /// (`ensureExactIntegers`). This file checks that guard in Chrome:

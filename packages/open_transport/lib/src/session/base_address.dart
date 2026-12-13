@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 /// The one place the address of an OpenTransport service comes from.
 ///
 /// OpenTransport chooses no default host and no default port. The address is injected, by one of

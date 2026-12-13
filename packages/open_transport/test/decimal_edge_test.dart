@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 // The edge between `package:decimal` and the decimal128 slot (issues 33 and 77). The slot is a `Decimal128`, which
 // holds the datum, exponent included (OT-WIRE-303); a `Decimal` holds a value only, so the conversion is exact for
 // the value and is refused when no decimal128 datum has that value (OT-WIRE-307 `range`).

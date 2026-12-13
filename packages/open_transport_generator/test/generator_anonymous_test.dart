@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 // The anonymous-operation marker (`security.anonymous`, OT-CAT-120 and 121) in the generated session clients: the
 // signature of a client does not change, and the doc comment of a marked operation says that a session opened with no
 // token may call it.

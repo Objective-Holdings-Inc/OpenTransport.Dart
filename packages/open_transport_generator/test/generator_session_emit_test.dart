@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 // A session slot for every path kind of OT-CAT-062, names the emitter introduces, and a hub with no push must not
 // grow a client channel.
 @TestOn('vm')

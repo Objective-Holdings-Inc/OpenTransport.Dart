@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 // OT-WIRE-001: every accepted input writes back to exactly the same bytes, so a reader accepts one
 // form per value and nothing else. Random and mutated inputs go into every numeric reader; a read
 // never throws, and whatever it accepts must round trip byte for byte.

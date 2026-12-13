@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 /// Helpers over the bit patterns of 64-bit integers, shared by the wide value types, the readers and
 /// the writers. Everything here relies on `int` being a signed 64-bit integer with wrap-around
 /// (the Dart VM and dart2wasm; see `ensureExactIntegers`).

@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Objective Holdings Inc.
+# SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+# Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 name: release
 # Cuts a release. A push to `beta` cuts X.Y.Z-beta.N, where X.Y.Z is the VERSION file and N is the next
 # number after the highest existing vX.Y.Z-beta.* tag. A push to `production` cuts X.Y.Z from a commit that
@@ -80,6 +83,12 @@ jobs:
             echo "version=$version"
           } >> "$GITHUB_OUTPUT"
           echo "mode $mode, version $version" >> "$GITHUB_STEP_SUMMARY"
+      # Publish mode only (the dry run stays unguarded). Runs here, with the read-only token, and before the tag job
+      # that holds the write token: nothing is tagged or dispatched while the license has a placeholder or the draft
+      # marker.
+      - name: License is ready to ship
+        if: ${{ steps.plan.outputs.mode == 'publish' }}
+        run: bash Scripts/check-license-ready.sh
 
   verify:
     needs: plan

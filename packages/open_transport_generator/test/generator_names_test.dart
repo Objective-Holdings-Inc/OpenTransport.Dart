@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 // The generator's tables against what they mirror: the runtime's own source (which writers can refuse, which names it
 // exports) and the identifiers that the generated code and the `dart_mappable` part files actually use.
 @TestOn('vm')

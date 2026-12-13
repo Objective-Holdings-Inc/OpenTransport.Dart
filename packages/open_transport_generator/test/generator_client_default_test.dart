@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 // OT-CAT-110: a `clientDefault` is a named constructor default on the generated DTO. The writer still writes the
 // member; the reader still requires it. OT-CAT-111 (request-only) walks services.
 @TestOn('vm')

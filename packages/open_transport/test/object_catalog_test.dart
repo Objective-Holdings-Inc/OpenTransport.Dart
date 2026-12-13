@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 // The member order and position rule of OT-WIRE-523 and OT-WIRE-524, computed by the runner from the
 // fixture (never read from it) and checked against the `position` the fixture carries, and the
 // generator diagnostics of `vectors/generator-diagnostics.json` run as a pure function of the same

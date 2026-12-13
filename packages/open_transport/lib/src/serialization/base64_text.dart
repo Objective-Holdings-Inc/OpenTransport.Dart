@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 /// Standard base64 (RFC 4648 section 4) in its one canonical form for the `bytes` kind on JSON: the
 /// padded alphabet `A-Za-z0-9+/`, a multiple of 4 characters, nothing else in the text and the
 /// unused bits of the last character zero (OT-WIRE-403).

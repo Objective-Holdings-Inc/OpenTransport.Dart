@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 /// Status words of the native completion message (`native/src/lib.rs`).
 ///
 /// A completion is `request`, `handle`, `status`, then payload bytes.

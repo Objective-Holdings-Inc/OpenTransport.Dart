@@ -450,3 +450,23 @@ dart run tool/regenerate_fixtures.dart                # objects, rich, client_de
 The tests read the specification from the folder in `OPENTRANSPORT_SPEC`, else from the sibling `OpenTransport` checkout.
 `CatalogCheck` is built from a `git archive` of that checkout into the worktree's git-ignored `.scratch` folder and needs
 `dotnet` and `git`; a missing tool fails the test, it is never skipped.
+
+## License
+
+`open_transport_generator` is **source-available** under the
+[Objective Holdings Source-Available License 1.0](https://github.com/Objective-Holdings-Inc/OpenTransport.Dart/blob/main/LICENSE.md) (`LicenseRef-Objective-Holdings-SAL-1.0`). It is not open
+source.
+
+- **Free to use** as a dependency of your own product or service, for individuals and for organizations whose group
+  (the organization plus every company it controls, is controlled by, or shares control with), in its last completed
+  fiscal year, had gross revenue of US$30 million or less **and** raised US$30 million or less in equity or debt
+  financing.
+- **Commercial license required** if either figure is above US$30 million. You have 90 days after the end of the fiscal
+  year in which you crossed it. Contact `licensing@<DOMAIN — PLACEHOLDER, owner to fill>`.
+- **No forks, ports or competing libraries**, for anyone, except a temporary fork used only to send us a pull request.
+- **Contributions welcome** under our [Contributor License Agreement](https://github.com/Objective-Holdings-Inc/OpenTransport.Dart/blob/main/CLA.md). See [CONTRIBUTING.md](https://github.com/Objective-Holdings-Inc/OpenTransport.Dart/blob/main/CONTRIBUTING.md).
+
+This summary is not the license. [LICENSE](https://github.com/Objective-Holdings-Inc/OpenTransport.Dart/blob/main/LICENSE.md) is the binding text.
+
+Versions published before `<EFFECTIVE DATE — PLACEHOLDER, owner to fill>` (up to commit `9303399e68d0abe3a4490d9e7ba19cd9ea96cb9d`) were released under the MIT License and remain
+under it, for those versions only.

@@ -105,3 +105,39 @@ refused at run time. The `ensureExactIntegers()` guard is how this package meets
 reader and writer calls it when it is created (an application may also call it from `main`), and where `int` is not
 exact it throws a clear `UnsupportedError` before any value is read or written.
 `dart test -p chrome test/dart2js_refusal_test.dart` checks it (in the repository, not in the pub.dev archive).
+
+## License
+
+`open_transport` is **source-available** under the
+[Objective Holdings Source-Available License 1.0](https://github.com/Objective-Holdings-Inc/OpenTransport.Dart/blob/main/LICENSE.md) (`LicenseRef-Objective-Holdings-SAL-1.0`). It is not open
+source.
+
+- **Free to use** as a dependency of your own product or service, for individuals and for organizations whose group
+  (the organization plus every company it controls, is controlled by, or shares control with), in its last completed
+  fiscal year, had gross revenue of US$30 million or less **and** raised US$30 million or less in equity or debt
+  financing.
+- **Commercial license required** if either figure is above US$30 million. You have 90 days after the end of the fiscal
+  year in which you crossed it. Contact `licensing@<DOMAIN — PLACEHOLDER, owner to fill>`.
+- **No forks, ports or competing libraries**, for anyone, except a temporary fork used only to send us a pull request.
+- **Contributions welcome** under our [Contributor License Agreement](https://github.com/Objective-Holdings-Inc/OpenTransport.Dart/blob/main/CLA.md). See [CONTRIBUTING.md](https://github.com/Objective-Holdings-Inc/OpenTransport.Dart/blob/main/CONTRIBUTING.md).
+
+This summary is not the license. [LICENSE](https://github.com/Objective-Holdings-Inc/OpenTransport.Dart/blob/main/LICENSE.md) is the binding text.
+
+Versions published before `<EFFECTIVE DATE — PLACEHOLDER, owner to fill>` (up to commit `9303399e68d0abe3a4490d9e7ba19cd9ea96cb9d`) were released under the MIT License and remain
+under it, for those versions only.
+
+### The specification is free to implement
+
+The OpenTransport **specification** (the text and data files in `spec/`, `catalog/`, `vectors/`,
+`conformance/scenarios/`, `conformance/captures/` and `conformance/catalog/` of the
+[OpenTransport repository](https://github.com/Objective-Holdings-Inc/OpenTransport)) is licensed separately under the
+Objective Holdings Specification License 1.0 (`LicenseRef-Objective-Holdings-Spec-1.0`, [SPEC-LICENSE.md](https://github.com/Objective-Holdings-Inc/OpenTransport/blob/main/SPEC-LICENSE.md)).
+Anyone may build their own implementation, in any language and under any license, for free, with no revenue or funding
+test. Credit the specification, do not claim our endorsement, and call an implementation "compatible with OpenTransport
+`<version>`" only if it implements every mandatory requirement of that version and passes its published conformance
+vectors. Do not use "OpenTransport" in your product or package name.
+
+The specification license gives **no right to our code**. The validators, tools and reference implementations (`src/`,
+`tools/`, `Scripts/` of the OpenTransport repository, the conformance runner, and the `OpenTransport.NET`, `OpenTransport.Dart` and
+`OpenTransport.Quic` repositories) stay under the source-available license above, so write your implementation from the
+specification, not from our code.

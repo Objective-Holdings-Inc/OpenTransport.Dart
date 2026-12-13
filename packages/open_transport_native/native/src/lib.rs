@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 //! C ABI for the open_transport Dart package. Every async operation takes the caller's port and a
 //! request id, and completes with a message posted (`Dart_PostCObject`) to that port: a
 //! `Uint8List` of `request: i64, handle: i64, status: i32` in native byte order, then `data`.

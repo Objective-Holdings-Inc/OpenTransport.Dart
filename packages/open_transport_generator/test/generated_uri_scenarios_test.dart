@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 // The five `uri-*` scenarios of `conformance/scenarios/operations.json` (OT-WIRE-420 to 422, design lock C18).
 // `uri-round-trip` (subject: client) goes through the generated client of the spec's scenario catalog against a
 // scripted peer on the in-memory session, on both transports and both codecs: the text goes out and comes back as it

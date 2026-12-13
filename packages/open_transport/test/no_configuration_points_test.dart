@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 /// Design lock D1, D5: the public surface has no option, resolver, converter, naming policy, context,
 /// switch or callback that can alter a wire form. The test resolves `lib/open_transport.dart` with the
 /// analyzer and walks every exported type, so a new public member is checked the day it is written.

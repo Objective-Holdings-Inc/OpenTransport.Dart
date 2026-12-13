@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 /// The proleptic Gregorian calendar in integer arithmetic (days from and to a civil date), so that
 /// the date and time kinds need no `DateTime`. The algorithm is Howard Hinnant's `days_from_civil`
 /// and `civil_from_days`; the tests check every day of years 1 to 9999 against `DateTime.utc`.

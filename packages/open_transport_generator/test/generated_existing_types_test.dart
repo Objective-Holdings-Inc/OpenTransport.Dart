@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 // The generated client and codecs of `existing_types.catalog.json`, written against the hand-written classes of the
 // package `existing_contracts` (the mode `types_library`, issue 56): a duplex call of a six-case union over the session
 // layer's in-memory harness in both session codecs, and the strict readers of the generated codecs on the other wire

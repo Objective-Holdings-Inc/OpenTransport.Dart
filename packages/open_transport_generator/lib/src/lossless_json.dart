@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 /// A JSON number that is not an integer in canonical text: it has a fraction or an exponent, or it is `-0`.
 /// The catalog refuses it (`schema`); it is kept as text so the reader can name the pointer.
 final class NonIntegerNumber {

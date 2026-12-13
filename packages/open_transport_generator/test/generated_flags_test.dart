@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 // The generated flags type is a complete immutable bit-set value type: named constants, the set operators, queries,
 // and strict codecs. No value has an undeclared bit; the decoder refuses what is not declared (no silent mask), and the
 // writer refuses a cast value (`4 as Rights`, S5-Q9). `Rights` is generated with `none` and `all`; `Permission` and

@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 /// Copies the spec files the vector runner needs into `test/generated/`, where a browser test can
 /// fetch them from the test server (a browser cannot read the spec checkout from disk).
 ///

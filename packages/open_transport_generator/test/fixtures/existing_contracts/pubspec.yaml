@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Objective Holdings Inc.
+# SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+# Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 name: existing_contracts
 description: Hand-written DTOs of the duplex hub of the generator tests, for the `types_library` mode; the shared package of an application that keeps its DTOs apart from the generated client.
 version: 0.1.0

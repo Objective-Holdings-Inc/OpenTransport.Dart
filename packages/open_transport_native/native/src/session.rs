@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 //! A client WebTransport over HTTP/3 session (draft-ietf-webtrans-http3) on one QUIC connection.
 //! Negotiates with RFC 9297 servers and with servers that still expect the draft H3_DATAGRAM
 //! codepoint and the draft-02 version header.

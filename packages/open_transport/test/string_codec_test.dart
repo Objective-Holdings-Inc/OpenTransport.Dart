@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 // OT-WIRE-014, 022, 024: strings are strict UTF-8 on MessagePack and strict canonical JSON, with no
 // replacement character anywhere. `dart:convert` is used here only as an independent oracle.
 /// The VM and dart2wasm are the supported targets (design lock D4); dart2js is unsupported for 1.0.

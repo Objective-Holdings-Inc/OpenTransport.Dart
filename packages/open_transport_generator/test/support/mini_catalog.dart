@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 /// A small catalog with an object, an enum, flags, a union with members, a template and its closed use, a uuid
 /// map and every container; the unit tests, the golden files and the CLI test generate from it.
 const String miniCatalog = r'''
