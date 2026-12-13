@@ -8,7 +8,8 @@
 3. Every public member is documented; `dart doc` is part of the gate.
 4. Behaviour that two languages must share starts as a change to the `OpenTransport` spec repo.
 5. Reviews are done by maintainers and their review agents; there is no automated review bot.
-   A change merges after the local gates are green and the review ledger approves it.
+   A change merges after the local gates are green and the review ledger approves it; findings are
+   fixed in the change (`AGENTS.md`, "Findings are fixed, not deferred").
 6. Licence: MIT. By contributing you agree your contribution is MIT-licensed.
 
 Banned packages: `dotnet Scripts/BannedTerms.cs --packages` fails (exit 1, with file:line) on a NuGet package id that

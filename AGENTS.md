@@ -4,6 +4,8 @@ This is the binding contract for everyone working in this repository, human or a
 win on detail; nothing here is weakened by a child file.
 
 YOU MUST follow Karpathy guidelines. It is not negotiable.
+A finding under "Findings are fixed, not deferred" counts as asked for: the guidelines limit
+clean-ups nobody requested, never the fixing of a finding.
 
 ## NO HACKS (binding, not negotiable)
 
@@ -19,6 +21,24 @@ inspection of types; lenient readers that accept a second wire form; configurati
 serialization; copies of third-party code without its licence header and an entry in
 `THIRD-PARTY-NOTICES.md`; special cases for a vector or a test in product code; killing processes
 you did not start.
+
+## Findings are fixed, not deferred (binding)
+
+1. Every finding from a review, test run or investigation (blocker, should, nit or task) is fixed
+   inline in the change that surfaced it, before that change counts as done.
+2. Filing an issue records a finding; it never defers one. Deferring an item needs the
+   maintainer's express, quoted permission for that specific item. "Out of scope", "pre-existing",
+   "nit" and "follow-up" are not reasons.
+3. A feature, for the version being worked on, is done when no bugs and no outstanding tasks remain
+   for it. A slice, milestone, beta or release is not reported done while issues against that
+   version are open.
+4. Review loop: round 1 is a full review and the author fixes all findings; round 2 re-reads the
+   fixes only, and findings that surface in round 2 are fixed too (a security or wire-format fix
+   gets a reviewer re-read). A change merges only when no finding is open. A reviewer gives each
+   finding a concrete fix and never recommends filing an issue instead.
+5. Issues are still opened to track work, with the issue type and labels this repository already
+   uses (`docs/agents/issue-tracker.md`, `docs/agents/triage-labels.md`), and the change that fixes
+   an issue closes it.
 
 ## What this repository is
 
@@ -57,7 +77,8 @@ repository must reproduce.
    `dart:mirrors`: the generated code of later slices replaces it.
 5. **Anti-slop.** No filler layers, no helper whose only job is to forward a call with the same
    signature, no speculative abstraction.
-6. **Anti-complexity.** The smallest change that matches the existing pattern.
+6. **Anti-complexity.** The smallest change that matches the existing pattern. Fixes for findings
+   are part of the change ("Findings are fixed, not deferred").
 7. **Evidence first.** Prove behaviour with a test that fails without the change; a test run that
    reports no test count is a failure. Wire behaviour is proven by the shared vectors, on the VM and
    on dart2wasm.
@@ -139,9 +160,10 @@ go through the machine's slot runner where there is one. Build outputs never go 
 
 Internal and agent-driven: a quality review (`ot-review-quality`) and a security review
 (`ot-review-security`, on a different and stronger model) per PR; ledgers are posted as COMMENT
-reviews. No GitHub review bot, no Copilot review. Round 1 is a full review, round 2 re-checks the
-fixes, after that only blockers hold a merge and everything else becomes an issue. A change merges
-after green local gates and an APPROVE ledger.
+reviews. No GitHub review bot, no Copilot review. Rounds and findings follow "Findings are fixed,
+not deferred", and so do the reports of the vendored skills (`code-review`, `diagnosing-bugs`): a
+label such as "scope creep", "judgement call" or "note it" never excuses leaving a finding unfixed.
+A change merges after green local gates and an APPROVE ledger.
 
 ## Process hygiene
 

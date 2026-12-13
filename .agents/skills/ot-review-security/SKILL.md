@@ -17,4 +17,5 @@ integer is held in a `double`; no certificate or hostname check is disabled or w
 certificate is pinned, never trusted blindly); secrets never appear in logs, errors, URLs or test
 fixtures; handles and native memory outlive every native use and are released on every path
 (including cancellation); no stringly-typed security decisions. A finding names the bytes or state
-that triggers it. A vulnerability is fixed in the same change, never deferred.
+that triggers it, with a concrete fix. Findings, rounds and merging: `AGENTS.md`, "Findings are
+fixed, not deferred".
