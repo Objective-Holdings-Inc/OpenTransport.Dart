@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import '../serialization/wire_reason.dart';
 import 'authenticated.dart';
+import 'call_shape.dart';
 import 'credential_expiry.dart';
 import 'credential_validation.dart';
 import 'duplex.dart';
@@ -58,6 +59,9 @@ final class SessionServer {
   final _controlWrite = _ServerMutex();
   final List<DateTime> _refreshReceipts = [];
   final List<_LiveStream> _live = [];
+
+  /// The keys of the client channels that are open (OT-SES-612): one per hub and session.
+  final Set<String> _openChannels = {};
   final Completer<void> _abort = Completer<void>();
   StreamSubscription<Uint8List>? _datagrams;
   Completer<void>? _idle;
@@ -616,6 +620,7 @@ final class SessionServer {
 
   Future<void> _runOperation(DuplexStream stream) async {
     _LiveStream? live;
+    String? channel;
     try {
       // Section 12: `OPEN` within 10 s of the stream opening, else reset `timeout`, which releases
       // the slot of the concurrent cap.
@@ -705,7 +710,7 @@ final class SessionServer {
         await _writeStreamProblem(stream, ProblemCodes.unknownOperation);
         return;
       }
-      final principal = _principal;
+      var principal = _principal;
       if (principal == null || _anonymous) {
         await _writeStreamProblem(stream, ProblemCodes.unauthenticated);
         return;
@@ -713,6 +718,38 @@ final class SessionServer {
       if (!principal.holdsAny(descriptor.roles)) {
         await _writeStreamProblem(stream, ProblemCodes.forbidden);
         return;
+      }
+      if (descriptor.shape == CallShape.clientChannel) {
+        // OT-SES-313: no channel of this hub is open on this session. The key of a channel names its hub.
+        if (!_openChannels.add(descriptor.key)) {
+          await _writeStreamProblem(stream, ProblemCodes.clientAlreadyOpen);
+          return;
+        }
+        channel = descriptor.key;
+        // OT-SES-320: the client direction of a channel is `OPEN`, `END`; the handler runs once the `END` is read.
+        final fault = await _channelFault(stream);
+        if (fault != null) {
+          // A stream the client reset, or a session that is ending, needs no reset of ours.
+          if (stream.peerReset == null && !_isEnding()) {
+            await stream.reset(fault);
+          }
+          return;
+        }
+        // The wait for the `END` is a window in which a refresh, a close or the expiry can come: the call is judged again
+        // against the session as it is now (OT-SES-253, OT-SES-225).
+        if (_isEnding()) {
+          await stream.reset(StreamResetCode.refused);
+          return;
+        }
+        principal = _principal;
+        if (principal == null || !principal.holdsAny(descriptor.roles)) {
+          await _writeStreamProblem(
+            stream,
+            ProblemCodes.forbidden,
+            clientEnded: true,
+          );
+          return;
+        }
       }
       final call = OperationCall(
         operation: descriptor,
@@ -724,6 +761,9 @@ final class SessionServer {
       );
       live = _LiveStream(descriptor, call);
       _live.add(live);
+      if (channel != null) {
+        unawaited(_watchChannel(stream, call));
+      }
       final handler = _handler;
       if (handler == null) {
         await call.writeEnd();
@@ -750,6 +790,11 @@ final class SessionServer {
     } on StateError {
       // The transport closed the stream.
     } finally {
+      if (channel != null) {
+        _openChannels.remove(channel);
+        // The call is over and nothing will read the client direction again: a read the watcher still has pending ends.
+        stream.cancelRead();
+      }
       if (live != null) {
         if (!live.handlerDone.isCompleted) {
           live.handlerDone.complete();
@@ -769,7 +814,67 @@ final class SessionServer {
     }
   }
 
-  Future<void> _writeStreamProblem(DuplexStream stream, Problem problem) async {
+  /// The reset that the next frame of a client channel earns: null when it is `END` and nothing more of it (OT-SES-320),
+  /// `too-large` for a frame over the limit (OT-SES-340), else `frame-error`.
+  Future<StreamResetCode?> _channelFault(DuplexStream stream) async {
+    final raw = await stream.read();
+    if (raw == null || raw.isEmpty) {
+      return StreamResetCode.frameError;
+    }
+    final decoded = FrameCodec.tryRead(
+      raw,
+      _transport.transport,
+      SessionLimits.messagePayload,
+    );
+    if (decoded.reason == FrameReason.frameTooLarge) {
+      return StreamResetCode.tooLarge;
+    }
+    if (decoded.reason == FrameReason.none &&
+        decoded.consumed == raw.length &&
+        decoded.frame?.type == FrameType.end) {
+      return null;
+    }
+    return StreamResetCode.frameError;
+  }
+
+  /// Reads the client direction of an open channel to its end. A reset by the client while it reads cancels the call, so
+  /// that its handler returns and the channel can be opened again (OT-SES-612); a frame after `END` is refused
+  /// (OT-SES-330, OT-SES-105). A read that fails because the stream closed ends the call as well.
+  Future<void> _watchChannel(DuplexStream stream, OperationCall call) async {
+    try {
+      final more = await stream.read();
+      if (more == null) {
+        if (stream.peerReset != null) {
+          call.cancel();
+        }
+        return;
+      }
+      call.cancel();
+      await stream.reset(
+        FrameCodec.tryRead(
+                  more,
+                  _transport.transport,
+                  SessionLimits.messagePayload,
+                ).reason ==
+                FrameReason.frameTooLarge
+            ? StreamResetCode.tooLarge
+            : StreamResetCode.frameError,
+      );
+    } on StateError {
+      call.cancel();
+    } on SessionCancelled {
+      // The session is closing.
+    }
+  }
+
+  /// Writes [problem] and ends the server direction. A `PROBLEM` sent before the client's `END` is followed by a reset with
+  /// `cancel`: a `STOP_SENDING` on WebTransport, a `RESET` on the WebSocket (OT-SES-332, OT-SES-500). [clientEnded] says
+  /// the `END` was read.
+  Future<void> _writeStreamProblem(
+    DuplexStream stream,
+    Problem problem, {
+    bool clientEnded = false,
+  }) async {
     final bytes = FrameBytes.encodePayload(
       FrameType.problem,
       _transport.codec,
@@ -777,6 +882,9 @@ final class SessionServer {
     );
     await stream.write(bytes);
     await stream.finish();
+    if (!clientEnded) {
+      await stream.reset(StreamResetCode.cancel);
+    }
   }
 
   /// Validates a token inside its deadline: see [_bounded].

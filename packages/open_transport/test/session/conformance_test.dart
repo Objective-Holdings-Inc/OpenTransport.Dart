@@ -238,7 +238,9 @@ void main() {
 
   // Every scenario of hubs.json is classified. The session-only hub scenarios (OT-CAT-061) are walked in
   // hub_session_only_test.dart and, through the generated client, in generated_session_only_hub_test.dart; the client
-  // side of the three client-channel scenarios is walked in hubs_client_channel_test.dart.
+  // side of the three client-channel scenarios is walked in hubs_client_channel_test.dart, and the scenarios whose subject
+  // is the server and that the session server can run (one channel per hub and session, the roles, a hub without push, the
+  // frames of a channel, a session of its own) in hubs_client_channel_server_test.dart.
   const hubsWalked = {
     'client-channel-push',
     'push-of-another-operation',
@@ -246,24 +248,25 @@ void main() {
     'hub-session-only-server-stream',
     'hub-session-only-client-stream',
     'hub-session-only-needs-a-principal',
-  };
-
-  // `client-channel-push-before-ready` is walked on its client side only: the hub's call before the OPEN is never queued
-  // (OT-SES-613), which the session server has no hub state to run (OpenTransport.Dart issue 80).
-  const hubsClientHalfWalked = {'client-channel-push-before-ready'};
-
-  // The scenarios whose subject is the server and that no test of this library walks (OpenTransport.Dart issue 80): the
-  // session server serves `<hub>/client` as one operation through its handler and has no hub state to run them against.
-  const hubsServerGap = {
     'client-channel-second-open',
     'client-channel-cancel-then-reopen',
     'client-channel-forbidden',
     'client-channel-with-role',
     'client-channel-of-hub-without-push',
     'client-channel-message-refused',
-    'client-channel-too-slow',
     'hub-state-per-session',
   };
+
+  // `client-channel-push-before-ready` is walked on its client side only: the call a hub makes before the OPEN is never
+  // queued (OT-SES-613), and the hub, with its calls and their queue, is the application's: the session server hands it
+  // an open channel and `OperationCall.writePush`, and has no channel before the OPEN to hold a call.
+  const hubsClientHalfWalked = {'client-channel-push-before-ready'};
+
+  // `client-channel-too-slow` is the queue of 1,024 calls or 4 MiB that a hub keeps for a channel (OT-SES-613). That queue
+  // belongs to the application that runs the hub, which the session server does not provide (an `OperationHandler`
+  // writes to the stream itself); the scenario waits for a hub host and is a named gap, not passed by omission
+  // (OpenTransport.Dart issue 97).
+  const hubsServerGap = {'client-channel-too-slow'};
 
   test('OT-CAT-061 hubs.json: every scenario is walked or a named gap', () {
     _assertFile('hubs.json', {

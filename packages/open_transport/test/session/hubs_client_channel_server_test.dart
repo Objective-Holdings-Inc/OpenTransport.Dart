@@ -1,0 +1,367 @@
+@TestOn('vm || wasm')
+library;
+
+import 'dart:async';
+import 'dart:typed_data';
+
+import 'package:open_transport/session.dart';
+import 'package:test/test.dart';
+
+import 'support/harness.dart';
+
+/// The scenarios of `conformance/scenarios/hubs.json` whose subject is the server and that are about the client
+/// channel (OT-SES-310, 312, 313, 320, 610 to 612), step by step against the session server on both transports. The
+/// operations are those of the desk catalog of the harness: `v1/items/client` (no roles), `v1/alerts/client` (role
+/// `admin`) and no channel for `v1/boards`, which declares no push.
+///
+/// Not walked here, and named in `conformance_test.dart`: `client-channel-too-slow` and the server half of
+/// `client-channel-push-before-ready` (OT-SES-613), which are the queue of a hub's calls, kept by the application that
+/// runs the hub: the session server offers it `OperationCall.writePush` on an open channel and nothing before one.
+void main() {
+  for (final transport in SessionTransportKind.values) {
+    group('hubs.json client channel, server side, on ${transport.name}', () {
+      test('client-channel-second-open: an OPEN while a channel is open is 409 client-already-open (OT-SES-313)', () async {
+        final handler = _ChannelServer(hold: true);
+        final harness = SessionHarness.startReady(
+          transport: transport,
+          handler: handler,
+        );
+        addTearDown(harness.dispose);
+        addTearDown(handler.release);
+        await harness.handshake();
+        final first = await harness.openOperation('v1/items/client');
+        await harness.writeEnd(first);
+        await handler.entered.future.timeout(const Duration(seconds: 2));
+
+        final second = await harness.openOperation('v1/items/client');
+        await harness.writeEnd(second);
+        final frame = await harness.readStream(second);
+        expect(frame?.type, FrameType.problem);
+        final problem = harness.readProblem(frame!);
+        expect(problem.status, 409);
+        expect(problem.title, 'client-already-open');
+        // OT-SES-332: a PROBLEM before the client's END is followed by a reset with `cancel` (the PROBLEM is read first).
+        expect(second.peerReset, StreamResetCode.cancel);
+        expect(
+          handler.entries,
+          1,
+          reason: 'the second OPEN never reached the handler',
+        );
+        expect(harness.server.closeCode, isNull);
+      });
+
+      test('client-channel-cancel-then-reopen: after a reset the channel opens again and carries the later calls (OT-SES-612)', () async {
+        final handler = _ChannelServer(hold: true);
+        final harness = SessionHarness.startReady(
+          transport: transport,
+          handler: handler,
+        );
+        addTearDown(harness.dispose);
+        addTearDown(handler.release);
+        await harness.handshake();
+        final first = await harness.openOperation('v1/items/client');
+        await harness.writeEnd(first);
+        await handler.entered.future.timeout(const Duration(seconds: 2));
+        // The scenario ends the channel with a reset and no FIN; a reset after the client's FIN does not reach the handler
+        // (issue 98). The WebSocket mapping of the scenario also has the server answer with `RESET cancel`: that is a step of
+        // the binding, which the in-memory duplex does not have.
+        await first.reset(StreamResetCode.cancel);
+        await handler.ended.future.timeout(const Duration(seconds: 2));
+
+        final second = await harness.openOperation('v1/items/client');
+        await harness.writeEnd(second);
+        final frame = await harness.readStream(second);
+        expect(frame?.type, FrameType.push);
+        expect(handler.entries, 2);
+      });
+
+      test('client-channel-forbidden: a principal without the roles of the hub gets 403 forbidden (OT-SES-312) (a guard: the old server passes it)', () async {
+        final handler = _ChannelServer();
+        final harness = SessionHarness.startReady(
+          transport: transport,
+          handler: handler,
+        );
+        addTearDown(harness.dispose);
+        await harness.handshake();
+        final stream = await harness.openOperation('v1/alerts/client');
+        await harness.writeEnd(stream);
+        final frame = await harness.readStream(stream);
+        expect(frame?.type, FrameType.problem);
+        final problem = harness.readProblem(frame!);
+        expect(problem.status, 403);
+        expect(problem.title, 'forbidden');
+        expect(stream.peerReset, StreamResetCode.cancel);
+        expect(handler.entries, 0);
+      });
+
+      test('client-channel-with-role: a principal that holds the role gets the pushes (OT-SES-312, 611) (a guard: the old server passes it)', () async {
+        final handler = _ChannelServer();
+        final harness = SessionHarness.startReady(
+          transport: transport,
+          handler: handler,
+        );
+        addTearDown(harness.dispose);
+        await harness.handshake(token: 'admin');
+        final stream = await harness.openOperation('v1/alerts/client');
+        await harness.writeEnd(stream);
+        final frame = await harness.readStream(stream);
+        expect(frame?.type, FrameType.push);
+        expect(handler.lastKey, 'v1/alerts/client');
+      });
+
+      test('client-channel-of-hub-without-push: a hub with no push has no channel, 404 unknown-operation (OT-SES-310) (a guard: the old server passes it)', () async {
+        final handler = _ChannelServer();
+        final harness = SessionHarness.startReady(
+          transport: transport,
+          handler: handler,
+        );
+        addTearDown(harness.dispose);
+        await harness.handshake();
+        final stream = await harness.openOperation('v1/boards/client');
+        await harness.writeEnd(stream);
+        final frame = await harness.readStream(stream);
+        expect(frame?.type, FrameType.problem);
+        final problem = harness.readProblem(frame!);
+        expect(problem.status, 404);
+        expect(problem.title, 'unknown-operation');
+        expect(handler.entries, 0);
+      });
+
+      test('client-channel-message-refused: the client channel takes no MESSAGE, the stream is reset frame-error (OT-SES-320)', () async {
+        final handler = _ChannelServer();
+        final harness = SessionHarness.startReady(
+          transport: transport,
+          handler: handler,
+        );
+        addTearDown(harness.dispose);
+        await harness.handshake();
+        final stream = await harness.openOperation('v1/items/client');
+        await stream.write(
+          FrameBytes.encode(SessionFrame(FrameType.message, Uint8List(0))),
+        );
+        await harness.waitPeerReset(stream, StreamResetCode.frameError);
+        expect(handler.entries, 0);
+        expect(
+          harness.server.closeCode,
+          isNull,
+          reason: 'the stream is refused, not the session',
+        );
+      });
+
+      test('hub-state-per-session: a channel of another session is not the open channel of this one (OT-SES-600, 612) (a guard: the old server passes it)', () async {
+        final first = _ChannelServer(hold: true);
+        final one = SessionHarness.startReady(
+          transport: transport,
+          handler: first,
+        );
+        addTearDown(one.dispose);
+        addTearDown(first.release);
+        await one.handshake();
+        await one.writeEnd(await one.openOperation('v1/items/client'));
+        await first.entered.future.timeout(const Duration(seconds: 2));
+        // The scenario closes the first session before it connects again; its channel is open until then.
+        await one.duplex.client.close(SessionCloseCode.done);
+        await one.duplex.server.whenClosed.timeout(const Duration(seconds: 2));
+
+        final second = _ChannelServer();
+        final other = SessionHarness.startReady(
+          transport: transport,
+          handler: second,
+        );
+        addTearDown(other.dispose);
+        await other.handshake();
+        final stream = await other.openOperation('v1/items/client');
+        await other.writeEnd(stream);
+        expect((await other.readStream(stream))?.type, FrameType.push);
+        expect(second.entries, 1);
+      });
+
+      test('a frame after END resets the stream frame-error and cancels the call (OT-SES-330, 105)', () async {
+        final handler = _ChannelServer(hold: true);
+        final harness = SessionHarness.startReady(
+          transport: transport,
+          handler: handler,
+        );
+        addTearDown(harness.dispose);
+        addTearDown(handler.release);
+        await harness.handshake();
+        final stream = await harness.openOperation('v1/items/client');
+        await harness.writeEnd(stream);
+        await handler.entered.future.timeout(const Duration(seconds: 2));
+        await stream.write(
+          FrameBytes.encode(SessionFrame(FrameType.message, Uint8List(0))),
+        );
+        await harness.waitPeerReset(stream, StreamResetCode.frameError);
+        await handler.ended.future.timeout(const Duration(seconds: 2));
+      });
+
+      test('a channel whose client direction finishes without END is reset frame-error and can be opened again (OT-SES-320, 330)', () async {
+        final handler = _ChannelServer();
+        final harness = SessionHarness.startReady(
+          transport: transport,
+          handler: handler,
+        );
+        addTearDown(harness.dispose);
+        await harness.handshake();
+        final stream = await harness.openOperation('v1/items/client');
+        await stream.finish();
+        await harness.waitPeerReset(stream, StreamResetCode.frameError);
+        expect(handler.entries, 0);
+
+        final again = await harness.openOperation('v1/items/client');
+        await harness.writeEnd(again);
+        expect((await harness.readStream(again))?.type, FrameType.push);
+      });
+
+      test('a frame over the limit instead of END resets the stream too-large (OT-SES-340)', () async {
+        final handler = _ChannelServer();
+        final harness = SessionHarness.startReady(
+          transport: transport,
+          handler: handler,
+        );
+        addTearDown(harness.dispose);
+        await harness.handshake();
+        final stream = await harness.openOperation('v1/items/client');
+        await stream.write(
+          FrameBytes.encode(
+            SessionFrame(
+              FrameType.message,
+              Uint8List(SessionLimits.messagePayload + 1),
+            ),
+          ),
+        );
+        await harness.waitPeerReset(stream, StreamResetCode.tooLarge);
+        expect(handler.entries, 0);
+      });
+
+      test('a frame over the limit after END resets the stream too-large (OT-SES-340)', () async {
+        final handler = _ChannelServer(hold: true);
+        final harness = SessionHarness.startReady(
+          transport: transport,
+          handler: handler,
+        );
+        addTearDown(harness.dispose);
+        addTearDown(handler.release);
+        await harness.handshake();
+        final stream = await harness.openOperation('v1/items/client');
+        await harness.writeEnd(stream);
+        await handler.entered.future.timeout(const Duration(seconds: 2));
+        await stream.write(
+          FrameBytes.encode(
+            SessionFrame(
+              FrameType.message,
+              Uint8List(SessionLimits.messagePayload + 1),
+            ),
+          ),
+        );
+        await harness.waitPeerReset(stream, StreamResetCode.tooLarge);
+        await handler.ended.future.timeout(const Duration(seconds: 2));
+      });
+
+      test('a handler that throws frees the channel for the next OPEN (OT-SES-612)', () async {
+        final handler = _ChannelServer(throwFirst: true);
+        final harness = SessionHarness.startReady(
+          transport: transport,
+          handler: handler,
+          onHostFault: (_, _) {},
+        );
+        addTearDown(harness.dispose);
+        await harness.handshake();
+        final first = await harness.openOperation('v1/items/client');
+        await harness.writeEnd(first);
+        expect((await harness.readStream(first))?.type, FrameType.problem);
+
+        final second = await harness.openOperation('v1/items/client');
+        await harness.writeEnd(second);
+        expect((await harness.readStream(second))?.type, FrameType.push);
+      });
+
+      test('a refresh that removes the role while the END is awaited is judged: 403, no handler (OT-SES-312, 253)', () async {
+        final handler = _ChannelServer();
+        final harness = SessionHarness.startReady(
+          transport: transport,
+          handler: handler,
+        );
+        addTearDown(harness.dispose);
+        await harness.handshake(token: 'member-promoted');
+        final stream = await harness.openOperation('v1/alerts/client');
+        await pump();
+        harness.time.advance(const Duration(seconds: 6));
+        await harness.writeRefresh('member-renewed');
+        expect((await harness.readControl())?.type, FrameType.refreshed);
+        await harness.writeEnd(stream);
+        final frame = await harness.readStream(stream);
+        expect(frame?.type, FrameType.problem);
+        expect(harness.readProblem(frame!).status, 403);
+        // The END was read, so no reset follows the PROBLEM (OT-SES-332).
+        expect(stream.peerReset, isNull);
+        expect(handler.entries, 0);
+      });
+    });
+  }
+}
+
+/// The application behind the client channels: it makes one call on the channel it is given. With [hold] it then keeps
+/// the call open until [release], and [ended] completes when a held call returns.
+final class _ChannelServer implements OperationHandler {
+  _ChannelServer({this.hold = false, this.throwFirst = false});
+
+  final bool hold;
+
+  /// Whether the first call throws.
+  final bool throwFirst;
+
+  /// How many calls were handed to the handler.
+  int entries = 0;
+  String? lastKey;
+
+  /// Completes when the first call was entered.
+  final Completer<void> entered = Completer<void>();
+
+  /// Completes when a held call returns.
+  final Completer<void> ended = Completer<void>();
+
+  /// Completes to let held calls return.
+  final Completer<void> _released = Completer<void>();
+
+  /// Lets held calls return.
+  void release() {
+    if (!_released.isCompleted) {
+      _released.complete();
+    }
+  }
+
+  @override
+  Future<void> handle(OperationCall operation) async {
+    entries++;
+    lastKey = operation.operation.key;
+    if (!entered.isCompleted) {
+      entered.complete();
+    }
+    if (throwFirst && entries == 1) {
+      throw StateError('the hub failed');
+    }
+    Uint8List? payload;
+    final reason = ProtocolCodec.writeTick(
+      operation.codec,
+      1,
+      (bytes) => payload = bytes,
+    );
+    expect(reason, WireReason.none);
+    final push = operation.operation.key == 'v1/alerts/client'
+        ? 'v1/alerts/alert'
+        : 'v1/items/notify';
+    if (entries == 1 && hold) {
+      try {
+        await Future.any([_released.future, operation.cancellation]);
+      } finally {
+        if (!ended.isCompleted) {
+          ended.complete();
+        }
+      }
+      return;
+    }
+    await operation.writePush(push, payload!);
+    await operation.writeEnd();
+  }
+}

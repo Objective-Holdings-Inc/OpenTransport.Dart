@@ -15,8 +15,8 @@ import 'support/harness.dart';
 /// side `server` that come after the OPEN; the client under test is [SessionClient] and its channel.
 ///
 /// What the hub does before a channel is ready (a call made before the OPEN is never queued, OT-SES-613) is the
-/// server's half of `client-channel-push-before-ready`: the session server has no hub state to run it against, so that
-/// half is a named gap (OpenTransport.Dart issue 80).
+/// server's half of `client-channel-push-before-ready`: the hub is the application's, and the session server has no
+/// channel before the OPEN to hold a call, so that half is classified in `conformance_test.dart`.
 void main() {
   for (final transport in SessionTransportKind.values) {
     for (final codec in SessionCodecKind.values) {

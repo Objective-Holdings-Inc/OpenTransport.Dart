@@ -2,6 +2,19 @@
 
 ## 0.2.0
 
+- `SessionServer` judges the client channel of a hub as OT-SES-313 and OT-SES-320 say (issue 80): an `OPEN` of a
+  channel while one of that hub is open on the session is answered 409 `client-already-open` (the key
+  `<hub path>/client` names the hub). The session layer reads the client direction of a channel itself: the handler runs
+  once the `END` is read, and the call is judged again (ending, role) at that point; another frame, or a FIN without
+  `END`, resets the stream `frame-error` (`too-large` for a frame over the limit), and a frame after `END` does as well.
+  A reset by the client while the session layer still reads the channel cancels its call
+  (`OperationCall.cancellation`), so its handler returns and the channel can be opened again; a reset that follows the
+  client's FIN does not reach the handler (issue 98), so with `SessionClient.openClientChannel`, which sends `END` and
+  FIN, a cancelled channel stays open until the session ends. A handler of a channel must not read its stream. A `PROBLEM`
+  that the session layer sends while it judges an `OPEN` is followed by a reset with `cancel` (`STOP_SENDING` on
+  WebTransport, `RESET` on the WebSocket; OT-SES-332, OT-SES-500); one that a handler writes (`OperationCall.writeProblem`, the demote of a refresh) is too, unless the client's `END` was read. The
+  scenarios of `hubs.json` whose subject is the server and that the library can run are walked in
+  `hubs_client_channel_server_test.dart`; `client-channel-too-slow` (the queue of OT-SES-613) stays a named gap (issue 97).
 - A wait the host timer cannot take no longer fires at once or early (issue 89). A browser `setTimeout` reads its wait
   as a signed 32-bit number, so on dart2wasm a wait above 2^31-1 ms (about 24.8 days) fires at once or after a shorter
   time, and a credential lifetime that long made the expiry timer of `SessionServer` arm itself again every few

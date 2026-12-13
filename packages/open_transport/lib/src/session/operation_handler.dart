@@ -1,8 +1,11 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import 'call_shape.dart';
 import 'duplex.dart';
 import 'frame_bytes.dart';
+import 'frame_codec.dart';
+import 'frame_reason.dart';
 import 'frame_type.dart';
 import 'open.dart';
 import 'operation_descriptor.dart';
@@ -12,13 +15,21 @@ import 'session_cancelled.dart';
 import 'session_clock.dart';
 import 'session_codec_kind.dart';
 import 'session_frame.dart';
+import 'session_limits.dart';
 import 'session_principal.dart';
 import 'session_transport_kind.dart';
 import 'stream_reset_code.dart';
 
-/// The application handler of an accepted `OPEN`. This slice does not run record hubs or client channels.
+/// The application handler of an accepted `OPEN`. The session layer keeps one open client channel per hub (OT-SES-612)
+/// and reads the client direction of a channel itself (OT-SES-320): a handler of a channel must not read its stream, and
+/// it must return when [OperationCall.cancellation] completes or its writes fail, or the channel cannot be opened again.
+/// A reset by the client cancels the call while the session layer still reads the channel; one that follows the client's
+/// `FIN` does not reach the handler at all (a write to a reset stream is dropped), unless it looks at
+/// `operation.stream.peerReset`, because [DuplexStream] has no signal for it (OpenTransport.Dart issue 98).
+/// The hub itself, with the calls it makes and their queue (OT-SES-613), is the handler's.
 abstract interface class OperationHandler {
-  /// Runs the call. The session layer has already judged the `OPEN` (OT-SES-310 to 312).
+  /// Runs the call. The session layer has already judged the `OPEN` (OT-SES-310, 311, 316, 312 and, for a client channel,
+  /// 313).
   Future<void> handle(OperationCall operation);
 }
 
@@ -43,7 +54,8 @@ final class OperationCall {
   /// The principal at `OPEN` time. A unary or client-stream call keeps this across a refresh (OT-SES-253).
   final SessionPrincipal principal;
 
-  /// The stream. Writes, finish and reset go through this call's gate.
+  /// The stream. Writes, finish and reset go through this call's gate. A terminal `PROBLEM` is written with
+  /// [writeProblem], which also follows it with the reset of OT-SES-332 when the client's `END` was not read.
   late final DuplexStream stream = _GatedStream(this, _inner);
 
   /// The session codec.
@@ -63,7 +75,21 @@ final class OperationCall {
   bool _sealed = false;
   bool _endingOwned = false;
 
-  /// Whether the session layer has cancelled this call (a demote of OT-SES-253).
+  bool _isEnd(Uint8List raw) {
+    final decoded = FrameCodec.tryRead(
+      raw,
+      transport,
+      SessionLimits.messagePayload,
+    );
+    return decoded.reason == FrameReason.none &&
+        decoded.consumed == raw.length &&
+        decoded.frame?.type == FrameType.end;
+  }
+
+  /// Whether the client's `END` was read: a client channel's was by the session layer, any other call's by the handler.
+  bool _clientEnded = false;
+
+  /// Whether the session layer has cancelled this call (a demote of OT-SES-253, or a reset of a client channel).
   bool get isCancelled => _cancelled.isCompleted;
 
   /// Completes when [isCancelled] becomes true.
@@ -104,7 +130,6 @@ final class OperationCall {
   Future<void> writeProblem(Problem problem) => _write.run(() async {
     _throwIfNotWritable();
     await _writeTerminal(problem, abandon: cancellation);
-    _ended = true;
   });
 
   /// Cancels the call, then writes one terminal [problem] on the write gate.
@@ -244,6 +269,12 @@ final class OperationCall {
     );
     await _inner.write(bytes, terminal: true, abandon: abandon);
     await _inner.finish();
+    // The direction has ended: a reset that fails below does not make it writable again.
+    _ended = true;
+    // OT-SES-332: a `PROBLEM` before the client's `END` is followed by a reset with `cancel`.
+    if (!_clientEnded && operation.shape != CallShape.clientChannel) {
+      await _inner.reset(StreamResetCode.cancel);
+    }
   }
 
   Future<void> _resetFromHandler(StreamResetCode code) => _write.run(() async {
@@ -309,7 +340,18 @@ final class _GatedStream implements DuplexStream {
   }
 
   @override
-  Future<Uint8List?> read() => _inner.read();
+  Future<Uint8List?> read() async {
+    final raw = await _inner.read();
+    // The client's direction ended with a frame that is exactly `END`, or with a FIN.
+    if (raw == null) {
+      if (_inner.peerReset == null) {
+        _owner._clientEnded = true;
+      }
+    } else if (_owner._isEnd(raw)) {
+      _owner._clientEnded = true;
+    }
+    return raw;
+  }
 
   @override
   void cancelRead() => _inner.cancelRead();

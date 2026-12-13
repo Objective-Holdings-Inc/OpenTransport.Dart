@@ -405,7 +405,8 @@ void main() {
     }
     expect(problems, 1);
     expect(messagesAfter, 0);
-    expect(stream.peerReset, isNull);
+    // The client had not ended its direction: the PROBLEM is followed by a reset with cancel (OT-SES-332).
+    expect(stream.peerReset, StreamResetCode.cancel);
     expect(harness.server.closeCode, isNull);
   });
 

@@ -30,7 +30,8 @@ abstract interface class DuplexStream {
   /// Finishes this direction (WebTransport FIN).
   Future<void> finish();
 
-  /// Resets the stream with [code].
+  /// Resets the stream with [code]. After [finish] the reset stops the peer's sending alone (`STOP_SENDING` on WebTransport, a
+  /// `RESET` on the WebSocket): what was written and finished is delivered (OT-SES-500, OT-SES-332).
   Future<void> reset(StreamResetCode code);
 
   /// The reset code when the peer reset the stream.
