@@ -2,6 +2,7 @@
 
 ## 0.1.0
 
+- `whenPeerReset` of the stream (`DuplexStream`, issue 98): completes with the code when a read or a write of the stream meets the peer's reset or stop; a finish and this side's own reset never complete it.
 - Leftovers of the issue 71 reviews (issue 74). `reset` documents and tests that a later call returns the first
   call's outcome whatever its code (only the first code goes on the wire) and that a failed first reset fails every
   later call with the same error and no second native call. `ot_token_count` is documented as a diagnostic. The

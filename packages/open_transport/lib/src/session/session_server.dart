@@ -761,6 +761,8 @@ final class SessionServer {
       );
       live = _LiveStream(descriptor, call);
       _live.add(live);
+      // OT-SES-501: a reset by the client stops the call, at any time.
+      unawaited(stream.whenPeerReset.then((_) => call.cancel()));
       if (channel != null) {
         unawaited(_watchChannel(stream, call));
       }
@@ -837,16 +839,13 @@ final class SessionServer {
     return StreamResetCode.frameError;
   }
 
-  /// Reads the client direction of an open channel to its end. A reset by the client while it reads cancels the call, so
-  /// that its handler returns and the channel can be opened again (OT-SES-612); a frame after `END` is refused
-  /// (OT-SES-330, OT-SES-105). A read that fails because the stream closed ends the call as well.
+  /// Reads the client direction of an open channel to its end; a frame after `END` is refused (OT-SES-330, OT-SES-105). A
+  /// read that fails because the stream closed ends the call as well. A reset by the client cancels every call
+  /// (`whenPeerReset`), so a channel's handler returns and the channel can be opened again.
   Future<void> _watchChannel(DuplexStream stream, OperationCall call) async {
     try {
       final more = await stream.read();
       if (more == null) {
-        if (stream.peerReset != null) {
-          call.cancel();
-        }
         return;
       }
       call.cancel();
@@ -867,9 +866,6 @@ final class SessionServer {
     }
   }
 
-  /// Writes [problem] and ends the server direction. A `PROBLEM` sent before the client's `END` is followed by a reset with
-  /// `cancel`: a `STOP_SENDING` on WebTransport, a `RESET` on the WebSocket (OT-SES-332, OT-SES-500). [clientEnded] says
-  /// the `END` was read.
   Future<void> _writeStreamProblem(
     DuplexStream stream,
     Problem problem, {

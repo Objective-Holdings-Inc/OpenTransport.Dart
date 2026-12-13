@@ -36,6 +36,12 @@ abstract interface class DuplexStream {
 
   /// The reset code when the peer reset the stream.
   StreamResetCode? get peerReset;
+
+  /// Completes with the code when the peer resets the stream, and at most once. It never completes for a finish: a reset
+  /// that comes after the peer finished its direction completes it all the same. The in-memory and WebSocket streams
+  /// complete it when the reset arrives; a WebTransport stream (native, browser) when a read or a write of this side meets
+  /// the peer's `RESET_STREAM` or `STOP_SENDING`. A stream that the peer never resets leaves it pending.
+  Future<StreamResetCode> get whenPeerReset;
 }
 
 /// An abstract duplex session: a control stream, client-opened bidirectional streams, and datagrams.

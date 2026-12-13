@@ -76,6 +76,9 @@ base class ForwardingDuplexStream implements DuplexStream {
 
   @override
   StreamResetCode? get peerReset => inner.peerReset;
+
+  @override
+  Future<StreamResetCode> get whenPeerReset => inner.whenPeerReset;
 }
 
 /// A [DuplexSession] whose `close` does not end until [release], and whose streams are still

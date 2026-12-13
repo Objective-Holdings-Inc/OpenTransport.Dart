@@ -75,6 +75,39 @@ void main() {
         expect(handler.entries, 2);
       });
 
+      test('a reset after END and FIN, as SessionClient.openClientChannel sends them, cancels the call and frees the channel (OT-SES-501, 612) (issue 98)', () async {
+        final handler = _ChannelServer(hold: true);
+        final harness = SessionHarness.startReady(
+          transport: transport,
+          handler: handler,
+        );
+        addTearDown(harness.dispose);
+        addTearDown(handler.release);
+        await harness.handshake();
+        final first = await harness.openOperation('v1/items/client');
+        await harness.writeEnd(first);
+        await first.finish();
+        await handler.entered.future.timeout(const Duration(seconds: 2));
+        await pump();
+        expect(
+          handler.ended.isCompleted,
+          isFalse,
+          reason: 'a FIN is no cancel',
+        );
+        await first.reset(StreamResetCode.cancel);
+        await handler.ended.future.timeout(const Duration(seconds: 2));
+
+        final second = await harness.openOperation('v1/items/client');
+        await harness.writeEnd(second);
+        final frame = await harness.readStream(second);
+        expect(
+          frame?.type,
+          FrameType.push,
+          reason: 'no 409: the channel is free',
+        );
+        expect(handler.entries, 2);
+      });
+
       test('client-channel-forbidden: a principal without the roles of the hub gets 403 forbidden (OT-SES-312) (a guard: the old server passes it)', () async {
         final handler = _ChannelServer();
         final harness = SessionHarness.startReady(

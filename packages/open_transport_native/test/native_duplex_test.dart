@@ -50,6 +50,30 @@ void main() {
     expect(session.closeCode, isNull);
   });
 
+  test('whenPeerReset completes with the code of a reset that a read meets (issue 98)', () async {
+    final session = await _open(fake);
+    StreamResetCode? seen;
+    unawaited(session.control.whenPeerReset.then((code) => seen = code));
+    final read = session.control.read();
+    await _flush();
+    expect(seen, isNull);
+    fake.completeRead(const NativeReply(NativeStatus.reset, 2, null));
+    expect(await read, isNull);
+    await _flush();
+    expect(seen, StreamResetCode.frameError);
+  });
+
+  test('whenPeerReset completes with the code of a reset that a write meets (issue 98)', () async {
+    final session = await _open(fake);
+    StreamResetCode? seen;
+    unawaited(session.control.whenPeerReset.then((code) => seen = code));
+    final write = session.control.write(_endFrame());
+    fake.completeWrite(const NativeReply(NativeStatus.reset, 3, null));
+    await expectLater(write, throwsStateError);
+    await _flush();
+    expect(seen, StreamResetCode.tooLarge);
+  });
+
   test('an unmapped reset code is internal-error', () async {
     final session = await _open(fake);
     final read = session.control.read();

@@ -532,6 +532,27 @@ void main() {
       );
     }
 
+    test('whenPeerReset: the peer END is no reset, a RESET after it completes it with the code (OT-SES-920, issue 98)', () async {
+      final stream = await duplex.openStream();
+      await stream.write(_openBytes());
+      await port.next();
+      var completed = false;
+      unawaited(stream.whenPeerReset.then((_) => completed = true));
+      port.deliverFrame(1, SessionFrame.end);
+      await _pump();
+      // On the WebSocket the peer's END is a frame, and its direction is over after it.
+      expect((await _read(stream)).type, FrameType.end);
+      expect(await stream.read(), isNull);
+      expect(completed, isFalse);
+      port.deliverFrame(1, SessionFrame.reset(StreamResetCode.cancel));
+      await _pump();
+      expect(
+        await stream.whenPeerReset.timeout(const Duration(seconds: 2)),
+        StreamResetCode.cancel,
+      );
+      expect(stream.peerReset, StreamResetCode.cancel);
+    });
+
     // Four near-4 MiB streams the client gives up on, then one 4 MiB message: the budget must be whole again.
     Future<void> expectBudgetReturned(
       Future<void> Function(int id, DuplexStream stream, Uint8List big) giveUp,

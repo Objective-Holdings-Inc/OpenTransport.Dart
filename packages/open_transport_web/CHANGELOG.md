@@ -2,6 +2,7 @@
 
 ## 0.2.0
 
+- `whenPeerReset` of the stream (`DuplexStream`, issue 98): completes with the code when a read meets the peer's reset; a finish and this side's own reset never complete it.
 - First publication on pub.dev (`0.2.0-beta.N`, then `0.2.0`), with the `open_transport` of the same release (it
   depends on that release up to, not including, the next patch: the published packages move in lockstep). The archive holds `lib`, the README, the CHANGELOG and the
   LICENSE; the tests, which include the live Chrome test that needs a host, stay in the repository.

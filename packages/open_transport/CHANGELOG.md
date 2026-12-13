@@ -2,15 +2,18 @@
 
 ## 0.2.0
 
+- `DuplexStream.whenPeerReset` (issue 98): completes with the code when the peer resets the stream, at any time, after
+  the peer's FIN too; never for a finish. `peerReset` stays the getter. The in-memory, WebSocket, native and browser
+  streams implement it (a WebTransport stream when a read or a write meets the reset), and a decorator forwards it.
+  `SessionServer` cancels the call of every operation stream the client resets (OT-SES-501).
 - `SessionServer` judges the client channel of a hub as OT-SES-313 and OT-SES-320 say (issue 80): an `OPEN` of a
   channel while one of that hub is open on the session is answered 409 `client-already-open` (the key
   `<hub path>/client` names the hub). The session layer reads the client direction of a channel itself: the handler runs
   once the `END` is read, and the call is judged again (ending, role) at that point; another frame, or a FIN without
   `END`, resets the stream `frame-error` (`too-large` for a frame over the limit), and a frame after `END` does as well.
-  A reset by the client while the session layer still reads the channel cancels its call
-  (`OperationCall.cancellation`), so its handler returns and the channel can be opened again; a reset that follows the
-  client's FIN does not reach the handler (issue 98), so with `SessionClient.openClientChannel`, which sends `END` and
-  FIN, a cancelled channel stays open until the session ends. A handler of a channel must not read its stream. A `PROBLEM`
+  A reset by the client cancels the call of any shape (`OperationCall.cancellation`), also one that follows the client's
+  FIN, so the handler of a channel returns and the channel can be opened again; `SessionClient.openClientChannel` sends `END` and FIN, so a
+  cancelled channel does not stay open (issue 98). A handler of a channel must not read its stream. A `PROBLEM`
   that the session layer sends while it judges an `OPEN` is followed by a reset with `cancel` (`STOP_SENDING` on
   WebTransport, `RESET` on the WebSocket; OT-SES-332, OT-SES-500); one that a handler writes (`OperationCall.writeProblem`, the demote of a refresh) is too, unless the client's `END` was read. The
   scenarios of `hubs.json` whose subject is the server and that the library can run are walked in

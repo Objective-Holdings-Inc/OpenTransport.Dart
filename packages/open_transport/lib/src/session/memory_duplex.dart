@@ -169,11 +169,16 @@ final class _MemoryStream implements DuplexStream {
   );
   _MemoryStream? _peer;
   StreamResetCode? _peerReset;
+  final Completer<StreamResetCode> _peerResetSignal =
+      Completer<StreamResetCode>();
 
   void pair(_MemoryStream peer) => _peer = peer;
 
   @override
   StreamResetCode? get peerReset => _peerReset;
+
+  @override
+  Future<StreamResetCode> get whenPeerReset => _peerResetSignal.future;
 
   @override
   Future<void> write(
@@ -218,6 +223,9 @@ final class _MemoryStream implements DuplexStream {
     final peer = _peer;
     if (peer != null) {
       peer._peerReset = code;
+      if (!peer._peerResetSignal.isCompleted) {
+        peer._peerResetSignal.complete(code);
+      }
       peer._inbound.close();
     }
     _inbound.close();

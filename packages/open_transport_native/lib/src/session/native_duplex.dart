@@ -384,6 +384,8 @@ final class _NativeStream implements DuplexStream, Finalizable {
   Completer<Uint8List?>? _waiter;
   Completer<void>? _tail;
   StreamResetCode? _peerReset;
+  final Completer<StreamResetCode> _peerResetSignal =
+      Completer<StreamResetCode>();
   var _pumping = false;
   var _nativeRead = false;
   var _ended = false;
@@ -392,6 +394,16 @@ final class _NativeStream implements DuplexStream, Finalizable {
 
   @override
   StreamResetCode? get peerReset => _peerReset;
+
+  @override
+  Future<StreamResetCode> get whenPeerReset => _peerResetSignal.future;
+
+  void _notePeerReset(StreamResetCode code) {
+    _peerReset = code;
+    if (!_peerResetSignal.isCompleted) {
+      _peerResetSignal.complete(code);
+    }
+  }
 
   void releaseToken() {
     if (_tokenReleased) {
@@ -501,7 +513,7 @@ final class _NativeStream implements DuplexStream, Finalizable {
         }
         return true;
       case NativeStatus.reset:
-        _peerReset = StreamResetCode.fromByte(reply.handle);
+        _notePeerReset(StreamResetCode.fromByte(reply.handle));
         _succeed(waiter, null);
         return true;
       case NativeStatus.sessionLost:
@@ -690,7 +702,7 @@ final class _NativeStream implements DuplexStream, Finalizable {
       case NativeStatus.cancelled:
         throw const SessionCancelled();
       case NativeStatus.reset:
-        _peerReset = StreamResetCode.fromByte(reply.handle);
+        _notePeerReset(StreamResetCode.fromByte(reply.handle));
         throw StateError('The peer reset the stream.');
       case NativeStatus.sessionLost:
         await _session.whenClosed;

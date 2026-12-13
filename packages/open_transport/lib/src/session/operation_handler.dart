@@ -23,9 +23,7 @@ import 'stream_reset_code.dart';
 /// The application handler of an accepted `OPEN`. The session layer keeps one open client channel per hub (OT-SES-612)
 /// and reads the client direction of a channel itself (OT-SES-320): a handler of a channel must not read its stream, and
 /// it must return when [OperationCall.cancellation] completes or its writes fail, or the channel cannot be opened again.
-/// A reset by the client cancels the call while the session layer still reads the channel; one that follows the client's
-/// `FIN` does not reach the handler at all (a write to a reset stream is dropped), unless it looks at
-/// `operation.stream.peerReset`, because [DuplexStream] has no signal for it (OpenTransport.Dart issue 98).
+/// A reset by the client, at any time, cancels the call ([DuplexStream.whenPeerReset], OT-SES-501).
 /// The hub itself, with the calls it makes and their queue (OT-SES-613), is the handler's.
 abstract interface class OperationHandler {
   /// Runs the call. The session layer has already judged the `OPEN` (OT-SES-310, 311, 316, 312 and, for a client channel,
@@ -323,6 +321,9 @@ final class _GatedStream implements DuplexStream {
 
   @override
   StreamResetCode? get peerReset => _inner.peerReset;
+
+  @override
+  Future<StreamResetCode> get whenPeerReset => _inner.whenPeerReset;
 
   @override
   Future<void> write(

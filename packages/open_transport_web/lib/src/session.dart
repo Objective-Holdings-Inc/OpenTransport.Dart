@@ -333,12 +333,24 @@ final class _BrowserStream implements DuplexStream {
   Completer<Uint8List?>? _waiter;
   Completer<void>? _tail;
   StreamResetCode? _peerReset;
+  final Completer<StreamResetCode> _peerResetSignal =
+      Completer<StreamResetCode>();
   var _pumping = false;
   var _ended = false;
   var _torn = false;
 
   @override
   StreamResetCode? get peerReset => _peerReset;
+
+  @override
+  Future<StreamResetCode> get whenPeerReset => _peerResetSignal.future;
+
+  void _notePeerReset(StreamResetCode code) {
+    _peerReset = code;
+    if (!_peerResetSignal.isCompleted) {
+      _peerResetSignal.complete(code);
+    }
+  }
 
   /// Cancels the reader. Session close uses this so a leftover reader does not
   /// outlive the browser transport.
@@ -431,7 +443,7 @@ final class _BrowserStream implements DuplexStream {
         return;
       }
       if (chunk.resetCode != null) {
-        _peerReset = StreamResetCode.fromByte(chunk.resetCode!);
+        _notePeerReset(StreamResetCode.fromByte(chunk.resetCode!));
         _succeed(waiter, null);
         return;
       }

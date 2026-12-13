@@ -268,6 +268,8 @@ final class _MuxStream implements DuplexStream {
   int _queued = 0;
   Completer<Uint8List?>? _waiter;
   StreamResetCode? _peerReset;
+  final Completer<StreamResetCode> _peerResetSignal =
+      Completer<StreamResetCode>();
   bool _localEnded = false;
   bool _peerEnded = false;
   bool _resetSent = false;
@@ -277,6 +279,16 @@ final class _MuxStream implements DuplexStream {
 
   @override
   StreamResetCode? get peerReset => _peerReset;
+
+  @override
+  Future<StreamResetCode> get whenPeerReset => _peerResetSignal.future;
+
+  void _notePeerReset(StreamResetCode code) {
+    _peerReset = code;
+    if (!_peerResetSignal.isCompleted) {
+      _peerResetSignal.complete(code);
+    }
+  }
 
   @override
   Future<void> write(
@@ -401,7 +413,7 @@ final class _MuxStream implements DuplexStream {
       if (!terminalQueued) {
         _drop();
       }
-      _peerReset = StreamResetCode.fromByte(frame.resetCode!);
+      _notePeerReset(StreamResetCode.fromByte(frame.resetCode!));
       _peerEnded = true;
       _duplex._forget(id);
       if (!_localEnded) {
