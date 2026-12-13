@@ -91,7 +91,7 @@ final class SessionClient {
   SessionTimer? _refreshTimer;
   Completer<Duration>? _refreshWait;
   // A REFRESH written and not yet answered (OT-SES-262). The wait ends with the answer or the session, never with
-  // the caller: this stays true when a refresh call ends early, and is cleared only when the write of the REFRESH throws.
+  // the caller: this stays true when a refresh call ends early. A write of the REFRESH that throws stops the client, as dispose does.
   bool _refreshAwaitsAnswer = false;
   String? _lastToken;
   int _refusalCount = 0;
@@ -195,7 +195,9 @@ final class SessionClient {
   ///
   /// Throws [AuthenticationRefreshFailed] when the server refuses the refresh or the token provider
   /// returns the same token twice, and [SessionCancelled] when the session has ended or ends
-  /// before `REFRESHED` arrives (a close by the server, a close by this client, or [dispose]).
+  /// before `REFRESHED` arrives (a close by the server, a close by this client, [dispose], or a
+  /// control stream that cannot be written: the client then stops, as [dispose] does, and the
+  /// transport is the host's to close).
   /// Throws [StateError] in an anonymous session (no token provider), without writing a frame.
   Future<Duration> refreshAuthentication() => _refreshGate.run(() async {
     if (_tokens == null) {
@@ -385,6 +387,9 @@ final class SessionClient {
   }
 
   void _schedule(Duration delay) {
+    if (_stopping || _abort.isCompleted) {
+      return;
+    }
     _refreshTimer?.cancel();
     final due = delay < Duration.zero ? Duration.zero : delay;
     _refreshTimer = _options.clock.schedule(due, () {
@@ -422,10 +427,14 @@ final class SessionClient {
     _refreshAwaitsAnswer = true;
     try {
       await _writeControl(refresh);
-    } catch (_) {
-      // No REFRESH was sent, so none awaits an answer (OT-SES-262); the caller still gets the error.
-      _refreshAwaitsAnswer = false;
-      rethrow;
+    } on Object catch (_, stackTrace) {
+      // A control stream that cannot be written is a lost session, and the write may have failed after its
+      // bytes left, so an answer can still be queued. The client stops here (loops, timer, waits) and the
+      // caller is told the session has ended; the transport's own error is not the answer to a refresh. Every
+      // kind of failure of the write counts, `Error`s included: the transports report a lost stream as a
+      // `StateError`. The transport itself stays the host's to close.
+      await dispose();
+      Error.throwWithStackTrace(const SessionCancelled(), stackTrace);
     }
   }
 
@@ -438,7 +447,8 @@ final class SessionClient {
       _abort.future.then<Object?>((_) => const _AbortMark()),
       read.then<Object?>((value) => value ?? const _EmptyRead()),
     ]);
-    if (winner is _AbortMark) {
+    // A frame that was read in the turn the client stopped is not acted on, whichever future won the race.
+    if (winner is _AbortMark || _abort.isCompleted) {
       throw const SessionCancelled();
     }
     if (winner is _EmptyRead) {

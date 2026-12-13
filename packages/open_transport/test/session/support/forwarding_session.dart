@@ -46,6 +46,38 @@ base class ForwardingDuplexSession implements DuplexSession {
   void cancelPending() => inner.cancelPending();
 }
 
+/// A [DuplexStream] that forwards every member to [inner]. A test decorator extends it and overrides
+/// the one member it changes.
+base class ForwardingDuplexStream implements DuplexStream {
+  /// Wraps [inner].
+  ForwardingDuplexStream(this.inner);
+
+  /// The stream every member goes to unless a subclass overrides it.
+  final DuplexStream inner;
+
+  @override
+  Future<void> write(
+    Uint8List frame, {
+    bool terminal = false,
+    Future<void>? abandon,
+  }) => inner.write(frame, terminal: terminal, abandon: abandon);
+
+  @override
+  Future<Uint8List?> read() => inner.read();
+
+  @override
+  void cancelRead() => inner.cancelRead();
+
+  @override
+  Future<void> finish() => inner.finish();
+
+  @override
+  Future<void> reset(StreamResetCode code) => inner.reset(code);
+
+  @override
+  StreamResetCode? get peerReset => inner.peerReset;
+}
+
 /// A [DuplexSession] whose `close` does not end until [release], and whose streams are still
 /// accepted meanwhile: a transport that awaits before it ends stream acceptance. `cancelPending` does
 /// nothing; the close ends the pending reads and accepts, as it does on a transport.

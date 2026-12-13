@@ -16,6 +16,12 @@
   is still open `going-away` (OT-SES-231), so a handler is not left running on an open session after the server stopped
   watching its expiry. `dispose` ends the run first and completes when the transport's close completes; a close that
   throws still ends the run and its error reaches the caller.
+- A control stream that cannot be written stops the client (OpenTransport.Dart issue 75): when the write of a `REFRESH`
+  throws, `SessionClient` stops as `dispose` does (loops, refresh timer, waits; the transport stays the host's to close)
+  and `refreshAuthentication` throws `SessionCancelled`, whether the bytes left or not and whatever answer was already
+  read; it used to keep the session open, rethrow the transport's error, and, for an automatic refresh, leave that error
+  unhandled. A frame read in the turn the client stops is no longer acted on, a refresh that follows throws
+  `SessionCancelled`, and no refresh timer is armed after the client has stopped.
 - A session ends at its credential's expiry plus grace (OT-SES-225, issue 86). The expiry timer of `SessionServer` read
   the clock when it fired and, finding it before the deadline, neither closed the session nor armed the timer again, so a
   callback that ran early (a system timer takes whole milliseconds and counts on another clock than the wall clock) left
