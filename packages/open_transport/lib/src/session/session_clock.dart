@@ -26,16 +26,29 @@ final class SystemSessionClock implements SessionClock {
   DateTime get utcNow => DateTime.now().toUtc();
 
   @override
-  SessionTimer schedule(Duration delay, void Function() callback) {
-    final due = delay < Duration.zero ? Duration.zero : delay;
-    return _SystemTimer(Timer(due, callback));
-  }
+  SessionTimer schedule(Duration delay, void Function() callback) =>
+      _SystemTimer(delay < Duration.zero ? Duration.zero : delay, callback);
 }
 
+/// A system timer that takes any wait. A host timer takes at most 2^31-1 ms, and a browser
+/// `setTimeout` fires a longer wait at once or early, so a longer wait is a chain of timers of at most that.
 final class _SystemTimer implements SessionTimer {
-  _SystemTimer(this._timer);
+  _SystemTimer(Duration delay, this._callback) {
+    _arm(delay);
+  }
 
-  final Timer _timer;
+  static const Duration _longestWait = Duration(milliseconds: 0x7fffffff);
+
+  final void Function() _callback;
+  late Timer _timer;
+
+  void _arm(Duration remaining) {
+    if (remaining <= _longestWait) {
+      _timer = Timer(remaining, _callback);
+      return;
+    }
+    _timer = Timer(_longestWait, () => _arm(remaining - _longestWait));
+  }
 
   @override
   void cancel() => _timer.cancel();

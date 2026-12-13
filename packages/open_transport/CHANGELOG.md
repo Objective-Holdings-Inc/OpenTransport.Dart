@@ -2,6 +2,20 @@
 
 ## 0.2.0
 
+- A wait the host timer cannot take no longer fires at once or early (issue 89). A browser `setTimeout` reads its wait
+  as a signed 32-bit number, so on dart2wasm a wait above 2^31-1 ms (about 24.8 days) fires at once or after a shorter
+  time, and a credential lifetime that long made the expiry timer of `SessionServer` arm itself again every few
+  milliseconds and the refresh timer of the client fire early. `SystemSessionClock.schedule` now waits in timers of at
+  most that length and calls back once, at the end.
+- `SessionServer` serves operation streams only once the write of `AUTHENTICATED` has completed, so a stream that arrives
+  while a peer holds that write back is reset `refused` (OT-SES-223, issue 90); `isReady` is true from then on. A control
+  write that waits when the session closes or the server is disposed ends as a cancelled write, not as a transport error.
+- `SessionServer` hardening of the close path (issue 91): it admits no operation stream, and serves no `OPEN`, once a close
+  or a stop has begun or the clock is at or past the expiry plus grace (a late expiry timer then closes the session
+  `auth-expired` from the admission); the expiry timer is cancelled when the run ends; and `dispose` closes a session that
+  is still open `going-away` (OT-SES-231), so a handler is not left running on an open session after the server stopped
+  watching its expiry. `dispose` ends the run first and completes when the transport's close completes; a close that
+  throws still ends the run and its error reaches the caller.
 - A session ends at its credential's expiry plus grace (OT-SES-225, issue 86). The expiry timer of `SessionServer` read
   the clock when it fired and, finding it before the deadline, neither closed the session nor armed the timer again, so a
   callback that ran early (a system timer takes whole milliseconds and counts on another clock than the wall clock) left

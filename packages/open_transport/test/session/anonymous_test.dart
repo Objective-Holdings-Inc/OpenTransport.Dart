@@ -30,6 +30,7 @@ void main() {
           harness.readAuthenticated(authenticated!).expiresInMicroseconds,
           3600000000,
         );
+        await pump();
         expect(harness.server.isReady, isTrue);
         expect(harness.server.principal, isNull);
         expect(validator.calls, 0, reason: 'a null token is never validated');

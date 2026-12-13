@@ -114,6 +114,8 @@ final class SessionServer {
     } finally {
       await _datagrams?.cancel();
       _stopping = true;
+      _handshakeTimer?.cancel();
+      _expiryTimer?.cancel();
       _transport.cancelPending();
       try {
         await accept;
@@ -141,7 +143,12 @@ final class SessionServer {
         _idle = idle;
       }
     }
-    await _writeControl(FrameBytes.encode(SessionFrame.drain));
+    try {
+      await _writeControl(FrameBytes.encode(SessionFrame.drain));
+    } on SessionCancelled {
+      // The session ended while `DRAIN` waited to be written: there is nothing left to drain.
+      return;
+    }
     if (idle != null) {
       final deadline = Completer<void>();
       final timer = _options.clock.schedule(_options.drainDeadline, () {
@@ -158,13 +165,28 @@ final class SessionServer {
   /// Closes at once as `auth-expired` (OT-SES-225 revocation).
   Future<void> revoke() => _close(SessionCloseCode.authExpired);
 
-  /// Stops the server. Pending control reads complete so dispose cannot hang.
+  /// Stops the server: a session still open closes `going-away` (OT-SES-231), so no handler runs on
+  /// past the expiry that this server no longer watches. Pending control reads and writes end first, so
+  /// the run does not wait for the transport. This future completes when the run has ended and the
+  /// close that this call started has completed, which is as long as that close takes; a close that
+  /// was already running (a revoke, the expiry) is not awaited. A close that throws still ends the
+  /// run, and its error reaches the caller.
   Future<void> dispose() async {
     _stopping = true;
     _handshakeTimer?.cancel();
     _expiryTimer?.cancel();
     _completeAbort();
     _transport.cancelPending();
+    Object? closeError;
+    StackTrace? closeStack;
+    if (_transport.closeCode == null && !_closing) {
+      try {
+        await _close(SessionCloseCode.goingAway);
+      } on Object catch (error, stackTrace) {
+        closeError = error;
+        closeStack = stackTrace;
+      }
+    }
     final run = _run;
     if (run != null) {
       try {
@@ -172,6 +194,9 @@ final class SessionServer {
       } on SessionCancelled {
         // The run ends with dispose.
       }
+    }
+    if (closeError != null) {
+      Error.throwWithStackTrace(closeError, closeStack!);
     }
   }
 
@@ -340,7 +365,6 @@ final class SessionServer {
       _principal = validation?.principal;
       _expiry = expiry;
       _anonymous = token == null;
-      _ready = true;
       _handshakeTimer?.cancel();
       _handshakeTimer = null;
       _scheduleExpiry(expiry);
@@ -354,6 +378,9 @@ final class SessionServer {
         ),
       );
       await _writeControl(authenticated);
+      // OT-SES-223: streams are served only once `AUTHENTICATED` has been sent, not while its write
+      // waits for the peer.
+      _ready = !_closing && !_stopping;
     } on SessionCancelled {
       if (_closing || _stopping) {
         return;
@@ -554,11 +581,33 @@ final class SessionServer {
     }
   }
 
-  /// Drain, readiness and the concurrent cap are one decision (OT-SES-230, OT-SES-951).
+  /// Whether the session is ending: a close or a stop has begun, or the wall clock is at or past
+  /// expiry plus grace. The last starts the close, for an expiry timer that fires late (a suspended
+  /// host, a blocked event loop) or has not yet run (OT-SES-225).
+  bool _isEnding() {
+    if (_closing || _stopping) {
+      return true;
+    }
+    if (!_isExpired()) {
+      return false;
+    }
+    unawaited(_close(SessionCloseCode.authExpired));
+    return true;
+  }
+
+  bool _isExpired() {
+    final current = _expiry;
+    return current != null &&
+        !_options.clock.utcNow.isBefore(current.add(_options.expiryGrace));
+  }
+
+  /// Drain, readiness, the concurrent cap and the end of the session are one decision (OT-SES-230,
+  /// OT-SES-951, OT-SES-225).
   bool _tryAdmit() {
     if (!_ready ||
         _draining ||
-        _openOperations >= SessionLimits.operationStreams) {
+        _openOperations >= SessionLimits.operationStreams ||
+        _isEnding()) {
       return false;
     }
     _openOperations++;
@@ -590,6 +639,11 @@ final class SessionServer {
       }
       if (first is _TimeoutMark) {
         await stream.reset(StreamResetCode.timeout);
+        return;
+      }
+      // The stream was admitted while the session was serving; its `OPEN` can come after the end began.
+      if (_isEnding()) {
+        await stream.reset(StreamResetCode.refused);
         return;
       }
       final raw = first as Uint8List?;
@@ -838,7 +892,9 @@ final class SessionServer {
     if (_closing) {
       return Future<void>.value();
     }
-    return _controlWrite.run(() => _transport.control.write(frame));
+    return _controlWrite.run(
+      () => _transport.control.write(frame, abandon: _abort.future),
+    );
   }
 
   /// The control read in flight. A read that a race abandoned (the peek of a held authentication) is
@@ -917,7 +973,7 @@ final class SessionServer {
       if (current == null || _closing || _stopping) {
         return;
       }
-      if (_options.clock.utcNow.isBefore(current.add(_options.expiryGrace))) {
+      if (!_isExpired()) {
         _scheduleExpiry(current);
         return;
       }

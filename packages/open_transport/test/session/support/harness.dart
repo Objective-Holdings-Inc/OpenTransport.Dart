@@ -244,6 +244,9 @@ final class SessionHarness {
       FrameType.authenticated,
       reason: 'expected AUTHENTICATED',
     );
+    // The server is ready once its write of `AUTHENTICATED` has completed, which can be after the
+    // client has read the frame: one yield of the event loop runs every microtask of that write.
+    await pump();
     expect(server.isReady, isTrue, reason: 'server is not ready');
     return authenticated!;
   }
@@ -281,19 +284,26 @@ final class SessionHarness {
     List<OpenParameter> parameters = const [],
   ]) async {
     final stream = await duplex.client.openStream();
-    await stream.write(
-      FrameBytes.encodePayload(
-        FrameType.open,
-        duplex.client.codec,
-        (take) => ProtocolCodec.writeOpen(
-          duplex.client.codec,
-          Open(operation, parameters),
-          take,
-        ),
-      ),
-    );
+    await writeOpen(stream, operation, parameters);
     return stream;
   }
+
+  /// Writes `OPEN` on [stream], which the client has already opened.
+  Future<void> writeOpen(
+    DuplexStream stream,
+    String operation, [
+    List<OpenParameter> parameters = const [],
+  ]) => stream.write(
+    FrameBytes.encodePayload(
+      FrameType.open,
+      duplex.client.codec,
+      (take) => ProtocolCodec.writeOpen(
+        duplex.client.codec,
+        Open(operation, parameters),
+        take,
+      ),
+    ),
+  );
 
   /// Opens `v1/items/get/{id}`.
   Future<DuplexStream> openGet() => openOperation('v1/items/get/{id}', [

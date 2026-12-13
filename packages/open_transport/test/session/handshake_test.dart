@@ -7,6 +7,7 @@ import 'dart:typed_data';
 import 'package:open_transport/session.dart';
 import 'package:test/test.dart';
 
+import 'support/forwarding_session.dart';
 import 'support/harness.dart';
 import 'support/holding_session.dart';
 
@@ -28,6 +29,7 @@ void main() {
     await harness.writeAuthenticate('member');
     final authenticated = await harness.readControl();
     expect(authenticated?.type, FrameType.authenticated);
+    await pump();
     expect(harness.server.isReady, isTrue);
   });
 
@@ -60,6 +62,7 @@ void main() {
     expect(hello?.type, FrameType.hello);
     final authenticated = await harness.readControl();
     expect(authenticated?.type, FrameType.authenticated);
+    await pump();
     expect(harness.server.isReady, isTrue);
   });
 
@@ -364,8 +367,8 @@ void main() {
   });
 
   // A peer that never lets the AUTHENTICATED write finish (no flow-control credit) must not get a
-  // session that outlives its credential: the expiry timer runs from the moment the session is
-  // ready, not from the end of that write. The session already serves streams in that window.
+  // session that outlives its credential: the expiry timer is armed before that write, not after
+  // it, so the session ends at expiry plus grace. No stream is served in that window (OT-SES-223).
   test('OT-SES-225 a session whose AUTHENTICATED write never finishes still '
       'closes auth-expired', () async {
     late final HoldingControlSession held;
@@ -380,14 +383,192 @@ void main() {
     expect((await harness.readControl())?.type, FrameType.hello);
     await harness.writeAuthenticate('member');
     await held.entered.timeout(const Duration(seconds: 2));
-    expect(harness.server.isReady, isTrue);
-    final get = await harness.openGet();
-    await harness.handler.entered.future.timeout(const Duration(seconds: 2));
-    expect(harness.server.liveStreamCount, 1);
-    expect(get.peerReset, isNull);
 
     harness.time.advance(const Duration(seconds: 305));
     await harness.waitClosed(SessionCloseCode.authExpired);
+  });
+
+  test(
+    'OT-SES-223 a stream that arrives while the AUTHENTICATED write is '
+    'pending is reset refused, and one after it is served (issue 90)',
+    () async {
+      late final HoldingControlSession held;
+      final harness = SessionHarness.create(
+        wrapServer: (server) =>
+            held = HoldingControlSession(server, FrameType.authenticated),
+      );
+      harness.server.start();
+      addTearDown(harness.dispose);
+      addTearDown(held.release);
+      await harness.writeHello();
+      expect((await harness.readControl())?.type, FrameType.hello);
+      await harness.writeAuthenticate('member');
+      await held.entered.timeout(const Duration(seconds: 2));
+      expect(harness.server.isReady, isFalse);
+
+      final early = await harness.openGet();
+      await harness.waitPeerReset(early, StreamResetCode.refused);
+      expect(harness.handler.entered.isCompleted, isFalse);
+      expect(harness.server.liveStreamCount, 0);
+
+      held.release();
+      expect((await harness.readControl())?.type, FrameType.authenticated);
+      await pump();
+      expect(harness.server.isReady, isTrue);
+      final get = await harness.openGet();
+      expect((await harness.readStream(get))?.type, FrameType.message);
+    },
+  );
+
+  test(
+    'OT-SES-225 a stream that arrives while an auth-expired close is pending '
+    'is reset refused, though the transport still accepts streams (issue 91)',
+    () async {
+      late final HoldingCloseSession held;
+      final harness = SessionHarness.create(
+        wrapServer: (server) => held = HoldingCloseSession(server),
+      );
+      harness.server.start();
+      addTearDown(harness.dispose);
+      addTearDown(held.release);
+      await harness.handshake();
+
+      unawaited(harness.server.revoke());
+      await held.entered.timeout(const Duration(seconds: 2));
+      final late = await harness.openGet();
+      await harness.waitPeerReset(late, StreamResetCode.refused);
+      expect(harness.handler.entered.isCompleted, isFalse);
+      expect(harness.server.liveStreamCount, 0);
+    },
+  );
+
+  test('OT-SES-225 an OPEN that arrives after an auth-expired close began is '
+      'refused, though its stream was admitted before (issue 91)', () async {
+    late final HoldingCloseSession held;
+    final harness = SessionHarness.create(
+      wrapServer: (server) => held = HoldingCloseSession(server),
+    );
+    harness.server.start();
+    addTearDown(harness.dispose);
+    addTearDown(held.release);
+    await harness.handshake();
+    final admitted = await harness.duplex.client.openStream();
+    await pump();
+
+    unawaited(harness.server.revoke());
+    await held.entered.timeout(const Duration(seconds: 2));
+    await harness.writeOpen(admitted, 'v1/items/get/{id}', [
+      OpenParameter('id', UuidSlotValue(itemId)),
+    ]);
+    await harness.waitPeerReset(admitted, StreamResetCode.refused);
+    expect(harness.handler.entered.isCompleted, isFalse);
+  });
+
+  test(
+    'OT-SES-225 a stream that arrives after expiry plus grace is refused and '
+    'closes auth-expired, though the expiry timer has not run (issue 91)',
+    () async {
+      final harness = SessionHarness.startReady();
+      addTearDown(harness.dispose);
+      await harness.handshake();
+      // The timer is late (a suspended host): the clock is past the deadline and the callback waits.
+      harness.time.advance(const Duration(seconds: 305), invoke: false);
+      final late = await harness.openGet();
+      await harness.waitPeerReset(late, StreamResetCode.refused);
+      expect(harness.handler.entered.isCompleted, isFalse);
+      await harness.waitClosed(SessionCloseCode.authExpired);
+    },
+  );
+
+  test('OT-SES-223 a stream opened as soon as AUTHENTICATED is read is '
+      'served (issue 90)', () async {
+    final harness = SessionHarness.startReady();
+    addTearDown(harness.dispose);
+    await harness.writeHello();
+    await harness.writeAuthenticate('member');
+    expect((await harness.readControl())?.type, FrameType.hello);
+    expect((await harness.readControl())?.type, FrameType.authenticated);
+    final get = await harness.openGet();
+    expect((await harness.readStream(get))?.type, FrameType.message);
+  });
+
+  test('OT-SES-231 disposing the server closes the session going-away, so a '
+      'running handler is not left on an open session (issue 91)', () async {
+    final harness = SessionHarness.startReady();
+    await harness.handshake();
+    harness.handler.holds['v1/items/get/{id}'] = Completer<void>();
+    await harness.openGet();
+    await harness.handler.entered.future.timeout(const Duration(seconds: 2));
+
+    await harness.dispose();
+    expect(harness.duplex.server.closeCode, SessionCloseCode.goingAway);
+    expect(harness.duplex.client.closeCode, SessionCloseCode.goingAway);
+  });
+
+  test('OT-SES-231 disposing the server during a held AUTHENTICATED write '
+      'ends the write and the run without an error (issue 91)', () async {
+    late final HoldingControlSession held;
+    final harness = SessionHarness.create(
+      wrapServer: (server) =>
+          held = HoldingControlSession(server, FrameType.authenticated),
+    );
+    harness.server.start();
+    addTearDown(held.release);
+    await harness.writeHello();
+    expect((await harness.readControl())?.type, FrameType.hello);
+    await harness.writeAuthenticate('member');
+    await held.entered.timeout(const Duration(seconds: 2));
+
+    await harness.dispose().timeout(const Duration(seconds: 2));
+    expect(harness.duplex.server.closeCode, SessionCloseCode.goingAway);
+  });
+
+  test('OT-SES-231 dispose ends the run when the transport close throws, and '
+      'the error reaches the caller (issue 91)', () async {
+    late final ThrowingCloseSession session;
+    final harness = SessionHarness.create(
+      wrapServer: (server) => session = ThrowingCloseSession(server),
+    );
+    harness.server.start();
+    await harness.handshake();
+
+    await expectLater(harness.dispose(), throwsStateError);
+    expect(session.cancelPendingCalls, greaterThan(0));
+    await pump();
+    expect(harness.time.pendingTimers, 0);
+  });
+
+  test('OT-SES-231 dispose completes when the transport close completes '
+      '(issue 91)', () async {
+    late final HoldingCloseSession held;
+    final harness = SessionHarness.create(
+      wrapServer: (server) => held = HoldingCloseSession(server),
+    );
+    harness.server.start();
+    addTearDown(held.release);
+    await harness.handshake();
+
+    var disposed = false;
+    final disposing = harness.dispose().then((_) => disposed = true);
+    await held.entered.timeout(const Duration(seconds: 2));
+    await pump();
+    expect(disposed, isFalse);
+    held.release();
+    await disposing.timeout(const Duration(seconds: 2));
+    expect(harness.duplex.server.closeCode, SessionCloseCode.goingAway);
+  });
+
+  test('OT-SES-225 no timer is left armed when the peer closes the session '
+      '(issue 91)', () async {
+    final harness = SessionHarness.startReady();
+    addTearDown(harness.dispose);
+    await harness.handshake();
+    expect(harness.time.pendingTimers, greaterThan(0));
+
+    await harness.duplex.client.close(SessionCloseCode.done);
+    await harness.duplex.server.whenClosed.timeout(const Duration(seconds: 2));
+    await pump();
+    expect(harness.time.pendingTimers, 0);
   });
 
   test('OT-SES-225 revoke closes auth-expired at once', () async {

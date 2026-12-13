@@ -3,16 +3,21 @@ import 'dart:typed_data';
 
 import 'package:open_transport/session.dart';
 
+import 'forwarding_session.dart';
+
 /// A [DuplexSession] whose control stream does not finish the write of one frame type until
 /// [release], as a peer that gives the control stream no flow-control credit: every other frame, read
 /// and call goes to the wrapped session.
-final class HoldingControlSession implements DuplexSession {
-  /// Wraps the session the server would use and holds the writes of [held] frames.
-  HoldingControlSession(this._inner, FrameType held)
-    : _control = _HoldingStream(_inner.control, held, _inner.whenClosed);
+final class HoldingControlSession extends ForwardingDuplexSession {
+  /// Wraps the session the server would use and holds the writes of `_held` frames.
+  HoldingControlSession(super.inner, this._held);
 
-  final DuplexSession _inner;
-  final _HoldingStream _control;
+  final FrameType _held;
+  late final _HoldingStream _control = _HoldingStream(
+    inner.control,
+    _held,
+    inner.whenClosed,
+  );
 
   @override
   DuplexStream get control => _control;
@@ -26,36 +31,6 @@ final class HoldingControlSession implements DuplexSession {
       _control._gate.complete();
     }
   }
-
-  @override
-  SessionTransportKind get transport => _inner.transport;
-
-  @override
-  SessionCodecKind get codec => _inner.codec;
-
-  @override
-  Future<DuplexStream> openStream() => _inner.openStream();
-
-  @override
-  Stream<DuplexStream> acceptStreams() => _inner.acceptStreams();
-
-  @override
-  Future<void> sendDatagram(Uint8List payload) => _inner.sendDatagram(payload);
-
-  @override
-  Stream<Uint8List> get datagrams => _inner.datagrams;
-
-  @override
-  Future<void> close(SessionCloseCode code) => _inner.close(code);
-
-  @override
-  SessionCloseCode? get closeCode => _inner.closeCode;
-
-  @override
-  Future<void> get whenClosed => _inner.whenClosed;
-
-  @override
-  void cancelPending() => _inner.cancelPending();
 }
 
 final class _HoldingStream implements DuplexStream {
@@ -75,13 +50,18 @@ final class _HoldingStream implements DuplexStream {
   }) async {
     if (frame[0] == _held.wire && !_entered.isCompleted) {
       _entered.complete();
-      // The write ends when the peer lets it, or when the session closes under it, which drops it.
-      final ended = await Future.any<bool>([
-        _gate.future.then((_) => false),
-        _closed.then((_) => true),
+      // As a transport does: the write ends when the peer lets it, or the caller abandons it, or the
+      // session closes under it, which fails it.
+      final ended = await Future.any<Object>([
+        _gate.future.then<Object>((_) => const _Released()),
+        _closed.then<Object>((_) => const _Closed()),
+        ?abandon?.then<Object>((_) => const _Abandoned()),
       ]);
-      if (ended) {
-        return;
+      if (ended is _Abandoned) {
+        throw const SessionCancelled();
+      }
+      if (ended is _Closed) {
+        throw StateError('The session is closed.');
       }
     }
     return _inner.write(frame, terminal: terminal, abandon: abandon);
@@ -101,4 +81,16 @@ final class _HoldingStream implements DuplexStream {
 
   @override
   StreamResetCode? get peerReset => _inner.peerReset;
+}
+
+final class _Released {
+  const _Released();
+}
+
+final class _Closed {
+  const _Closed();
+}
+
+final class _Abandoned {
+  const _Abandoned();
 }
