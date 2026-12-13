@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math' show min;
 
 import 'catalog_model.dart';
 import 'dart_names.dart';
@@ -384,6 +385,20 @@ final class _RawType {
   bool get isUnion => entry == 'union';
 }
 
+/// What the parent chain of one type says, found once for the catalog: the level above it, the top of the chain, how many
+/// members the levels above rank, and the members whose wire name a level above, or an earlier member, has.
+final class _ChainFacts {
+  _ChainFacts(this.above, this.root, this.offset, this.childOffset);
+
+  final _RawType? above;
+  final _RawType root;
+  final int offset;
+
+  /// The offset of a level below this one: this one's own ranked members added.
+  final int childOffset;
+  final List<_RawMember> duplicates = [];
+}
+
 final class _RawExpr {
   _RawExpr(this.name, this.args);
 
@@ -405,6 +420,18 @@ final class _Reader {
 
   /// The types whose members have a fault that makes their ranks meaningless.
   final Set<String> _memberFaults = {};
+
+  /// The chain of every type whose chain is whole (no cycle, no unresolved parent), and those types parent first.
+  final Map<_RawType, _ChainFacts> _chains = {};
+  final List<_RawType> _chainOrder = [];
+  Set<_RawType>? _faultyChains;
+
+  /// The case types of a union, and the first union to list a case type: asked once per union and per case.
+  final Map<_RawType, Set<String>> _caseTypeSets = {};
+
+  /// The declared values of an enum, asked once per enum for the members that have a `clientDefault` of it.
+  final Map<_RawType, Set<BigInt>> _enumValueSets = {};
+  Map<String, _RawType>? _firstUnionOfCase;
 
   /// Whether closing the templates hit a limit of OT-CAT-022: the finite-value check does not run on that catalog.
   bool _limitReported = false;
@@ -495,7 +522,7 @@ final class _Reader {
       }
     }
     final services = root['services'];
-    if (services != null && services is! List<Object?>) {
+    if (root.containsKey('services') && services is! List<Object?>) {
       _add('schema', '/services', 'services is an array');
     }
     final types = <_RawType>[];
@@ -774,7 +801,7 @@ final class _Reader {
           ..parentText = _typeText(map, 'parent', path)
           ..isAbstract = _trueOnly(map, 'abstract', path);
         final parameters = map['parameters'];
-        if (parameters != null) {
+        if (map.containsKey('parameters')) {
           if (parameters is! List<Object?> || parameters.isEmpty) {
             _add(
               'schema',
@@ -802,11 +829,11 @@ final class _Reader {
         raw.shapeFault = raw.members.length != _count(map['members']);
       case 'union':
         final members = map['members'];
-        raw.members = members == null
-            ? const []
-            : _readMembers(members, pointer(path, 'members'));
+        raw.members = map.containsKey('members')
+            ? _readMembers(members, pointer(path, 'members'))
+            : const [];
         raw.shapeFault =
-            members != null && raw.members.length != _count(members);
+            map.containsKey('members') && raw.members.length != _count(members);
         raw.cases = _readCases(map['cases'], pointer(path, 'cases'));
       default:
         final underlying = _string(map, 'underlying', path);
@@ -1286,16 +1313,17 @@ final class _Reader {
     final pattern = map['pattern'] is String ? map['pattern']! as String : '';
     final shape = _enumString(map, 'shape', path, _operationShapes);
     final method = _enumString(map, 'method', path, _httpMethods);
-    final transports = _readTransports(
-      map['transports'],
-      pointer(path, 'transports'),
-    );
-    final parameters = _readPathParameters(
-      map['parameters'],
-      pointer(path, 'parameters'),
-    );
+    // An absent key is `schema` at the operation (it is required); a present one is read, and a null is not absent.
+    final transports = map.containsKey('transports')
+        ? _readTransports(map['transports'], pointer(path, 'transports'))
+        : const <String>[];
+    final parameters = map.containsKey('parameters')
+        ? _readPathParameters(map['parameters'], pointer(path, 'parameters'))
+        : const <RawPathParameter>[];
     final response = _typeText(map, 'response', path);
-    final problems = _readProblems(map['problems'], pointer(path, 'problems'));
+    final problems = map.containsKey('problems')
+        ? _readProblems(map['problems'], pointer(path, 'problems'))
+        : const <int>[];
     final anonymous = _readAnonymous(map, path);
     if (name == null || shape == null || method == null || response == null) {
       return null;
@@ -1320,9 +1348,7 @@ final class _Reader {
 
   List<String> _readTransports(Object? value, String path) {
     if (value is! List<Object?> || value.isEmpty) {
-      if (value != null) {
-        _add('schema', path, 'transports is a non-empty array');
-      }
+      _add('schema', path, 'transports is a non-empty array');
       return const [];
     }
     final transports = <String>[];
@@ -1347,9 +1373,7 @@ final class _Reader {
 
   List<int> _readProblems(Object? value, String path) {
     if (value is! List<Object?>) {
-      if (value != null) {
-        _add('schema', path, 'problems is an array');
-      }
+      _add('schema', path, 'problems is an array');
       return const [];
     }
     final problems = <int>[];
@@ -1377,9 +1401,7 @@ final class _Reader {
 
   List<RawPathParameter> _readPathParameters(Object? value, String path) {
     if (value is! List<Object?>) {
-      if (value != null) {
-        _add('schema', path, 'parameters is an array');
-      }
+      _add('schema', path, 'parameters is an array');
       return const [];
     }
     final parameters = <RawPathParameter>[];
@@ -1571,15 +1593,16 @@ final class _Reader {
       }
     }
     _checkParents(types, parents);
+    _buildChains(types, parents);
     for (final t in types) {
       if (_byName[t.name] != t || t.isEnum) {
         continue;
       }
-      _checkMembers(t, parents, memberTypes);
+      _checkMembers(t, memberTypes);
     }
     for (final t in types) {
       if (_byName[t.name] == t && !t.isEnum && !t.shapeFault) {
-        _checkPositions(t, parents);
+        _checkPositions(t);
       }
     }
     for (final t in types) {
@@ -1589,10 +1612,10 @@ final class _Reader {
       if (t.isEnum) {
         _checkEnum(t);
       } else if (t.isUnion) {
-        _checkUnion(t, parents);
+        _checkUnion(t);
       }
     }
-    _checkSubtypesAreCases(types, parents);
+    _checkSubtypesAreCases(types);
     _checkParameters(types);
     _checkClientDefaults(types, memberTypes);
     final beforeServices = _findings.length;
@@ -1710,6 +1733,17 @@ final class _Reader {
   void _checkGeneratedNames(List<_RawType> types) {
     final taken = <String, String>{};
     final files = <String, String>{};
+    // How many declared types have a name of these letters, in any case.
+    final byLowerName = <String, int>{};
+    for (final t in types) {
+      if (_byName[t.name] == t) {
+        byLowerName.update(
+          t.name.toLowerCase(),
+          (n) => n + 1,
+          ifAbsent: () => 1,
+        );
+      }
+    }
     for (final t in types) {
       if (_byName[t.name] != t) {
         continue;
@@ -1729,12 +1763,7 @@ final class _Reader {
       }
       final file = snakeCase(t.name);
       final fileOwner = files[file];
-      final caseCollides = types.any(
-        (o) =>
-            o != t &&
-            _byName[o.name] == o &&
-            o.name.toLowerCase() == t.name.toLowerCase(),
-      );
+      final caseCollides = byLowerName[t.name.toLowerCase()]! > 1;
       if (fileOwner != null && fileOwner != t.name && !caseCollides) {
         _add(
           'generated-name-collision',
@@ -1937,7 +1966,9 @@ final class _Reader {
           );
           return;
         }
-        if (!decl.values.any((v) => v.value == value)) {
+        if (!_enumValueSets
+            .putIfAbsent(decl, () => {for (final v in decl.values) v.value})
+            .contains(value)) {
           _add(
             'client-default-undeclared',
             path,
@@ -2365,18 +2396,40 @@ final class _Reader {
 
   // ---- chains ----
 
+  /// `parent-cycle` at every type that is its own ancestor. Each type has one parent, so the walks share what they
+  /// have visited: a walk that comes upon a name of an earlier walk stops (a cycle it leads into was found there),
+  /// and one that comes upon a name of its own walk has found a cycle, whose names are those from there on. The
+  /// work is linear in the number of types.
   void _checkParents(List<_RawType> types, Map<String, DeclRef?> parents) {
+    bool hasParent(_RawType t) =>
+        _byName[t.name] == t && t.isObject && t.parentText != null;
+    final walkOf = <String, int>{};
+    final cyclic = <String>{};
+    var walk = 0;
     for (final t in types) {
-      if (_byName[t.name] != t || !t.isObject || t.parentText == null) {
+      if (!hasParent(t)) {
         continue;
       }
-      // A cycle: following the parents from t comes back to t.
-      var name = parents[t.name]?.name;
-      final visited = <String>{t.name};
-      while (name != null && visited.add(name)) {
+      walk++;
+      String? name = t.name;
+      while (name != null) {
+        final earlier = walkOf[name];
+        if (earlier != null) {
+          if (earlier == walk) {
+            var onCycle = name;
+            do {
+              cyclic.add(onCycle);
+              onCycle = parents[onCycle]!.name;
+            } while (onCycle != name);
+          }
+          break;
+        }
+        walkOf[name] = walk;
         name = parents[name]?.name;
       }
-      if (name == t.name) {
+    }
+    for (final t in types) {
+      if (hasParent(t) && cyclic.contains(t.name)) {
         _add(
           'parent-cycle',
           pointer(t.path, 'parent'),
@@ -2386,40 +2439,101 @@ final class _Reader {
     }
   }
 
-  /// The chain of ancestors of [t], root first, ending with [t]; null when a parent is unresolved or cyclic.
-  List<_RawType>? _chain(_RawType t, Map<String, DeclRef?> parents) {
-    final chain = <_RawType>[];
-    _RawType? current = t;
-    final seen = <String>{};
-    while (current != null) {
-      if (!seen.add(current.name)) {
-        return null;
+  /// Finds the chain of every type once, parent first, for the checks that ask about it. A type with a cycle in its
+  /// parents, or an unresolved parent, or a parent chain that leads into one, has no chain: it is never reached from a
+  /// top of a chain. A union and an enum end a chain, so each is the top of the chains below it.
+  void _buildChains(List<_RawType> types, Map<String, DeclRef?> parents) {
+    final aboveOf = <_RawType, _RawType>{};
+    final below = <_RawType, List<_RawType>>{};
+    final tops = <_RawType>[];
+    for (final t in types) {
+      if (_byName[t.name] != t) {
+        continue;
       }
-      chain.insert(0, current);
-      if (!current.isObject || current.parentText == null) {
-        break;
+      if (!t.isObject || t.parentText == null) {
+        tops.add(t);
+        continue;
       }
-      final parent = parents[current.name];
+      final parent = parents[t.name];
       if (parent == null) {
-        return null;
+        continue;
       }
-      current = _byName[parent.name];
+      final above = _byName[parent.name];
+      if (above == null) {
+        tops.add(t);
+      } else {
+        aboveOf[t] = above;
+        below.putIfAbsent(above, () => []).add(t);
+      }
     }
-    return chain;
+    // The wire names on the path from the top to the type being entered, counted.
+    final onPath = <String, int>{};
+    final stack = <(_RawType, bool)>[
+      for (final top in tops.reversed) (top, false),
+    ];
+    while (stack.isNotEmpty) {
+      final (t, leaving) = stack.removeLast();
+      if (leaving) {
+        for (final m in t.members) {
+          onPath[m.name] = onPath[m.name]! - 1;
+        }
+        continue;
+      }
+      final above = aboveOf[t];
+      final aboveFacts = above == null ? null : _chains[above];
+      final offset = aboveFacts?.childOffset ?? 0;
+      final facts = _ChainFacts(
+        above,
+        aboveFacts?.root ?? t,
+        offset,
+        offset + _rankedMemberCount(t),
+      );
+      for (final m in t.members) {
+        final seen = onPath[m.name] ?? 0;
+        if (seen > 0) {
+          facts.duplicates.add(m);
+        }
+        onPath[m.name] = seen + 1;
+      }
+      _chains[t] = facts;
+      _chainOrder.add(t);
+      stack.add((t, true));
+      for (final child in below[t] ?? const <_RawType>[]) {
+        stack.add((child, false));
+      }
+    }
   }
+
+  /// The members of a level that have a rank: those whose order is not negative.
+  int _rankedMemberCount(_RawType t) =>
+      t.members.where((m) => m.order == null || !m.order!.isNegative).length;
+
+  /// The types with a chain in which a level has a fault in its members, or a shape fault.
+  Set<_RawType> _faultyChainTypes() => _faultyChains ??= () {
+    final faulty = <_RawType>{};
+    for (final t in _chainOrder) {
+      final above = _chains[t]!.above;
+      if (t.shapeFault ||
+          _memberFaults.contains(t.name) ||
+          (above != null && faulty.contains(above))) {
+        faulty.add(t);
+      }
+    }
+    return faulty;
+  }();
 
   void _checkMembers(
     _RawType t,
-    Map<String, DeclRef?> parents,
     Map<String, Map<_RawMember, TypeRef?>> memberTypes,
   ) {
+    final parameterNames = t.parameters.toSet();
     for (final m in t.members) {
       final namePath = pointer(m.path, 'name');
       if (!_wireName.hasMatch(m.name) ||
           _reservedMemberNames.contains(m.name) ||
           dartReservedMemberNames.contains(m.name) ||
           upperFirst(m.name) == t.name ||
-          t.parameters.contains(upperFirst(m.name))) {
+          parameterNames.contains(upperFirst(m.name))) {
         _memberFaults.add(t.name);
       }
       if (!_wireName.hasMatch(m.name)) {
@@ -2446,7 +2560,7 @@ final class _Reader {
           namePath,
           '${m.name} has the name of its type ${t.name}',
         );
-      } else if (t.parameters.contains(upperFirst(m.name))) {
+      } else if (parameterNames.contains(upperFirst(m.name))) {
         _add(
           'member-named-as-type-parameter',
           namePath,
@@ -2476,55 +2590,45 @@ final class _Reader {
         );
       }
     }
-    final chain = _chain(t, parents);
-    if (chain == null) {
+    final facts = _chains[t];
+    if (facts == null) {
       _memberFaults.add(t.name);
       return;
     }
     // A wire name occurs once in the chain.
-    final names = <String>{};
-    for (final level in chain.take(chain.length - 1)) {
-      names.addAll(level.members.map((m) => m.name));
-    }
-    for (final m in t.members) {
-      if (!names.add(m.name)) {
-        _memberFaults.add(t.name);
-        _add(
-          'duplicate-member-name',
-          pointer(m.path, 'name'),
-          'the wire name ${m.name} occurs twice in the chain of ${t.name}',
-        );
-      }
+    for (final m in facts.duplicates) {
+      _memberFaults.add(t.name);
+      _add(
+        'duplicate-member-name',
+        pointer(m.path, 'name'),
+        'the wire name ${m.name} occurs twice in the chain of ${t.name}',
+      );
     }
   }
 
   /// The position of every member is the rank of its sort key among the members of the whole chain (OT-CAT-020). A
   /// type whose chain has another fault in its members has no rank worth comparing.
-  void _checkPositions(_RawType t, Map<String, DeclRef?> parents) {
-    final chain = _chain(t, parents);
-    if (chain == null ||
-        chain.any(
-          (level) => level.shapeFault || _memberFaults.contains(level.name),
-        )) {
+  void _checkPositions(_RawType t) {
+    final facts = _chains[t];
+    if (facts == null || _faultyChainTypes().contains(t)) {
       return;
     }
-    final ranked = <_RawMember>[];
-    for (final level in chain) {
-      final ordered = [
-        for (final m in level.members)
-          if (m.order != null && !m.order!.isNegative) m,
-      ]..sort((a, b) => a.order!.compareTo(b.order!));
-      final unordered = [
-        for (final m in level.members)
-          if (m.order == null) m,
-      ]..sort((a, b) => a.name.compareTo(b.name));
-      ranked
-        ..addAll(ordered)
-        ..addAll(unordered);
-    }
+    // The ranks of the levels above come first; within a level the members with an order, then those without by name.
+    final ordered = [
+      for (final m in t.members)
+        if (m.order != null && !m.order!.isNegative) m,
+    ]..sort((a, b) => a.order!.compareTo(b.order!));
+    final unordered = [
+      for (final m in t.members)
+        if (m.order == null) m,
+    ]..sort((a, b) => a.name.compareTo(b.name));
+    final rankOf = <_RawMember, int>{
+      for (final (i, m) in [...ordered, ...unordered].indexed)
+        m: facts.offset + i,
+    };
     for (final m in t.members) {
-      final rank = ranked.indexOf(m);
-      if (rank >= 0 && rank != m.position) {
+      final rank = rankOf[m];
+      if (rank != null && rank != m.position) {
         _add(
           'invalid-position',
           pointer(m.path, 'position'),
@@ -2631,7 +2735,19 @@ final class _Reader {
         : (-(one << (bits - 1)), (one << (bits - 1)) - one);
   }
 
-  void _checkUnion(_RawType t, Map<String, DeclRef?> parents) {
+  /// For each case type, the first union (the one declared first) that lists it: it is the one `case-of-two-unions`
+  /// names when a later union lists it too.
+  Map<String, _RawType> _firstUnionOfCaseType() => _firstUnionOfCase ??= () {
+    final first = <String, _RawType>{};
+    for (final u in _byName.values.where((u) => u.isUnion)) {
+      for (final c in u.cases) {
+        first.putIfAbsent(c.type, () => u);
+      }
+    }
+    return first;
+  }();
+
+  void _checkUnion(_RawType t) {
     final ids = <String>{};
     final types = <String>{};
     var duplicateIds = false;
@@ -2677,36 +2793,31 @@ final class _Reader {
           '${c.type} is not a concrete, non-generic object type',
         );
       } else {
-        final chain = _chain(target, parents);
-        if (chain != null && !chain.any((level) => level.name == t.name)) {
+        final facts = _chains[target];
+        if (facts != null && facts.root.name != t.name) {
           _add(
             'union-case-not-derived',
             typePath,
             '${c.type} does not have ${t.name} in its parent chain',
           );
         }
-        final other = [
-          for (final u in _byName.values)
-            if (u.isUnion &&
-                u != t &&
-                u.index < t.index &&
-                u.cases.any((o) => o.type == c.type))
-              u,
-        ];
-        if (other.isNotEmpty) {
+        final first = _firstUnionOfCaseType()[c.type];
+        if (first != null && first != t) {
           _add(
             'case-of-two-unions',
             typePath,
-            '${c.type} is a case of ${other.first.name} too',
+            '${c.type} is a case of ${first.name} too',
           );
         }
       }
     }
     if (!duplicateIds && t.cases.every((c) => _wireName.hasMatch(c.id))) {
-      final sorted = ids.toList()..sort();
+      final rankOf = {
+        for (final (i, id) in (ids.toList()..sort()).indexed) id: i,
+      };
       for (final c in t.cases) {
-        final rank = sorted.indexOf(c.id);
-        if (rank >= 0 && rank != c.tag) {
+        final rank = rankOf[c.id];
+        if (rank != null && rank != c.tag) {
           _add(
             'union-tag',
             pointer(c.path, 'tag'),
@@ -2727,10 +2838,7 @@ final class _Reader {
     }
   }
 
-  void _checkSubtypesAreCases(
-    List<_RawType> types,
-    Map<String, DeclRef?> parents,
-  ) {
+  void _checkSubtypesAreCases(List<_RawType> types) {
     for (final t in types) {
       if (_byName[t.name] != t ||
           !t.isObject ||
@@ -2738,18 +2846,24 @@ final class _Reader {
           t.parentText == null) {
         continue;
       }
-      final chain = _chain(t, parents);
-      if (chain == null) {
+      final facts = _chains[t];
+      if (facts == null) {
         continue;
       }
-      for (final level in chain) {
-        if (level.isUnion && !level.cases.any((c) => c.type == t.name)) {
-          _add(
-            'union-subtype-not-case',
-            pointer(t.path, 'parent'),
-            '${t.name} has ${level.name} in its parent chain and is not one of its cases',
-          );
-        }
+      // A union ends a chain, so it can only be the top of it.
+      final top = facts.root;
+      final caseTypes = top.isUnion
+          ? _caseTypeSets.putIfAbsent(
+              top,
+              () => {for (final c in top.cases) c.type},
+            )
+          : null;
+      if (caseTypes != null && !caseTypes.contains(t.name)) {
+        _add(
+          'union-subtype-not-case',
+          pointer(t.path, 'parent'),
+          '${t.name} has ${top.name} in its parent chain and is not one of its cases',
+        );
       }
     }
   }
@@ -2809,25 +2923,15 @@ final class _Reader {
         edges[t.name]!.add(use.name);
       }
     }
-    bool reaches(String from, String to) {
-      final seen = <String>{};
-      final stack = [from];
-      while (stack.isNotEmpty) {
-        final name = stack.removeLast();
-        if (name == to) {
-          return true;
-        }
-        if (seen.add(name)) {
-          stack.addAll(edges[name] ?? const {});
-        }
-      }
-      return false;
-    }
+    // A use that `t` names leads back to `t` exactly when both are in one strongly connected component (the edge
+    // from `t` to the use exists).
+    final component = _stronglyConnected(edges);
 
     var regular = true;
     for (final t in templates.values) {
       for (final (use, path) in bodyUses[t.name]!) {
-        if (templates.containsKey(use.name) && reaches(use.name, t.name)) {
+        if (templates.containsKey(use.name) &&
+            component[use.name] == component[t.name]) {
           final own = [for (final p in t.parameters) ParamRef(p)];
           final bare =
               use.args.length == own.length &&
@@ -2896,6 +3000,62 @@ final class _Reader {
       _checkFiniteValues(types, parents, memberTypes);
     }
     return [for (final key in closed.keys.toList()..sort()) closed[key]!];
+  }
+
+  /// The strongly connected component of every node of [edges] (Tarjan, without recursion): two nodes have the same
+  /// number exactly when each reaches the other. A name that is no node has none.
+  static Map<String, int> _stronglyConnected(Map<String, Set<String>> edges) {
+    final index = <String, int>{};
+    final low = <String, int>{};
+    final onStack = <String>{};
+    final stack = <String>[];
+    final component = <String, int>{};
+    var counter = 0;
+    var components = 0;
+    for (final start in edges.keys) {
+      if (index.containsKey(start)) {
+        continue;
+      }
+      final work = <(String, Iterator<String>)>[];
+      void enter(String node) {
+        index[node] = low[node] = counter++;
+        stack.add(node);
+        onStack.add(node);
+        work.add((node, edges[node]!.iterator));
+      }
+
+      enter(start);
+      while (work.isNotEmpty) {
+        final (node, successors) = work.last;
+        if (successors.moveNext()) {
+          final next = successors.current;
+          if (!edges.containsKey(next)) {
+            continue;
+          }
+          if (!index.containsKey(next)) {
+            enter(next);
+          } else if (onStack.contains(next)) {
+            low[node] = min(low[node]!, index[next]!);
+          }
+          continue;
+        }
+        work.removeLast();
+        if (work.isNotEmpty) {
+          final parent = work.last.$1;
+          low[parent] = min(low[parent]!, low[node]!);
+        }
+        if (low[node] == index[node]) {
+          String member;
+          do {
+            member = stack.removeLast();
+            onStack.remove(member);
+            component[member] = components;
+          } while (member != node);
+          components++;
+        }
+      }
+    }
+    return component;
   }
 
   /// OT-CAT-023: every declared type has a finite value. A node is a declared type (a template with its own parameters

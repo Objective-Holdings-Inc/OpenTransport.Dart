@@ -132,20 +132,30 @@ final class ServiceRules {
   final TypeDecl? Function(String name) _typeOf;
   final Iterable<String> _declaredNames;
 
+  final Map<ObjectDecl, bool> _lacksUuidIdOf = {};
+  final Map<UnionDecl, Set<String>> _caseTypes = {};
   final Map<String, String> _composedPaths = {};
   final Map<String, String> _foldedPaths = {};
   final Map<String, String> _mounts = {};
+
+  /// The mounts by the folded routes they take (the mount, and the mount with `-ws`).
+  final Map<String, ({String mount, String path})> _mountRoutes = {};
   final List<(String name, String path)> _clientNames = [];
   final Set<String> _serviceIds = {};
   final Set<String> _reservedRoutes = {};
+
+  /// The lengths of the reserved routes: a path is below one only at a prefix of one of these lengths.
+  final Set<int> _reservedRouteLengths = {};
 
   /// Runs every service rule and returns the services when the document is still usable.
   List<ServiceDecl> run(List<RawService> services) {
     for (final service in services) {
       for (final hub in service.hubs) {
-        _reservedRoutes.add(
-          routeFold(joinPath([service.pattern, hub.pattern, 'client'])),
+        final route = routeFold(
+          joinPath([service.pattern, hub.pattern, 'client']),
         );
+        _reservedRoutes.add(route);
+        _reservedRouteLengths.add(route.length);
       }
     }
 
@@ -227,29 +237,26 @@ final class ServiceRules {
     }
     if (mount != null) {
       for (final route in [mount, '$mount-ws']) {
-        String? otherKey;
-        String? otherPath;
-        for (final existing in _mounts.entries) {
-          if (existing.value == path) {
-            continue;
-          }
-          if (routeFold(existing.key) == routeFold(route) ||
-              routeFold('${existing.key}-ws') == routeFold(route)) {
-            otherKey = existing.key;
-            otherPath = existing.value;
-            break;
-          }
-        }
-        if (otherKey != null) {
+        final other = _mountRoutes[routeFold(route)];
+        if (other != null) {
           _add(
             'duplicate-mount',
             pointer(path, 'mount'),
-            "the mount '$mount' collides with the mount '$otherKey' of $otherPath on the route '$route', compared without regard to case: the server cannot route two services to one endpoint (OT-CAT-070)",
+            "the mount '$mount' collides with the mount '${other.mount}' of ${other.path} on the route '$route', compared without regard to case: the server cannot route two services to one endpoint (OT-CAT-070)",
           );
           break;
         }
       }
-      _mounts.putIfAbsent(mount, () => path);
+      if (!_mounts.containsKey(mount)) {
+        _mounts[mount] = path;
+        // The first mount to take a route keeps it, so a later one is told of the first.
+        for (final route in [mount, '$mount-ws']) {
+          _mountRoutes.putIfAbsent(
+            routeFold(route),
+            () => (mount: mount, path: path),
+          );
+        }
+      }
     }
     if (_serviceIds.add(service.id)) {
       _clientNames.add(('${pascal(service.id)}Client', pointer(path, 'id')));
@@ -443,10 +450,26 @@ final class ServiceRules {
     }
   }
 
+  /// Whether [folded] is a reserved route or below one: it, or a prefix of it that ends before a `/`. Only the lengths of
+  /// the reserved routes are tried, so a path of many segments costs nothing when there are few lengths.
+  bool _isReservedRoute(String folded) {
+    if (_reservedRoutes.contains(folded)) {
+      return true;
+    }
+    for (final length in _reservedRouteLengths) {
+      if (length < folded.length &&
+          folded.codeUnitAt(length) == 0x2f &&
+          _reservedRoutes.contains(folded.substring(0, length))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   void _checkComposedPath(String composed, String path) {
     final template = routeNormalize(composed);
     final folded = routeFold(composed);
-    if (_reservedRoutes.any((r) => folded == r || folded.startsWith('$r/'))) {
+    if (_isReservedRoute(folded)) {
       _add(
         'reserved-pattern',
         pointer(path, 'pattern'),
@@ -693,21 +716,38 @@ final class ServiceRules {
     }
   }
 
+  /// Whether the root of a record type's parent chain has no `id` member of type `uuid`; false when the chain ends in
+  /// something other than an object. Each type is judged once, so the chains of many record types cost their total
+  /// length.
   bool _lacksUuidId(ObjectDecl recordType) {
-    var current = recordType;
+    final walked = <ObjectDecl>[];
+    ObjectDecl current = recordType;
+    bool result;
     while (true) {
+      final known = _lacksUuidIdOf[current];
+      if (known != null) {
+        result = known;
+        break;
+      }
+      walked.add(current);
       final parent = current.parent;
       if (parent == null) {
-        return !current.members.any(
+        result = !current.members.any(
           (m) => m.name == 'id' && m.type.toString() == 'uuid',
         );
+        break;
       }
       final next = _typeOf(parent.name);
       if (next is! ObjectDecl) {
-        return false;
+        result = false;
+        break;
       }
       current = next;
     }
+    for (final level in walked) {
+      _lacksUuidIdOf[level] = result;
+    }
+    return result;
   }
 
   void _checkOpen(RawOperation open, String typeName, String patchName) {
@@ -747,7 +787,9 @@ final class ServiceRules {
     }
     final decl = _typeOf(expression);
     if (decl is UnionDecl) {
-      return decl.cases.any((c) => c.type == typeName);
+      return _caseTypes
+          .putIfAbsent(decl, () => {for (final c in decl.cases) c.type})
+          .contains(typeName);
     }
     return false;
   }

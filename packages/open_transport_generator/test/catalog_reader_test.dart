@@ -351,7 +351,10 @@ void main() {
     (name: 'an array', malformed: <Object?>[]),
   ]) {
     test(
-      'a $name record on a hub is refused as schema only (issue 74)',
+      malformed == null
+          ? 'a null record on a hub is refused as schema only (issue 74)'
+          : 'a $name record on a hub is refused as schema only (a guard: '
+                'the reader refused it before issue 74)',
       () async {
         final catalog = parseLosslessJson(
           await readSpecFile('rich.catalog.json'),
@@ -379,6 +382,185 @@ void main() {
       },
     );
   }
+
+  // catalog.md section 3 and the schema: no key of a catalog takes JSON null except `clientDefault` of a nullable member, so
+  // a present null is `schema` at its pointer and never read as absent (issue 76). The six keys of the issue first, then
+  // every key and array item of four fixtures in the group after them.
+  // `entry` is the kind of the type that owns the key, or null when an operation or the root owns it.
+  for (final (:key, :target, :entry) in [
+    (key: 'services', target: <Object>['services'], entry: null),
+    (
+      key: 'object parameters',
+      target: <Object>['types', 1, 'parameters'],
+      entry: 'object',
+    ),
+    (
+      key: 'union members',
+      target: <Object>['types', 7, 'members'],
+      entry: 'union',
+    ),
+    (
+      key: 'operation transports',
+      target: <Object>['services', 0, 'operations', 0, 'transports'],
+      entry: null,
+    ),
+    (
+      key: 'operation problems',
+      target: <Object>['services', 0, 'operations', 0, 'problems'],
+      entry: null,
+    ),
+    (
+      key: 'operation parameters',
+      target: <Object>['services', 0, 'operations', 0, 'parameters'],
+      entry: null,
+    ),
+  ]) {
+    test(
+      'a null $key is schema at its pointer and nothing else (issue 76)',
+      () async {
+        final catalog = parseLosslessJson(
+          await readSpecFile('rich.catalog.json'),
+        ) as Map<String, Object?>;
+        Object? node = catalog;
+        for (final step in target.take(target.length - 1)) {
+          node = node is List<Object?>
+              ? node[step as int]
+              : (node! as Map<String, Object?>)[step as String];
+        }
+        final owner = node! as Map<String, Object?>;
+        expect(owner.containsKey(target.last), isTrue);
+        expect(
+          owner['entry'],
+          entry,
+          reason: 'the fixture entry is the kind this case is about',
+        );
+        owner[target.last as String] = null;
+        try {
+          readCatalog(encode(catalog));
+          fail('a null $key was accepted');
+        } on CatalogRefusal catch (e) {
+          expect(
+            [for (final f in e.findings) '${f.code} ${f.path}'],
+            ['schema /${target.join('/')}'],
+          );
+        }
+      },
+    );
+  }
+
+  group('a null value is refused where it stands (issue 76)', () {
+    for (final fixture in [
+      'rich.catalog.json',
+      'objects.catalog.json',
+      'anonymous.catalog.json',
+      'client-defaults.catalog.json',
+    ]) {
+      test('every key and array item of $fixture', () async {
+        final text = await readSpecFile(fixture);
+        // The places a null can stand: each key of an object and each item of an array, except a `clientDefault` of
+        // a member whose type is `nullable<...>`, which is null by rule (OT-CAT-110).
+        final targets = <List<Object>>[];
+        void walk(Object? node, List<Object> path) {
+          if (node is Map<String, Object?>) {
+            for (final entry in node.entries) {
+              final nullableDefault =
+                  entry.key == 'clientDefault' &&
+                  '${node['type']}'.startsWith('nullable<');
+              if (!nullableDefault) {
+                targets.add([...path, entry.key]);
+              }
+              walk(entry.value, [...path, entry.key]);
+            }
+          } else if (node is List<Object?>) {
+            for (var i = 0; i < node.length; i++) {
+              targets.add([...path, i]);
+              walk(node[i], [...path, i]);
+            }
+          }
+        }
+
+        walk(parseLosslessJson(text), const []);
+        expect(targets.length, greaterThan(40));
+        final problems = <String>[];
+        for (final target in targets) {
+          final catalog = parseLosslessJson(text);
+          Object? owner = catalog;
+          for (final step in target.take(target.length - 1)) {
+            owner = owner is List<Object?>
+                ? owner[step as int]
+                : (owner! as Map<String, Object?>)[step as String];
+          }
+          final last = target.last;
+          if (owner is List<Object?>) {
+            owner[last as int] = null;
+          } else {
+            (owner! as Map<String, Object?>)[last as String] = null;
+          }
+          final at = '/${target.join('/')}';
+          try {
+            readCatalog(encode(catalog));
+            problems.add('$at was read');
+          } on CatalogRefusal catch (e) {
+            if (!e.findings.any((f) => f.path == at)) {
+              problems.add(
+                '$at: ${[for (final f in e.findings) '${f.code} ${f.path}']}',
+              );
+            }
+          }
+        }
+        expect(
+          problems,
+          isEmpty,
+          reason: 'a null must be refused at its own pointer',
+        );
+      });
+    }
+  });
+
+  // Issue 78: long parent chains. The time bounds are in generator_slow_test.dart.
+  group('long parent chains (issue 78)', () {
+    String catalogOf(List<String> types) =>
+        '{"format":"1.0","info":{"title":"t","version":"1.0"},"types":[${types.join(',')}],"services":[]}';
+
+    test('a chain of 3000 types is read (a guard: its time is bounded in '
+        'generator_slow_test.dart)', () {
+      const length = 3000;
+      final types = [
+        for (var i = 0; i < length; i++)
+          '{"name":"T$i","entry":"object",${i == 0 ? '' : '"parent":"T${i - 1}",'}${i == length - 1 ? '' : '"abstract":true,'}"members":[{"name":"m$i","type":"int32","position":$i}]}',
+      ];
+      final catalog = readCatalog(catalogOf(types));
+      expect(catalog.types, hasLength(length));
+    });
+
+    test('parent-cycle is reported at the types on a cycle and at no type that '
+        'only leads into one (a guard: the walk before issue 78 did the same)', () {
+      String object(String name, String? parent) =>
+          '{"name":"$name","entry":"object","abstract":true,${parent == null ? '' : '"parent":"$parent",'}"members":[]}';
+      try {
+        readCatalog(
+          catalogOf([
+            // A, B and C are each other's ancestors; D and E lead into the cycle; F is a plain root.
+            object('A', 'C'),
+            object('B', 'A'),
+            object('C', 'B'),
+            object('D', 'A'),
+            object('E', 'D'),
+            object('F', null),
+          ]),
+        );
+        fail('a cycle was accepted');
+      } on CatalogRefusal catch (e) {
+        expect(
+          [
+            for (final f in e.findings)
+              if (f.code == 'parent-cycle') f.path,
+          ],
+          ['/types/0/parent', '/types/1/parent', '/types/2/parent'],
+        );
+      }
+    });
+  });
 
   // OT-CAT-023: a union has a value when one of its cases has, and a case that has the union as its parent needs the
   // union's own members. The shared vectors hold only object cycles; these are the union rules.

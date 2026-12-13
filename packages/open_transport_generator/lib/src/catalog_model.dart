@@ -346,29 +346,42 @@ final class Catalog {
   /// The members of the whole chain of [name] used with [args], root first, in position order: the members of the
   /// parents with the parents' arguments substituted, then the type's own.
   List<WireMember> wireMembers(String name, [List<TypeRef> args = const []]) {
-    final decl = _byName[name];
-    switch (decl) {
-      case UnionDecl():
-        return [for (final m in decl.members) WireMember(m, decl.name, m.type)]
-          ..sort((a, b) => a.decl.position.compareTo(b.decl.position));
-      case ObjectDecl():
-        final bound = {
-          for (var i = 0; i < decl.parameters.length; i++)
-            decl.parameters[i]: args[i],
-        };
-        final parent = decl.parent;
-        final inherited = parent == null
-            ? const <WireMember>[]
-            : wireMembers(parent.name, [
-                for (final a in parent.args) a.substitute(bound),
-              ]);
-        return [
-          ...inherited,
-          for (final m in decl.members)
-            WireMember(m, decl.name, m.type.substitute(bound)),
-        ]..sort((a, b) => a.decl.position.compareTo(b.decl.position));
-      default:
-        throw StateError('$name has no members');
+    // The chain is walked from the type up to its top, so the depth of a chain is no depth of the stack; the levels
+    // are then joined top first and sorted once (positions are ranks over the whole chain, so they are unique).
+    final levels = <List<WireMember>>[];
+    var currentName = name;
+    var currentArgs = args;
+    final visited = <String>{};
+    while (true) {
+      if (!visited.add(currentName)) {
+        throw StateError('$name has a parent cycle');
+      }
+      final decl = _byName[currentName];
+      switch (decl) {
+        case UnionDecl():
+          levels.add([
+            for (final m in decl.members) WireMember(m, decl.name, m.type),
+          ]);
+        case ObjectDecl():
+          final bound = {
+            for (var i = 0; i < decl.parameters.length; i++)
+              decl.parameters[i]: currentArgs[i],
+          };
+          levels.add([
+            for (final m in decl.members)
+              WireMember(m, decl.name, m.type.substitute(bound)),
+          ]);
+          final parent = decl.parent;
+          if (parent != null) {
+            currentName = parent.name;
+            currentArgs = [for (final a in parent.args) a.substitute(bound)];
+            continue;
+          }
+        default:
+          throw StateError('$currentName has no members');
+      }
+      return [for (final level in levels.reversed) ...level]
+        ..sort((a, b) => a.decl.position.compareTo(b.decl.position));
     }
   }
 }

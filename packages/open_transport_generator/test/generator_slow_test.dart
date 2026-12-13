@@ -24,6 +24,125 @@ void main() {
     timeout: const Timeout(Duration(minutes: 3)),
   );
 
+  // Issue 78: the reader's checks of chains, names and unions take time in proportion to the input, not its square or cube.
+  String catalogOf(List<String> types) =>
+      '{"format":"1.0","info":{"title":"t","version":"1.0"},"types":[${types.join(',')}],"services":[]}';
+
+  test('a chain of 12,000 types is read in under ten seconds', () {
+    const length = 12000;
+    final text = catalogOf([
+      for (var i = 0; i < length; i++)
+        '{"name":"T$i","entry":"object",${i == 0 ? '' : '"parent":"T${i - 1}",'}${i == length - 1 ? '' : '"abstract":true,'}"members":[{"name":"m$i","type":"int32","position":$i}]}',
+    ]);
+    final watch = Stopwatch()..start();
+    expect(readCatalog(text).types, hasLength(length));
+    expect(watch.elapsed, lessThan(const Duration(seconds: 10)));
+  });
+
+  test('one parent with 40,000 members and 40,000 children is read in under ten seconds', () {
+    const count = 40000;
+    final text = catalogOf([
+      '{"name":"P","entry":"object","abstract":true,"members":[${[for (var i = 0; i < count; i++) '{"name":"m$i","type":"int32","position":$i,"order":$i}'].join(',')}]}',
+      for (var i = 0; i < count; i++)
+        '{"name":"C$i","entry":"object","parent":"P","members":[]}',
+    ]);
+    final watch = Stopwatch()..start();
+    expect(readCatalog(text).types, hasLength(count + 1));
+    expect(watch.elapsed, lessThan(const Duration(seconds: 10)));
+  });
+
+  test('an enum of 40,000 values with 40,000 members that have a client default is read in under ten seconds', () {
+    const count = 40000;
+    final text = catalogOf([
+      '{"name":"E","entry":"enum","underlying":"int32","members":[${[for (var i = 0; i < count; i++) '{"name":"V$i","value":$i}'].join(',')}]}',
+      '{"name":"O","entry":"object","members":[${[for (var i = 0; i < count; i++) '{"name":"m$i","type":"E","position":$i,"order":$i,"clientDefault":${i * 2 + 1}}'].join(',')}]}',
+    ]);
+    final watch = Stopwatch()..start();
+    expect(
+      () => readCatalog(text),
+      throwsA(isA<CatalogRefusal>()),
+      reason: 'a default that is no declared value is refused',
+    );
+    expect(watch.elapsed, lessThan(const Duration(seconds: 10)));
+  });
+
+  String serviceCatalog(List<String> services) =>
+      '{"format":"1.0","info":{"title":"t","version":"1.0"},"types":[],"services":[${services.join(',')}]}';
+
+  test('6,000 services with a mount each are read in under ten seconds', () {
+    const count = 6000;
+    final text = serviceCatalog([
+      for (var i = 0; i < count; i++)
+        '{"id":"s$i","mount":"m$i","hubs":[],"operations":[]}',
+    ]);
+    final watch = Stopwatch()..start();
+    expect(readCatalog(text).services, hasLength(count));
+    expect(watch.elapsed, lessThan(const Duration(seconds: 10)));
+  });
+
+  test('one service with 20,000 hubs of one operation each is read in under ten seconds', () {
+    const count = 20000;
+    final text = serviceCatalog([
+      '{"id":"s","mount":"s","hubs":[${[for (var i = 0; i < count; i++) '{"id":"h$i","pattern":"h$i","operations":[{"name":"Op","pattern":"","shape":"unary","method":"GET","transports":["websocket","webtransport"],"parameters":[],"response":"string","problems":[]}]}'].join(',')}],"operations":[]}',
+    ]);
+    final watch = Stopwatch()..start();
+    expect(readCatalog(text).services.single.hubs, hasLength(count));
+    expect(watch.elapsed, lessThan(const Duration(seconds: 10)));
+  });
+
+  test('a path of 200,000 segments in a catalog without hubs is read in under ten seconds', () {
+    final pattern = List.filled(200000, 'a').join('/');
+    final text = serviceCatalog([
+      '{"id":"s","hubs":[],"operations":[{"name":"Op","pattern":"$pattern","shape":"unary","method":"GET","transports":["rest"],"parameters":[],"response":"string","problems":[]}]}',
+    ]);
+    final watch = Stopwatch()..start();
+    expect(readCatalog(text).services, hasLength(1));
+    expect(watch.elapsed, lessThan(const Duration(seconds: 10)));
+  });
+
+  test('the wire members of a chain of 45,000 types are listed in under ten seconds', () {
+    const length = 45000;
+    final catalog = readCatalog(
+      catalogOf([
+        for (var i = 0; i < length; i++)
+          '{"name":"T$i","entry":"object",${i == 0 ? '' : '"parent":"T${i - 1}",'}${i == length - 1 ? '' : '"abstract":true,'}"members":[{"name":"m$i","type":"int32","position":$i}]}',
+      ]),
+    );
+    final watch = Stopwatch()..start();
+    final members = catalog.wireMembers('T${length - 1}');
+    expect(members, hasLength(length));
+    expect(
+      [for (final m in members) m.decl.position],
+      [for (var i = 0; i < length; i++) i],
+    );
+    expect(watch.elapsed, lessThan(const Duration(seconds: 10)));
+  });
+
+  test('60,000 types without a parent are read in under ten seconds', () {
+    const count = 60000;
+    final text = catalogOf([
+      for (var i = 0; i < count; i++)
+        '{"name":"F$i","entry":"object","members":[]}',
+    ]);
+    final watch = Stopwatch()..start();
+    expect(readCatalog(text).types, hasLength(count));
+    expect(watch.elapsed, lessThan(const Duration(seconds: 10)));
+  });
+
+  test('a union of 30,000 cases is read in under ten seconds', () {
+    const count = 30000;
+    final ids = [for (var i = 0; i < count; i++) 'c$i']..sort();
+    final names = [for (final id in ids) id.toUpperCase()];
+    final text = catalogOf([
+      '{"name":"U","entry":"union","cases":[${[for (var i = 0; i < count; i++) '{"id":"${ids[i]}","type":"${names[i]}","tag":$i}'].join(',')}]}',
+      for (final name in names)
+        '{"name":"$name","entry":"object","parent":"U","members":[]}',
+    ]);
+    final watch = Stopwatch()..start();
+    expect(readCatalog(text).types, hasLength(count + 1));
+    expect(watch.elapsed, lessThan(const Duration(seconds: 10)));
+  });
+
   for (final count in [40, 80]) {
     test('$count distinct members of 64 levels are refused at once', () {
       final catalog = readCatalog(

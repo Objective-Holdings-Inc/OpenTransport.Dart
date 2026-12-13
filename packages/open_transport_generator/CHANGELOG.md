@@ -6,6 +6,23 @@
   `lib`, the README, the CHANGELOG and the LICENSE; the tests, the tools and the design note under `docs` stay in
   the repository (the note is out of date, issue 25). The code it generates needs `open_transport` of the same
   release in the application's own dependencies.
+- The catalog reader refuses a present null as it refuses any other value that is not the array the schema names (issue 76):
+  root `services`, object `parameters`, union `members`, and operation `transports`, `problems` and `parameters` are
+  `schema` at their pointer; they were read as absent or as empty. A key that is absent is judged as before.
+- The reader's work grows with the size of the catalog, not with its square or cube (issue 78). The chain of every type
+  (its top, how many members the levels above rank, which members repeat a wire name above) is found once in one pass
+  parent first, and `parent-cycle`, the member names, the positions, `union-subtype-not-case` and
+  `union-case-not-derived` read it; before, each type walked its chain again and built it by inserting at the front
+  (3,000 types in one chain took 35 s and 6,000 took 283 s). `non-regular-generic` takes the strongly connected
+  components of the templates once instead of searching the graph for each use. The case-collision check of file names,
+  the union tag ranks and `case-of-two-unions` use a map, and a type parameter is looked up in a set. The same for the
+  declared values of an enum a `clientDefault` is judged against, for the mounts of the services (a map of the folded
+  routes in place of a comparison with every earlier mount), for the reserved routes (a path is tried only at the lengths of the reserved routes),
+  and for the case types of a union that a record hub carries. The tests that time these run with `dart test -P slow`: a
+  chain of 12,000 types, 60,000 types, a union of 30,000 cases, a parent of 40,000 members with 40,000 children, an enum
+  of 40,000 values, 6,000 services, 20,000 hubs, a path of 200,000 segments.
+- `Catalog.wireMembers` walks up the chain of a type in a loop and sorts once, so the depth of a chain is no depth of the
+  stack, and the record check of a hub finds the `id` member of a chain once per type.
 
 ## 0.1.0
 
