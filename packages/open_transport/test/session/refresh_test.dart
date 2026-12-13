@@ -7,6 +7,7 @@ import 'dart:typed_data';
 import 'package:open_transport/session.dart';
 import 'package:test/test.dart';
 
+import 'support/forwarding_session.dart';
 import 'support/harness.dart';
 
 void main() {
@@ -344,12 +345,10 @@ void _refreshOnAClosedTransport() {
 
 /// A [DuplexSession] whose control stream gives its read results back only when [release] completes, once [hold] is set:
 /// the client's control loop cannot see the end of the control stream while the transport itself has closed.
-final class _ControlEndHeld implements DuplexSession {
-  _ControlEndHeld(this._inner) {
-    control = _HeldControl(_inner.control, this);
+final class _ControlEndHeld extends ForwardingDuplexSession {
+  _ControlEndHeld(super.inner) {
+    control = _HeldControl(inner.control, this);
   }
-
-  final DuplexSession _inner;
 
   /// Whether read results are held back.
   bool hold = false;
@@ -359,69 +358,19 @@ final class _ControlEndHeld implements DuplexSession {
 
   @override
   late final DuplexStream control;
-
-  @override
-  SessionTransportKind get transport => _inner.transport;
-
-  @override
-  SessionCodecKind get codec => _inner.codec;
-
-  @override
-  Future<DuplexStream> openStream() => _inner.openStream();
-
-  @override
-  Stream<DuplexStream> acceptStreams() => _inner.acceptStreams();
-
-  @override
-  Future<void> sendDatagram(Uint8List payload) => _inner.sendDatagram(payload);
-
-  @override
-  Stream<Uint8List> get datagrams => _inner.datagrams;
-
-  @override
-  Future<void> close(SessionCloseCode code) => _inner.close(code);
-
-  @override
-  SessionCloseCode? get closeCode => _inner.closeCode;
-
-  @override
-  Future<void> get whenClosed => _inner.whenClosed;
-
-  @override
-  void cancelPending() => _inner.cancelPending();
 }
 
-final class _HeldControl implements DuplexStream {
-  _HeldControl(this._inner, this._owner);
+final class _HeldControl extends ForwardingDuplexStream {
+  _HeldControl(super.inner, this._owner);
 
-  final DuplexStream _inner;
   final _ControlEndHeld _owner;
 
   @override
   Future<Uint8List?> read() async {
-    final result = await _inner.read();
+    final result = await super.read();
     if (_owner.hold) {
       await _owner.release.future;
     }
     return result;
   }
-
-  @override
-  Future<void> write(
-    Uint8List frame, {
-    bool terminal = false,
-    Future<void>? abandon,
-  }) => _inner.write(frame, terminal: terminal, abandon: abandon);
-
-  @override
-  void cancelRead() => _inner.cancelRead();
-
-  @override
-  Future<void> finish() => _inner.finish();
-
-  @override
-  Future<void> reset(StreamResetCode code) => _inner.reset(code);
-
-  @override
-  StreamResetCode? get peerReset => _inner.peerReset;
 }

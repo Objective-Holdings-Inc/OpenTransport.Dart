@@ -643,54 +643,22 @@ void main() {
 }
 
 /// A server session whose control stream counts the reads that have not completed.
-final class _ReadCountingSession implements DuplexSession {
-  _ReadCountingSession(this._inner, {void Function(int index)? beforeWrite})
-    : _control = _ReadCountingStream(_inner.control, beforeWrite);
+final class _ReadCountingSession extends ForwardingDuplexSession {
+  _ReadCountingSession(super.inner, {void Function(int index)? beforeWrite})
+    : _control = _ReadCountingStream(inner.control, beforeWrite);
 
-  final DuplexSession _inner;
   final _ReadCountingStream _control;
 
   /// The most control reads that were pending at once.
   int get mostPendingReads => _control.most;
 
   @override
-  SessionTransportKind get transport => _inner.transport;
-
-  @override
-  SessionCodecKind get codec => _inner.codec;
-
-  @override
   DuplexStream get control => _control;
-
-  @override
-  Future<DuplexStream> openStream() => _inner.openStream();
-
-  @override
-  Stream<DuplexStream> acceptStreams() => _inner.acceptStreams();
-
-  @override
-  Future<void> sendDatagram(Uint8List payload) => _inner.sendDatagram(payload);
-
-  @override
-  Stream<Uint8List> get datagrams => _inner.datagrams;
-
-  @override
-  Future<void> close(SessionCloseCode code) => _inner.close(code);
-
-  @override
-  SessionCloseCode? get closeCode => _inner.closeCode;
-
-  @override
-  Future<void> get whenClosed => _inner.whenClosed;
-
-  @override
-  void cancelPending() => _inner.cancelPending();
 }
 
-final class _ReadCountingStream implements DuplexStream {
-  _ReadCountingStream(this._inner, this._beforeWrite);
+final class _ReadCountingStream extends ForwardingDuplexStream {
+  _ReadCountingStream(super.inner, this._beforeWrite);
 
-  final DuplexStream _inner;
   final void Function(int index)? _beforeWrite;
   int _writes = 0;
   int _pending = 0;
@@ -703,7 +671,7 @@ final class _ReadCountingStream implements DuplexStream {
       most = _pending;
     }
     try {
-      return await _inner.read();
+      return await super.read();
     } finally {
       _pending--;
     }
@@ -716,18 +684,6 @@ final class _ReadCountingStream implements DuplexStream {
     Future<void>? abandon,
   }) {
     _beforeWrite?.call(_writes++);
-    return _inner.write(frame, terminal: terminal, abandon: abandon);
+    return super.write(frame, terminal: terminal, abandon: abandon);
   }
-
-  @override
-  void cancelRead() => _inner.cancelRead();
-
-  @override
-  Future<void> finish() => _inner.finish();
-
-  @override
-  Future<void> reset(StreamResetCode code) => _inner.reset(code);
-
-  @override
-  StreamResetCode? get peerReset => _inner.peerReset;
 }

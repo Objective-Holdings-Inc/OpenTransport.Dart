@@ -33,10 +33,9 @@ final class HoldingControlSession extends ForwardingDuplexSession {
   }
 }
 
-final class _HoldingStream implements DuplexStream {
-  _HoldingStream(this._inner, this._held, this._closed);
+final class _HoldingStream extends ForwardingDuplexStream {
+  _HoldingStream(super.inner, this._held, this._closed);
 
-  final DuplexStream _inner;
   final FrameType _held;
   final Future<void> _closed;
   final Completer<void> _entered = Completer<void>();
@@ -64,23 +63,8 @@ final class _HoldingStream implements DuplexStream {
         throw StateError('The session is closed.');
       }
     }
-    return _inner.write(frame, terminal: terminal, abandon: abandon);
+    return super.write(frame, terminal: terminal, abandon: abandon);
   }
-
-  @override
-  Future<Uint8List?> read() => _inner.read();
-
-  @override
-  void cancelRead() => _inner.cancelRead();
-
-  @override
-  Future<void> finish() => _inner.finish();
-
-  @override
-  Future<void> reset(StreamResetCode code) => _inner.reset(code);
-
-  @override
-  StreamResetCode? get peerReset => _inner.peerReset;
 }
 
 final class _Released {

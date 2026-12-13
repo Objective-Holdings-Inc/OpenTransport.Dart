@@ -4,7 +4,7 @@ import 'dart:typed_data';
 import 'package:open_transport/session.dart';
 
 /// A [DuplexSession] that forwards every member to [inner]. A test decorator extends it and
-/// overrides the one member it changes.
+/// overrides the members it changes.
 base class ForwardingDuplexSession implements DuplexSession {
   /// Wraps [inner].
   ForwardingDuplexSession(this.inner);
@@ -47,7 +47,7 @@ base class ForwardingDuplexSession implements DuplexSession {
 }
 
 /// A [DuplexStream] that forwards every member to [inner]. A test decorator extends it and overrides
-/// the one member it changes.
+/// the members it changes.
 base class ForwardingDuplexStream implements DuplexStream {
   /// Wraps [inner].
   ForwardingDuplexStream(this.inner);
