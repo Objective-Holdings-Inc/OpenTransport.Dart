@@ -23,8 +23,9 @@ import 'stream_reset_code.dart';
 /// The application handler of an accepted `OPEN`. The session layer keeps one open client channel per hub (OT-SES-612)
 /// and reads the client direction of a channel itself (OT-SES-320): a handler of a channel must not read its stream, and
 /// it must return when [OperationCall.cancellation] completes or its writes fail, or the channel cannot be opened again.
-/// A reset by the client, at any time, cancels the call ([DuplexStream.whenPeerReset], OT-SES-501).
-/// The hub itself, with the calls it makes and their queue (OT-SES-613), is the handler's.
+/// A reset by the client, at any time, cancels the call ([DuplexStream.whenPeerReset], OT-SES-501). The hub's own queue
+/// (`SessionServer.push`, OT-SES-613) writes to the same call; when it ends the channel (the hub ended, or
+/// `client-too-slow`) the call is cancelled too.
 abstract interface class OperationHandler {
   /// Runs the call. The session layer has already judged the `OPEN` (OT-SES-310, 311, 316, 312 and, for a client channel,
   /// 313).

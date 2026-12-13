@@ -2,6 +2,21 @@
 
 ## 0.2.0
 
+- The client channel host (issue 97, OT-SES-611, OT-SES-613): `OperationDescriptor.hubKey` names the hub of a `push` operation and of
+  a client channel (as NET's `HubKey` does). `SessionServer.push(operationKey, write)` queues one
+  server-to-client call on the open client channel of its hub and returns `ClientPushResult` (`queued`, `refused`:
+  never writable, `closed`: no channel that takes calls); `whenClientChannelReady(hubKey)` completes when the channel's
+  `END` was read (false when the session closes, drains or stops, or the hub ends first); `endClientChannel(hubKey)`
+  ends the channel with `END` after the queued calls. A channel takes calls from its `END`; at 1,024 queued calls
+  (`SessionLimits.clientChannelQueueCalls`) or 4 MiB of payload (`clientChannelQueueBytes`) it ends with `PROBLEM` 503
+  `client-too-slow` (`ProblemCodes.clientTooSlow`) after the calls already queued; what is left of a channel that must
+  end (a full queue, a hub that ended) is bounded by the deadline of OT-SES-944 (`SessionLimits.terminalWriteDeadlineSeconds`,
+  5 s from the moment the queue reached its limit or the hub ended), else the stream is reset `internal-error` and its slot
+  released; the client opens it again.
+  A server without a handler keeps the channel open for the hub; with a handler the queue runs while the call does, and a
+  channel that the hub or the queue ended cancels the call. The
+  per-session byte cap that the queues count toward (OT-SES-930) is issue 101. The scenario `client-channel-too-slow` is
+  walked in `client_channel_host_test.dart`.
 - `DuplexStream.whenPeerReset` (issue 98): completes with the code when the peer resets the stream, at any time, after
   the peer's FIN too; never for a finish. `peerReset` stays the getter. The in-memory, WebSocket, native and browser
   streams implement it (a WebTransport stream when a read or a write meets the reset), and a decorator forwards it.

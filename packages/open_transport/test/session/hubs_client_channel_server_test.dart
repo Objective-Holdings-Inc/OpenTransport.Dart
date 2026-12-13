@@ -14,9 +14,8 @@ import 'support/harness.dart';
 /// operations are those of the desk catalog of the harness: `v1/items/client` (no roles), `v1/alerts/client` (role
 /// `admin`) and no channel for `v1/boards`, which declares no push.
 ///
-/// Not walked here, and named in `conformance_test.dart`: `client-channel-too-slow` and the server half of
-/// `client-channel-push-before-ready` (OT-SES-613), which are the queue of a hub's calls, kept by the application that
-/// runs the hub: the session server offers it `OperationCall.writePush` on an open channel and nothing before one.
+/// `client-channel-too-slow` and the server half of `client-channel-push-before-ready` (OT-SES-613) are walked in
+/// `client_channel_host_test.dart`: the queue of a hub's calls is the client channel host of the session server.
 void main() {
   for (final transport in SessionTransportKind.values) {
     group('hubs.json client channel, server side, on ${transport.name}', () {

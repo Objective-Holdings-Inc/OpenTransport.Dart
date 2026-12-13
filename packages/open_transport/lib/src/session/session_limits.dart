@@ -24,6 +24,15 @@ abstract final class SessionLimits {
   /// close frame that carries no status code (OT-SES-940). A ping or a pong counts as received.
   static const int webSocketSilenceSeconds = 30;
 
+  /// Calls queued on one client channel before `client-too-slow` (OT-SES-613). A server may not raise it.
+  static const int clientChannelQueueCalls = 1024;
+
+  /// Payload bytes queued on one client channel before `client-too-slow` (OT-SES-613): the message limit.
+  static const int clientChannelQueueBytes = messagePayload;
+
+  /// The deadline of a terminal frame that the session writes itself, in seconds (OT-SES-944).
+  static const int terminalWriteDeadlineSeconds = 5;
+
   /// Operation streams open at once per session (OT-SES-951).
   static const int operationStreams = 98;
 

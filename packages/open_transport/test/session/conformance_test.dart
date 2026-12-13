@@ -255,24 +255,16 @@ void main() {
     'client-channel-of-hub-without-push',
     'client-channel-message-refused',
     'hub-state-per-session',
+    'client-channel-too-slow',
+    'client-channel-push-before-ready',
   };
 
-  // `client-channel-push-before-ready` is walked on its client side only: the call a hub makes before the OPEN is never
-  // queued (OT-SES-613), and the hub, with its calls and their queue, is the application's: the session server hands it
-  // an open channel and `OperationCall.writePush`, and has no channel before the OPEN to hold a call.
-  const hubsClientHalfWalked = {'client-channel-push-before-ready'};
-
-  // `client-channel-too-slow` is the queue of 1,024 calls or 4 MiB that a hub keeps for a channel (OT-SES-613). That queue
-  // belongs to the application that runs the hub, which the session server does not provide (an `OperationHandler`
-  // writes to the stream itself); the scenario waits for a hub host and is a named gap, not passed by omission
-  // (OpenTransport.Dart issue 97).
-  const hubsServerGap = {'client-channel-too-slow'};
+  // `client-channel-push-before-ready` is walked in two halves: the client's in hubs_client_channel_test.dart, and the
+  // server's (the call a hub makes before the OPEN is never queued, OT-SES-613) in client_channel_host_test.dart, as is
+  // `client-channel-too-slow`. No scenario of hubs.json is left as a gap.
 
   test('OT-CAT-061 hubs.json: every scenario is walked or a named gap', () {
-    _assertFile('hubs.json', {
-      ...hubsWalked,
-      ...hubsClientHalfWalked,
-    }, hubsServerGap);
+    _assertFile('hubs.json', hubsWalked, const <String>{});
   });
 
   // The `uri-*` scenarios of operations.json (OT-WIRE-420 to 422, design lock C18). `uri-round-trip` has a client

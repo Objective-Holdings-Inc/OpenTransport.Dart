@@ -136,6 +136,7 @@ final class SessionHarness {
     bool allowAnonymous = false,
     CredentialValidator? validator,
     OperationHandler? handler,
+    bool withoutHandler = false,
     OperationCatalog? catalog,
     Duration idleTimeout = const Duration(
       seconds: SessionLimits.idleTimeoutSeconds,
@@ -154,6 +155,7 @@ final class SessionHarness {
       allowAnonymous: allowAnonymous,
       validator: validator,
       handler: handler,
+      withoutHandler: withoutHandler,
       catalog: catalog,
       idleTimeout: idleTimeout,
       keepAliveInterval: keepAliveInterval,
@@ -177,6 +179,7 @@ final class SessionHarness {
     bool allowAnonymous = false,
     CredentialValidator? validator,
     OperationHandler? handler,
+    bool withoutHandler = false,
     OperationCatalog? catalog,
     Duration idleTimeout = const Duration(
       seconds: SessionLimits.idleTimeoutSeconds,
@@ -203,7 +206,7 @@ final class SessionHarness {
       options: options,
       validator: validator ?? FixtureValidator(),
       catalog: catalog ?? DeskCatalog(),
-      handler: handler ?? script,
+      handler: withoutHandler ? null : handler ?? script,
     );
     return SessionHarness._(time, duplex, server, script);
   }

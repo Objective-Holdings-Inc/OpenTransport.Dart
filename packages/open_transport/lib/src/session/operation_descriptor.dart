@@ -11,6 +11,7 @@ final class OperationDescriptor {
     required this.shape,
     required List<ParameterSlot> parameters,
     required List<String> roles,
+    this.hubKey,
   }) : parameters = List<ParameterSlot>.unmodifiable(
          List<ParameterSlot>.of(parameters),
        ),
@@ -27,6 +28,10 @@ final class OperationDescriptor {
 
   /// The effective roles; empty means no role gate.
   final List<String> roles;
+
+  /// The hub path of a `push` operation and of a client channel: the key of the hub's client channel without `/client`
+  /// (OT-SES-610). Null for every other operation.
+  final String? hubKey;
 
   /// Whether this stream lives on across a refresh and must be re-judged (OT-SES-253).
   bool get isLongLived =>

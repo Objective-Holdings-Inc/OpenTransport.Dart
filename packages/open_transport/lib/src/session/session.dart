@@ -5,6 +5,7 @@ export 'authenticate.dart';
 export 'authenticated.dart';
 export 'base_address.dart';
 export 'call_shape.dart';
+export 'client_push_result.dart';
 export 'credential_expiry.dart';
 export 'credential_validation.dart';
 export 'duplex.dart';

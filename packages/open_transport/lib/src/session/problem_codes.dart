@@ -49,6 +49,9 @@ abstract final class ProblemCodes {
   /// 409 `client-already-open`.
   static final Problem clientAlreadyOpen = create(409, 'client-already-open');
 
+  /// 503 `client-too-slow`: the queue of a client channel reached a limit (OT-SES-613).
+  static final Problem clientTooSlow = create(503, 'client-too-slow');
+
   /// 500 `internal-error`, `detail` null (OT-SES-402).
   static final Problem internalError = create(500, 'internal-error');
 }

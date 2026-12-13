@@ -1,9 +1,11 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:typed_data';
 
 import '../serialization/wire_reason.dart';
 import 'authenticated.dart';
 import 'call_shape.dart';
+import 'client_push_result.dart';
 import 'credential_expiry.dart';
 import 'credential_validation.dart';
 import 'duplex.dart';
@@ -60,8 +62,13 @@ final class SessionServer {
   final List<DateTime> _refreshReceipts = [];
   final List<_LiveStream> _live = [];
 
-  /// The keys of the client channels that are open (OT-SES-612): one per hub and session.
-  final Set<String> _openChannels = {};
+  /// The client channels that are open (OT-SES-612), by key: one per hub and session. A channel takes calls from the hub
+  /// once its `END` was read (OT-SES-613).
+  final Map<String, _ChannelBox> _channels = {};
+
+  /// The waits of `whenClientChannelReady`, by hub path.
+  final Map<String, Completer<bool>> _channelWaits = {};
+  bool _channelWaitsEnded = false;
   final Completer<void> _abort = Completer<void>();
   StreamSubscription<Uint8List>? _datagrams;
   Completer<void>? _idle;
@@ -118,6 +125,9 @@ final class SessionServer {
     } finally {
       await _datagrams?.cancel();
       _stopping = true;
+      _endChannelWaits();
+      // The session is over, however it ended: whatever waits on the abort (a channel writer) wakes.
+      _completeAbort();
       _handshakeTimer?.cancel();
       _expiryTimer?.cancel();
       _transport.cancelPending();
@@ -142,6 +152,7 @@ final class SessionServer {
     Completer<void>? idle;
     if (!_draining) {
       _draining = true;
+      _endChannelWaits();
       if (_openOperations != 0) {
         idle = Completer<void>();
         _idle = idle;
@@ -169,6 +180,243 @@ final class SessionServer {
   /// Closes at once as `auth-expired` (OT-SES-225 revocation).
   Future<void> revoke() => _close(SessionCloseCode.authExpired);
 
+  /// Queues one server-to-client call, a `PUSH` of the `push` operation [operationKey], on the open client channel of its
+  /// hub (OT-SES-611, OT-SES-613). It does not wait for the peer to read. [write] writes the value of the call in the
+  /// session codec.
+  ///
+  /// A call is queued from this moment until the transport has taken its last byte, and goes out in the order it was
+  /// sent. A channel takes calls from the moment its `END` was read; at 1,024 queued calls or 4 MiB of payload the
+  /// channel ends with `PROBLEM` 503 `client-too-slow` after the calls already queued, and this and every later call is
+  /// [ClientPushResult.closed] until the client opens the channel again (OT-SES-612).
+  Future<ClientPushResult> push(
+    String operationKey,
+    ClientPushWrite write,
+  ) async {
+    final hub = _hubOfPush(operationKey);
+    if (hub == null) {
+      return ClientPushResult.closed;
+    }
+    // A call to a channel that does not take calls is closed before anything of it is built (OT-SES-950).
+    final open = _channels['$hub/client'];
+    if (open == null || !open.takesCalls || _closing || _stopping) {
+      return ClientPushResult.closed;
+    }
+    Uint8List? value;
+    if (write(_transport.codec, (bytes) => value = bytes) != WireReason.none ||
+        value == null) {
+      return ClientPushResult.refused;
+    }
+    Uint8List? payload;
+    final reason = ProtocolCodec.writePush(
+      _transport.codec,
+      operationKey,
+      value!,
+      (bytes) => payload = bytes,
+    );
+    if (reason != WireReason.none ||
+        payload == null ||
+        payload!.length > SessionLimits.messagePayload) {
+      return ClientPushResult.refused;
+    }
+    // The call is kept as the frame that goes on the wire, so what the application hands over is not held or changed.
+    final frame = FrameBytes.encodePayload(FrameType.push, _transport.codec, (
+      take,
+    ) {
+      take(payload!);
+      return WireReason.none;
+    });
+    // The writer of the value is the application's code: it can have called `endClientChannel` or `push` meanwhile.
+    final box = _channels['$hub/client'];
+    if (box == null || !box.takesCalls || _closing || _stopping) {
+      return ClientPushResult.closed;
+    }
+    final calls = box.calls + 1;
+    final bytes = box.payloadBytes + payload!.length;
+    if (calls > SessionLimits.clientChannelQueueCalls ||
+        bytes > SessionLimits.clientChannelQueueBytes) {
+      // The queue is full: the channel ends after the calls already queued, and this call is not one of them.
+      box.terminal = true;
+      _armChannelDeadline(box);
+      box.pulse();
+      return ClientPushResult.closed;
+    }
+    box
+      ..pending.add(_ChannelNote(frame, payload!.length))
+      ..calls = calls
+      ..payloadBytes = bytes;
+    if (calls == SessionLimits.clientChannelQueueCalls ||
+        bytes == SessionLimits.clientChannelQueueBytes) {
+      box.terminal = true;
+      _armChannelDeadline(box);
+    }
+    box.pulse();
+    return ClientPushResult.queued;
+  }
+
+  /// Completes when the client channel of the hub at [hubKey] (its path, the key of its channel without `/client`) takes
+  /// calls: its `END` was read (OT-SES-610, OT-SES-613). Completes at once when it does already. Completes `false` when the
+  /// session closes, drains or is disposed first, or when the hub ends first (`endClientChannel`); a channel that ended is
+  /// waited for again on the next one the client opens (OT-SES-612). `true` is a snapshot: the channel can end before the
+  /// caller resumes, so a later `push` can still be [ClientPushResult.closed].
+  ///
+  /// Throws [ArgumentError] when the catalog has no client channel of that hub.
+  Future<bool> whenClientChannelReady(String hubKey) {
+    final key = '$hubKey/client';
+    final descriptor = _catalog.tryGet(key);
+    if (descriptor?.shape != CallShape.clientChannel ||
+        descriptor?.hubKey != hubKey) {
+      throw ArgumentError.value(
+        hubKey,
+        'hubKey',
+        'The catalog has no client channel of this hub.',
+      );
+    }
+    if (_channelWaitsEnded || _closing || _stopping || _draining) {
+      return Future<bool>.value(false);
+    }
+    final box = _channels[key];
+    if (box != null && box.takesCalls) {
+      return Future<bool>.value(true);
+    }
+    return (_channelWaits[key] ??= Completer<bool>()).future;
+  }
+
+  /// The hub at [hubKey] has ended: its open client channel sends the calls already queued, then `END` (OT-SES-613). A
+  /// channel that is already ending for `client-too-slow` keeps that ending.
+  void endClientChannel(String hubKey) {
+    final key = '$hubKey/client';
+    _completeChannelWait(key, ready: false);
+    final box = _channels[key];
+    if (box == null || box.stopped || box.terminal) {
+      return;
+    }
+    box.hubEnded = true;
+    _armChannelDeadline(box);
+    box.pulse();
+  }
+
+  /// The hub of a `push` operation, from the catalog. Null when [operationKey] is no `push` operation of a hub.
+  String? _hubOfPush(String operationKey) {
+    final descriptor = _catalog.tryGet(operationKey);
+    return descriptor?.shape == CallShape.push ? descriptor?.hubKey : null;
+  }
+
+  /// The channel at [key] stops being the open one of its hub: a client that has read its terminal frame opens it again
+  /// (OT-SES-612), so this runs before that frame is written. A later channel of the hub is never touched.
+  void _freeChannel(String key, _ChannelBox box) {
+    if (identical(_channels[key], box)) {
+      _channels.remove(key);
+    }
+  }
+
+  void _completeChannelWait(String channelKey, {required bool ready}) {
+    final wait = _channelWaits.remove(channelKey);
+    if (wait != null && !wait.isCompleted) {
+      wait.complete(ready);
+    }
+  }
+
+  /// Starts the deadline of OT-SES-944 for what is left of a channel that must end: the moment its queue reached a limit
+  /// or the hub ended it. The calls queued, the `PROBLEM` or the `END` must be taken by the transport by then.
+  void _armChannelDeadline(_ChannelBox box) {
+    // A channel whose END was not read has no frame to write yet: the deadline runs from the moment the writer reaches it.
+    if (box.deadlineTimer != null || box.stopped || !box.ready) {
+      return;
+    }
+    box.deadlineStart = _options.clock.utcNow;
+    box.deadlineTimer = _options.clock.schedule(
+      const Duration(seconds: SessionLimits.terminalWriteDeadlineSeconds),
+      () => unawaited(_expireChannel(box)),
+    );
+  }
+
+  /// The channel did not end in time (OT-SES-944): the stream is reset `internal-error` and its slot is released. A
+  /// `PROBLEM` in flight is bounded by its own write (`endWithProblem`).
+  Future<void> _expireChannel(_ChannelBox box) async {
+    final call = box.call;
+    if (box.stopped || box.problemInFlight || call == null) {
+      return;
+    }
+    final stream = box.stream;
+    _freeChannel(box.key!, box);
+    box.release();
+    call.cancel();
+    try {
+      // The raw stream: the call is cancelled, so its own gate no longer resets (OT-SES-259).
+      await stream?.reset(StreamResetCode.internalError);
+    } on StateError {
+      // The transport closed the stream.
+    } on SessionCancelled {
+      // The session is closing.
+    }
+  }
+
+  /// Ends every wait of `whenClientChannelReady` with `false`, and refuses later ones: the session closes, drains or stops.
+  void _endChannelWaits() {
+    _channelWaitsEnded = true;
+    for (final wait in _channelWaits.values) {
+      if (!wait.isCompleted) {
+        wait.complete(false);
+      }
+    }
+    _channelWaits.clear();
+  }
+
+  /// Writes the calls of a channel as they are queued (OT-SES-613), then the `PROBLEM` 503 `client-too-slow` of a full
+  /// queue or the `END` of a hub that ended. Returns when the channel ends: the client stopped it, the call was
+  /// cancelled, or the session ends. The queue is released when it returns.
+  Future<void> _writeChannel(_ChannelBox box, OperationCall call) async {
+    // What ends the channel wakes the loop once; the loop waits only on the box.
+    unawaited(call.cancellation.then((_) => box.pulse()));
+    try {
+      while (!box.stopped &&
+          call.stream.peerReset == null &&
+          !call.isCancelled &&
+          !_closing &&
+          !_stopping) {
+        if (box.pending.isNotEmpty) {
+          final note = box.pending.removeFirst();
+          await call.stream.write(note.frame);
+          if (!box.stopped) {
+            box
+              ..calls -= 1
+              ..payloadBytes -= note.payloadBytes;
+          }
+          continue;
+        }
+        if (box.terminal) {
+          // The deadline of OT-SES-944 runs from the moment the queue reached its limit, which the calls ahead of this
+          // frame may have used up.
+          box.problemInFlight = true;
+          _freeChannel(box.key!, box);
+          await call.endWithProblem(
+            ProblemCodes.clientTooSlow,
+            clock: _options.clock,
+            deadline: box.deadlineLeft(_options.clock.utcNow),
+            sessionEnded: _abort.future,
+            sessionIsEnding: () => _stopping || _closing,
+            handlerDone: Future<void>.value(),
+          );
+          return;
+        }
+        if (box.hubEnded) {
+          _freeChannel(box.key!, box);
+          await call.writeEnd();
+          return;
+        }
+        await box.wait();
+      }
+    } on SessionCancelled {
+      // The call was cancelled or the session is closing.
+    } on StateError {
+      // The transport closed the stream.
+    } finally {
+      // The channel is over, however it ended: a handler that waits for the cancellation returns, and the slot is freed.
+      call.cancel();
+      box.release();
+    }
+  }
+
   /// Stops the server: a session still open closes `going-away` (OT-SES-231), so no handler runs on
   /// past the expiry that this server no longer watches. Pending control reads and writes end first, so
   /// the run does not wait for the transport. This future completes when the run has ended and the
@@ -177,6 +425,7 @@ final class SessionServer {
   /// run, and its error reaches the caller.
   Future<void> dispose() async {
     _stopping = true;
+    _endChannelWaits();
     _handshakeTimer?.cancel();
     _expiryTimer?.cancel();
     _completeAbort();
@@ -621,6 +870,7 @@ final class SessionServer {
   Future<void> _runOperation(DuplexStream stream) async {
     _LiveStream? live;
     String? channel;
+    _ChannelBox? box;
     try {
       // Section 12: `OPEN` within 10 s of the stream opening, else reset `timeout`, which releases
       // the slot of the concurrent cap.
@@ -721,10 +971,11 @@ final class SessionServer {
       }
       if (descriptor.shape == CallShape.clientChannel) {
         // OT-SES-313: no channel of this hub is open on this session. The key of a channel names its hub.
-        if (!_openChannels.add(descriptor.key)) {
+        if (_channels.containsKey(descriptor.key)) {
           await _writeStreamProblem(stream, ProblemCodes.clientAlreadyOpen);
           return;
         }
+        box = _channels[descriptor.key] = _ChannelBox()..key = descriptor.key;
         channel = descriptor.key;
         // OT-SES-320: the client direction of a channel is `OPEN`, `END`; the handler runs once the `END` is read.
         final fault = await _channelFault(stream);
@@ -761,30 +1012,88 @@ final class SessionServer {
       );
       live = _LiveStream(descriptor, call);
       _live.add(live);
-      // OT-SES-501: a reset by the client stops the call, at any time.
-      unawaited(stream.whenPeerReset.then((_) => call.cancel()));
-      if (channel != null) {
-        unawaited(_watchChannel(stream, call));
+      // OT-SES-501: a reset by the client stops the call, at any time; a channel stops taking calls.
+      unawaited(
+        stream.whenPeerReset.then((_) {
+          box?.release();
+          call.cancel();
+        }),
+      );
+      Future<void>? writer;
+      if (box != null) {
+        unawaited(_watchChannel(stream, call, box));
+        // The channel takes calls from the moment its END was read (OT-SES-613).
+        box
+          ..call = call
+          ..stream = stream
+          ..ready = true;
+        if (box.hubEnded) {
+          _armChannelDeadline(box);
+        }
+        _completeChannelWait(channel!, ready: !box.hubEnded);
+        writer = _writeChannel(box, call);
       }
       final handler = _handler;
       if (handler == null) {
-        await call.writeEnd();
+        if (writer != null) {
+          // The hub is the application's, through `push` and `endClientChannel`: the channel lives until one of them,
+          // the client, or the session ends it.
+          await writer;
+        } else {
+          await call.writeEnd();
+        }
         return;
       }
+      var handlerReturned = false;
       try {
         await handler.handle(call);
+        handlerReturned = true;
       } on SessionCancelled {
         rethrow;
       } on Object catch (error, stackTrace) {
         // OT-SES-410: a failed handler ends the call with 500 `internal-error` and the code name only;
         // what it threw goes to the host's log, never to the wire. The call ends first, so a log hook
-        // that throws cannot leave the direction open.
+        // that throws cannot leave the direction open. The `PROBLEM` is bounded by OT-SES-944: a write of the queue of a
+        // channel that waits for the peer is abandoned, and the stream is reset `internal-error` at the deadline.
         try {
-          if (stream.peerReset == null && !_closing && !_stopping) {
-            await call.writeProblem(ProblemCodes.internalError);
+          // A call that the server itself cancelled (a re-judge, the end of a channel) is ended by the rule that cancelled it.
+          if (stream.peerReset == null &&
+              !call.isCancelled &&
+              !_closing &&
+              !_stopping) {
+            if (box != null) {
+              _freeChannel(box.key!, box);
+              box.release();
+            }
+            await call.endWithProblem(
+              ProblemCodes.internalError,
+              clock: _options.clock,
+              deadline: const Duration(
+                seconds: SessionLimits.terminalWriteDeadlineSeconds,
+              ),
+              sessionEnded: _abort.future,
+              sessionIsEnding: () => _stopping || _closing,
+              handlerDone: Future<void>.value(),
+            );
           }
         } finally {
           _options.onHostFault?.call(error, stackTrace);
+        }
+      } finally {
+        if (writer != null) {
+          if (handlerReturned && box != null && !box.stopped) {
+            // The handler is done and the channel is still open: the hub has ended it, as `endClientChannel` does. What is
+            // queued is sent, then `END` (OT-SES-613), inside the deadline of OT-SES-944.
+            box.hubEnded = true;
+            _armChannelDeadline(box);
+            box.pulse();
+          } else {
+            // The call is over: the queue of the channel stops. A write of the queue that waits for the peer is abandoned,
+            // so this does not wait for the peer.
+            call.cancel();
+            box?.release();
+          }
+          await writer;
         }
       }
     } on SessionCancelled {
@@ -793,7 +1102,10 @@ final class SessionServer {
       // The transport closed the stream.
     } finally {
       if (channel != null) {
-        _openChannels.remove(channel);
+        if (box != null) {
+          _freeChannel(channel, box);
+        }
+        box?.release();
         // The call is over and nothing will read the client direction again: a read the watcher still has pending ends.
         stream.cancelRead();
       }
@@ -842,12 +1154,17 @@ final class SessionServer {
   /// Reads the client direction of an open channel to its end; a frame after `END` is refused (OT-SES-330, OT-SES-105). A
   /// read that fails because the stream closed ends the call as well. A reset by the client cancels every call
   /// (`whenPeerReset`), so a channel's handler returns and the channel can be opened again.
-  Future<void> _watchChannel(DuplexStream stream, OperationCall call) async {
+  Future<void> _watchChannel(
+    DuplexStream stream,
+    OperationCall call,
+    _ChannelBox box,
+  ) async {
     try {
       final more = await stream.read();
       if (more == null) {
         return;
       }
+      box.release();
       call.cancel();
       await stream.reset(
         FrameCodec.tryRead(
@@ -860,6 +1177,7 @@ final class SessionServer {
             : StreamResetCode.frameError,
       );
     } on StateError {
+      box.release();
       call.cancel();
     } on SessionCancelled {
       // The session is closing.
@@ -1097,6 +1415,7 @@ final class SessionServer {
       return;
     }
     _closing = true;
+    _endChannelWaits();
     _handshakeTimer?.cancel();
     _expiryTimer?.cancel();
     _completeAbort();
@@ -1105,10 +1424,90 @@ final class SessionServer {
   }
 
   void _completeAbort() {
+    for (final box in _channels.values) {
+      box.pulse();
+    }
     if (!_abort.isCompleted) {
       _abort.complete();
     }
   }
+}
+
+/// An open client channel: the queue of the calls the hub sent and what ended it (OT-SES-613).
+final class _ChannelBox {
+  /// The key of the channel (the hub's `client` operation).
+  String? key;
+
+  /// Whether the hub's calls are taken: the `END` was read and nothing has ended the channel or is ending it.
+  bool get takesCalls => ready && !stopped && !hubEnded && !terminal;
+
+  /// The call that serves the channel, once the client's `END` was read, and its raw stream.
+  OperationCall? call;
+  DuplexStream? stream;
+
+  /// The client's `END` was read: the channel takes calls.
+  bool ready = false;
+
+  /// The client reset the channel, sent a frame after `END`, the call ended, or the deadline passed.
+  bool stopped = false;
+
+  /// The hub ended: the channel sends what is queued, then `END`.
+  bool hubEnded = false;
+
+  /// The queue reached a limit: the channel sends what is queued, then `PROBLEM` 503 `client-too-slow`.
+  bool terminal = false;
+
+  /// The `PROBLEM` is being written, inside its own deadline.
+  bool problemInFlight = false;
+
+  /// The deadline of OT-SES-944 for the end of the channel, and the moment it started.
+  SessionTimer? deadlineTimer;
+  DateTime? deadlineStart;
+
+  /// The calls queued and not yet taken by the transport.
+  final Queue<_ChannelNote> pending = Queue<_ChannelNote>();
+  int calls = 0;
+  int payloadBytes = 0;
+  Completer<void> _signal = Completer<void>();
+
+  /// A future that completes at the next [pulse].
+  Future<void> wait() => _signal.future;
+
+  /// Wakes the writer of the channel.
+  void pulse() {
+    final signal = _signal;
+    _signal = Completer<void>();
+    signal.complete();
+  }
+
+  /// What is left of the deadline at [now].
+  Duration deadlineLeft(DateTime now) {
+    final start = deadlineStart;
+    final left =
+        const Duration(seconds: SessionLimits.terminalWriteDeadlineSeconds) -
+        (start == null ? Duration.zero : now.difference(start));
+    return left > Duration.zero ? left : Duration.zero;
+  }
+
+  /// The channel stopped taking calls: nothing more is written, and the queue and the deadline are dropped.
+  void release() {
+    stopped = true;
+    call = null;
+    stream = null;
+    deadlineTimer?.cancel();
+    pending.clear();
+    calls = 0;
+    payloadBytes = 0;
+    pulse();
+  }
+}
+
+/// One queued call: the `PUSH` frame as it goes on the wire, and the size of its payload.
+final class _ChannelNote {
+  _ChannelNote(this.frame, this.payloadBytes);
+
+  final Uint8List frame;
+  final int payloadBytes;
 }
 
 final class _LiveStream {

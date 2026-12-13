@@ -125,5 +125,8 @@ final class DeskCatalog implements OperationCatalog {
     shape: shape,
     parameters: parameters,
     roles: roles,
+    hubKey: shape == CallShape.push || shape == CallShape.clientChannel
+        ? key.substring(0, key.lastIndexOf('/'))
+        : null,
   );
 }
