@@ -4,6 +4,10 @@
 
 - `refusal` of the stream (`DuplexStream`, issue 98 review): the code of a frame the binding refused itself (`too-large`, `frame-error` for a frame after the peer's terminal frame, `overloaded`); `peerReset` stays the peer's reset only.
 - `loseConnection` (the `LostConnection` of `open_transport`, OT-SES-264): closes the socket with no status code and reports `going-away`; the silence check of OT-SES-940 does the same. A `RESET` for an id that the client opened and holds no stream for (the stream is over, or was reset and answered) is dropped: not answered, the code of the stream does not change, the session goes on (OT-SES-922); a `RESET` for an id that was never opened still closes the session `protocol-violation`, and so does any other frame for an id that is over.
+- Every frame the connection holds, received or to send, is charged to the 16 MiB session budget at its payload plus 64 bytes
+  (OT-SES-930), not the length of the message that carried it, so a peer that sends many frames of one byte is bounded in objects as well as in bytes
+  (issue 101). The payload is that of the frame, without its type and length bytes: four frames of 4 MiB minus 64 bytes fill the 16 MiB exactly, and a frame of
+  one byte more passes it. A release of more than is held is a defect of this binding and throws an `Error` that no writer treats as a closed stream.
 - `whenPeerReset` of the stream (`DuplexStream`, issue 98): completes with the code when a `RESET` of the peer arrives, also after the peer's `END`; a finish never completes it.
 - First publication on pub.dev (`0.2.0-beta.N`, then `0.2.0`), with the `open_transport` of the same release (it
   depends on that release up to, not including, the next patch: the published packages move in lockstep). The archive holds `lib`, the README, the CHANGELOG and the

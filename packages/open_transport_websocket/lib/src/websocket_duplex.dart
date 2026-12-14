@@ -135,23 +135,44 @@ final class _WebSocketDuplex implements DuplexSession, LostConnection {
     return true;
   }
 
-  void _release(int bytes) => _held -= bytes;
+  void _release(int bytes) {
+    if (bytes < 0 || bytes > _held) {
+      // A defect of this binding, never a failure of a transport: it is no `StateError`, which the writers treat as a
+      // stream that closed.
+      throw _BudgetError(
+        'released $bytes bytes of the session budget, $_held are held',
+      );
+    }
+    _held -= bytes;
+  }
 
-  /// Sends one message. Its bytes count toward [SessionLimits.sessionBufferedBytes] until the port
+  /// The payload length of the session frame [frame] (its type, its varint length, its payload): what OT-SES-930 charges, plus
+  /// 64. The bytes that are there, when the length declares more; a frame that cannot be read is charged whole.
+  static int _payloadLength(Uint8List frame) {
+    final length = SessionVarint.tryRead(frame, 1);
+    if (length.reason != FrameReason.none) {
+      return frame.length;
+    }
+    final present = frame.length - length.nextOffset;
+    return length.value < present ? length.value : present;
+  }
+
+  /// Sends one message. The payload of its frame plus 64 count toward [SessionLimits.sessionBufferedBytes] until the port
   /// took them; past the budget the session closes `overloaded` (OT-SES-930) and the send fails.
   Future<void> _send(int id, Uint8List frame) async {
     final message = BytesBuilder(copy: false);
     SessionVarint.write(message, id);
     message.add(frame);
     final bytes = message.takeBytes();
-    if (!_hold(bytes.length)) {
+    final charge = _payloadLength(frame) + SessionLimits.frameHoldOverhead;
+    if (!_hold(charge)) {
       await close(SessionCloseCode.overloaded);
       throw const WebSocketSendFailed('the session buffer is full');
     }
     try {
       await _port.send(bytes);
     } finally {
-      _release(bytes.length);
+      _release(charge);
     }
   }
 
@@ -284,6 +305,9 @@ final class _MuxStream implements DuplexStream {
   final Queue<Uint8List> _inbound = Queue<Uint8List>();
   int? _id;
   int _queued = 0;
+
+  /// What each frame of [_inbound] is charged to the session budget, in the same order.
+  final Queue<int> _charges = Queue<int>();
   Completer<Uint8List?>? _waiter;
   StreamResetCode? _peerReset;
   StreamResetCode? _refusal;
@@ -478,11 +502,14 @@ final class _MuxStream implements DuplexStream {
       }
       return;
     }
-    if (!_duplex._hold(encoded.length)) {
+    // Every frame held is charged its payload plus 64 bytes, the object that holds it (OT-SES-930).
+    final charge = frame.payload.length + SessionLimits.frameHoldOverhead;
+    if (!_duplex._hold(charge)) {
       unawaited(_duplex.close(SessionCloseCode.overloaded));
       return;
     }
     _queued += encoded.length;
+    _charges.add(charge);
     _inbound.add(Uint8List.fromList(encoded));
     if (!_isControl && _isTerminal(frame.type.wire)) {
       _peerEnded = true;
@@ -500,12 +527,13 @@ final class _MuxStream implements DuplexStream {
   Uint8List _take() {
     final frame = _inbound.removeFirst();
     _queued -= frame.length;
-    _duplex._release(frame.length);
+    _duplex._release(_charges.removeFirst());
     return frame;
   }
 
   void _drop() {
-    _duplex._release(_queued);
+    _duplex._release(_charges.fold(0, (sum, charge) => sum + charge));
+    _charges.clear();
     _queued = 0;
     _inbound.clear();
   }
@@ -527,4 +555,14 @@ final class _MuxStream implements DuplexStream {
 
   static bool _isTerminal(int type) =>
       type == FrameType.end.wire || type == FrameType.problem.wire;
+}
+
+/// The accounting of the session budget broke (a release of more than is held): a defect of this binding.
+final class _BudgetError extends Error {
+  _BudgetError(this.message);
+
+  final String message;
+
+  @override
+  String toString() => 'The session buffer budget: $message';
 }

@@ -137,6 +137,7 @@ final class SessionHarness {
     CredentialValidator? validator,
     OperationHandler? handler,
     bool withoutHandler = false,
+    int sessionBufferBytes = SessionLimits.sessionBufferedBytes,
     OperationCatalog? catalog,
     Duration idleTimeout = const Duration(
       seconds: SessionLimits.idleTimeoutSeconds,
@@ -156,6 +157,7 @@ final class SessionHarness {
       validator: validator,
       handler: handler,
       withoutHandler: withoutHandler,
+      sessionBufferBytes: sessionBufferBytes,
       catalog: catalog,
       idleTimeout: idleTimeout,
       keepAliveInterval: keepAliveInterval,
@@ -180,6 +182,7 @@ final class SessionHarness {
     CredentialValidator? validator,
     OperationHandler? handler,
     bool withoutHandler = false,
+    int sessionBufferBytes = SessionLimits.sessionBufferedBytes,
     OperationCatalog? catalog,
     Duration idleTimeout = const Duration(
       seconds: SessionLimits.idleTimeoutSeconds,
@@ -197,6 +200,7 @@ final class SessionHarness {
       holdAuthentication: holdAuthentication,
       onCredentialRefreshed: onCredentialRefreshed,
       onHostFault: onHostFault,
+      sessionBufferBytes: sessionBufferBytes,
       allowAnonymous: allowAnonymous,
       idleTimeout: idleTimeout,
       keepAliveInterval: keepAliveInterval,

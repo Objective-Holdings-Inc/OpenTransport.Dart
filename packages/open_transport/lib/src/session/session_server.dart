@@ -62,6 +62,11 @@ final class SessionServer {
   final List<DateTime> _refreshReceipts = [];
   final List<_LiveStream> _live = [];
 
+  /// The bytes the session holds to send, charged against the per-session budget (OT-SES-930).
+  late final _SessionBuffer _buffer = _SessionBuffer(
+    _options.sessionBufferBytes,
+  );
+
   /// The client channels that are open (OT-SES-612), by key: one per hub and session. A channel takes calls from the hub
   /// once its `END` was read (OT-SES-613).
   final Map<String, _ChannelBox> _channels = {};
@@ -218,13 +223,6 @@ final class SessionServer {
         payload!.length > SessionLimits.messagePayload) {
       return ClientPushResult.refused;
     }
-    // The call is kept as the frame that goes on the wire, so what the application hands over is not held or changed.
-    final frame = FrameBytes.encodePayload(FrameType.push, _transport.codec, (
-      take,
-    ) {
-      take(payload!);
-      return WireReason.none;
-    });
     // The writer of the value is the application's code: it can have called `endClientChannel` or `push` meanwhile.
     final box = _channels['$hub/client'];
     if (box == null || !box.takesCalls || _closing || _stopping) {
@@ -240,8 +238,23 @@ final class SessionServer {
       box.pulse();
       return ClientPushResult.closed;
     }
+    // The call is kept as the frame that goes on the wire, so what the application hands over is not held or changed. It is
+    // built before it is charged: a frame that cannot be built leaves nothing held.
+    final frame = FrameBytes.encodePayload(FrameType.push, _transport.codec, (
+      take,
+    ) {
+      take(payload!);
+      return WireReason.none;
+    });
+    // A queued call is charged its payload plus 64 bytes to the budget of the session, and the session closes `overloaded`
+    // when it would pass it (OT-SES-930, OT-SES-613).
+    final charge = payload!.length + SessionLimits.frameHoldOverhead;
+    if (!_buffer.tryHold(charge)) {
+      unawaited(_close(SessionCloseCode.overloaded));
+      return ClientPushResult.closed;
+    }
     box
-      ..pending.add(_ChannelNote(frame, payload!.length))
+      ..pending.add(_ChannelNote(frame, payload!.length, charge))
       ..calls = calls
       ..payloadBytes = bytes;
     if (calls == SessionLimits.clientChannelQueueCalls ||
@@ -376,7 +389,12 @@ final class SessionServer {
           !_stopping) {
         if (box.pending.isNotEmpty) {
           final note = box.pending.removeFirst();
-          await call.stream.write(note.frame);
+          try {
+            await call.stream.write(note.frame);
+          } finally {
+            // The frame is written, or the write ended: it is no longer held.
+            _buffer.release(note.charge);
+          }
           if (!box.stopped) {
             box
               ..calls -= 1
@@ -975,7 +993,8 @@ final class SessionServer {
           await _writeStreamProblem(stream, ProblemCodes.clientAlreadyOpen);
           return;
         }
-        box = _channels[descriptor.key] = _ChannelBox()..key = descriptor.key;
+        box = _channels[descriptor.key] = _ChannelBox(_buffer)
+          ..key = descriptor.key;
         channel = descriptor.key;
         // OT-SES-320: the client direction of a channel is `OPEN`, `END`; the handler runs once the `END` is read.
         final fault = await _channelFault(stream);
@@ -1442,6 +1461,10 @@ final class SessionServer {
 
 /// An open client channel: the queue of the calls the hub sent and what ended it (OT-SES-613).
 final class _ChannelBox {
+  _ChannelBox(this._buffer);
+
+  final _SessionBuffer _buffer;
+
   /// The key of the channel (the hub's `client` operation).
   String? key;
 
@@ -1502,6 +1525,9 @@ final class _ChannelBox {
     call = null;
     stream = null;
     deadlineTimer?.cancel();
+    for (final note in pending) {
+      _buffer.release(note.charge);
+    }
     pending.clear();
     calls = 0;
     payloadBytes = 0;
@@ -1509,12 +1535,43 @@ final class _ChannelBox {
   }
 }
 
-/// One queued call: the `PUSH` frame as it goes on the wire, and the size of its payload.
+/// One queued call: the `PUSH` frame as it goes on the wire, the size of its payload, and what it holds of the session budget.
 final class _ChannelNote {
-  _ChannelNote(this.frame, this.payloadBytes);
+  _ChannelNote(this.frame, this.payloadBytes, this.charge);
 
   final Uint8List frame;
   final int payloadBytes;
+
+  /// What the note holds of the per-session budget: its payload plus 64 bytes.
+  final int charge;
+}
+
+/// The per-session byte budget of OT-SES-930: what the session holds to send, against [limit].
+final class _SessionBuffer {
+  _SessionBuffer(this.limit);
+
+  final int limit;
+  int _held = 0;
+
+  /// Charges [bytes] when they fit under [limit]; false, and nothing charged, when they do not.
+  bool tryHold(int bytes) {
+    if (_held + bytes > limit) {
+      return false;
+    }
+    _held += bytes;
+    return true;
+  }
+
+  /// Returns [bytes] to the budget. More than what is held, or less than nothing, is a defect of the caller.
+  void release(int bytes) {
+    if (bytes < 0 || bytes > _held) {
+      // No `StateError`: the writers treat a `StateError` as a stream that closed and would hide the defect.
+      throw _BudgetError(
+        'released $bytes bytes of the session budget, $_held are held',
+      );
+    }
+    _held -= bytes;
+  }
 }
 
 final class _LiveStream {
@@ -1560,4 +1617,14 @@ final class _ServerMutex {
     _tail = current.future;
     return previous.then((_) => body()).whenComplete(current.complete);
   }
+}
+
+/// The accounting of the session budget broke (a release of more than is held): a defect of this library.
+final class _BudgetError extends Error {
+  _BudgetError(this.message);
+
+  final String message;
+
+  @override
+  String toString() => 'The session buffer budget: $message';
 }

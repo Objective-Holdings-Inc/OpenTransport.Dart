@@ -30,6 +30,7 @@ final class SessionOptions {
     this.refreshValidationDeadline = const Duration(
       seconds: SessionLimits.refreshValidationDeadlineSeconds,
     ),
+    this.sessionBufferBytes = SessionLimits.sessionBufferedBytes,
     this.refreshPolicy = DefaultRefreshPolicy.instance,
     this.allowAnonymous = false,
     this.onCredentialRefreshed,
@@ -69,6 +70,16 @@ final class SessionOptions {
   /// A value outside that range throws; the library does not cap it silently. When the deadline
   /// passes, the server resets the stream `internal-error` and writes no `PROBLEM`.
   final Duration rejudgeDeadline;
+
+  /// The per-session byte budget of OT-SES-930 and section 12, default 16 MiB, in bytes. A server may lower it and never
+  /// raise it: a value below one or above 16 MiB throws, and the library does not cap it silently. What this server
+  /// charges to it is each call that the hub of a client channel has queued with `SessionServer.push` (OT-SES-613): its
+  /// payload plus 64 bytes, from the moment it is queued until the transport has taken it. A session that would pass the
+  /// budget closes `overloaded`; so a budget below the charge of one call (its payload plus 64 bytes, so any value below 65)
+  /// closes the session at the first `push`: the server does that to itself, and the handshake and the control stream are
+  /// not charged. The queues of all the hubs of the session share it. Only a server uses the option; a
+  /// client holds 16 MiB (the WebSocket client charges every frame it holds its payload plus 64 bytes).
+  final int sessionBufferBytes;
 
   /// The deadline of OT-SES-261 for the credential validation of one `REFRESH` (check 2 of
   /// OT-SES-252) and the refresh policy (check 5), counted from the start of the validation,
@@ -183,6 +194,14 @@ final class SessionOptions {
         rejudgeDeadline,
         'rejudgeDeadline',
         'rejudgeDeadline is greater than zero and at most 30 seconds (OT-SES-259).',
+      );
+    }
+    if (sessionBufferBytes < 1 ||
+        sessionBufferBytes > SessionLimits.sessionBufferedBytes) {
+      throw ArgumentError.value(
+        sessionBufferBytes,
+        'sessionBufferBytes',
+        'sessionBufferBytes is at least one byte and at most 16 MiB (OT-SES-930).',
       );
     }
     if (refreshValidationDeadline <= Duration.zero ||

@@ -430,6 +430,28 @@ void main() {
   });
 
   group('OT-SES-930: buffers', () {
+    test('every frame held is charged its payload plus 64 bytes: frames of one byte close the session overloaded far below 16 MiB of payload (OT-SES-930)', () async {
+      await _handshake(port, duplex);
+      final stream = await duplex.openStream();
+      await stream.write(_openBytes());
+      await port.next();
+      // 16 MiB of payload would be 16 million frames of one byte; each held frame also costs 64 bytes, so about 250,000 are
+      // enough. A frame of the stream's own cap does not matter here: the budget of the session is what runs out.
+      final frame = _frame(FrameType.message, Uint8List(1));
+      var delivered = 0;
+      while (duplex.closeCode == null && delivered < 400000) {
+        port.deliverFrame(1, frame);
+        delivered++;
+        // One turn of the microtask queue: the port hands the frame to the session before the next one is delivered.
+        await Future<void>.value();
+      }
+      await _pump();
+      expect(duplex.closeCode, SessionCloseCode.overloaded);
+      // A held frame of one byte is charged 1 + 64 = 65 bytes: 258,111 of them are 16,777,215 bytes, and the next one passes the
+      // 16 MiB of the budget.
+      expect(delivered, 16 * 1024 * 1024 ~/ 65 + 1);
+    });
+
     test('a stream past the message limit is reset overloaded', () async {
       await _handshake(port, duplex);
       final stream = await duplex.openStream();
@@ -474,15 +496,26 @@ void main() {
       expect(port.closes, [(4007, 'overloaded')]);
     });
 
-    test('a session past 16 MiB buffered closes overloaded', () async {
+    test('a session past 16 MiB buffered closes overloaded: four frames of payload 4 MiB - 64 are within it, and a fifth frame of one byte passes it', () async {
       await _handshake(port, duplex);
       final big = Uint8List(SessionLimits.messagePayload - 64);
+      // Five streams are opened first: a frame that the session sends is held and charged too.
       for (var id = 1; id <= 5; id++) {
         final stream = await duplex.openStream();
         await stream.write(_openBytes());
         await port.next();
-        port.deliverFrame(id, _frame(FrameType.message, big));
       }
+      for (var id = 1; id <= 4; id++) {
+        port.deliverFrame(id, _frame(FrameType.message, big));
+        await _pump();
+        expect(
+          duplex.closeCode,
+          isNull,
+          reason: 'frame $id is within the budget',
+        );
+      }
+      // 16 MiB are held, exactly: a frame of one byte (65 bytes) passes the budget.
+      port.deliverFrame(5, _frame(FrameType.message, Uint8List(1)));
       await duplex.whenClosed;
       expect(duplex.closeCode, SessionCloseCode.overloaded);
     });
@@ -674,18 +707,31 @@ void main() {
       expect((await _read(stream)).payload.length, big.length);
     });
 
-    test('bytes queued to send count toward the session budget', () async {
+    test('bytes queued to send count toward the session budget: four writes of payload 4 MiB - 64 (plus 64) fill it, a fifth of one byte is refused', () async {
       await _handshake(port, duplex);
       port.stall = Completer<void>();
       final big = Uint8List(SessionLimits.messagePayload - 64);
       final writes = <Future<void>>[];
-      for (var i = 0; i < 5; i++) {
+      for (var i = 0; i < 4; i++) {
         final stream = await duplex.openStream();
         writes.add(
           stream.write(FrameBytes.encode(SessionFrame(FrameType.message, big))),
         );
+        await _pump();
+        expect(
+          duplex.closeCode,
+          isNull,
+          reason: 'write $i is within the budget',
+        );
       }
-      final refused = expectLater(writes.removeLast(), throwsStateError);
+      // 16 MiB are held, exactly: a frame of one byte (65 bytes) passes the budget.
+      final stream = await duplex.openStream();
+      final refused = expectLater(
+        stream.write(
+          FrameBytes.encode(SessionFrame(FrameType.message, Uint8List(1))),
+        ),
+        throwsStateError,
+      );
       await _pump();
       expect(duplex.closeCode, SessionCloseCode.overloaded);
       await refused;
