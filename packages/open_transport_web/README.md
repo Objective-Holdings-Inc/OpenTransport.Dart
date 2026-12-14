@@ -65,18 +65,24 @@ silent defaults.
 
 The tests are in the repository (<https://github.com/Objective-Holdings-Inc/OpenTransport.Dart>), not in the pub.dev archive.
 
-The live Chrome test does not build the server. Build the Notes sample in
-[OpenTransport.NET](https://github.com/Objective-Holdings-Inc/OpenTransport.NET) (`--serve`), then inject `OT_BASE_ADDRESS` and
-`OT_CERT_SHA256`. Notes allows Origin `https://app.example` only. A `dart test
--p chrome` page originates from the test server, and the browser will not send
-another Origin, so that host 403s the CONNECT. The test skips and names this
-when the injected address is missing or the page origin is not allowed.
+The live Chrome test does not build the server. Build the Notes sample of
+[OpenTransport.NET](https://github.com/Objective-Holdings-Inc/OpenTransport.NET) at `4731fd5` or later (an older sample refuses
+`--allow-origin`, and the only symptom is a host that closes its output): `dotnet publish
+samples/Notes/OpenTransport.Samples.Notes.csproj -c Release -o <dir>`. A page served by `dart test -p chrome` sends its own
+origin (a loopback port the runner picks), and the host allows exact origins only, so the page starts the host
+itself: `test/live_host.dart` runs on the VM side of the test (`spawnHybridUri`), receives `window.location.origin`, starts
+`dotnet <OT_NOTES_HOST> --serve --allow-origin <that origin>`, and hands the page the address and the certificate hash it prints
+(`dart test` has no `--dart-define`). The page sends `stop` when it is done, which closes the stdin of the host and ends it; the
+page checks that it exited with 0. The page skips, naming why, when there is no `dotnet`, no dll or no WebTransport in the
+browser.
 
-Without `OT_BROWSER_LIVE=1` the VM driver skips and names the command. With the
-variable set, a missing `dotnet`, dll, or Chrome fails the driver.
+Without `OT_BROWSER_LIVE=1` the VM driver skips and names the command. With the variable set, a missing `dotnet` or dll fails the
+driver, which runs the Chrome test with the JSON reporter and fails unless exactly that test ran and passed (a skipped run is no
+live run). Chrome is found by `package:test`: `CHROME_EXECUTABLE`, or `google-chrome` on the path.
 
 ```text
-OT_BROWSER_LIVE=1 OT_NOTES_HOST=<OpenTransport.Samples.Notes.dll> \
+cd packages/open_transport_web
+OT_BROWSER_LIVE=1 OT_NOTES_HOST=<dir>/OpenTransport.Samples.Notes.dll \
   dart test test/live_driver_test.dart
 ```
 

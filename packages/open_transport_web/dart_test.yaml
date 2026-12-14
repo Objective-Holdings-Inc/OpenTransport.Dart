@@ -1,5 +1,6 @@
-# live/chrome tests handshake a real browser WebTransport. They skip unless
-# OT_BASE_ADDRESS is injected (dart-define on Chrome, process env on the VM driver).
+# live/chrome tests handshake a real browser WebTransport against the Notes sample of OpenTransport.NET. They run through
+# test/live_driver_test.dart (OT_BROWSER_LIVE=1 and OT_NOTES_HOST=<the published dll>); the page starts the host from the VM
+# side (test/live_host.dart) and skips, naming why, when there is no dotnet or no dll.
 tags:
   live:
   chrome:
