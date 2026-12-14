@@ -178,6 +178,9 @@ final class _MemoryStream implements DuplexStream {
   StreamResetCode? get peerReset => _peerReset;
 
   @override
+  StreamResetCode? get refusal => null;
+
+  @override
   Future<StreamResetCode> get whenPeerReset => _peerResetSignal.future;
 
   @override

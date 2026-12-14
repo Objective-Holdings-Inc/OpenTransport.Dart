@@ -123,7 +123,11 @@ final class _JsStream implements BrowserBidiStream {
       if (code != null) {
         return BrowserReadResult.reset(code);
       }
-      return const BrowserReadResult.end();
+      if (_isTransportError(error)) {
+        // The transport ended the stream or the session with no code of the peer: the stream is over.
+        return const BrowserReadResult.end();
+      }
+      rethrow;
     }
   }
 
@@ -134,12 +138,29 @@ final class _JsStream implements BrowserBidiStream {
 
   @override
   Future<void> cancelReader({int? streamErrorCode}) async {
-    await _reader.cancel(_reset(streamErrorCode)).toDart;
+    try {
+      await _reader.cancel(_reset(streamErrorCode)).toDart;
+    } on Object catch (error) {
+      // A readable side that the transport already errored (the peer's reset, the end of the session) rejects its
+      // cancellation with that error (WHATWG Streams, ReadableStreamCancel): the side is gone, which is what the caller
+      // asked for. Any other failure is not that case.
+      if (!_isTransportError(error)) {
+        rethrow;
+      }
+    }
   }
 
   @override
   Future<void> abortWriter(int streamErrorCode) async {
-    await _writer.abort(_reset(streamErrorCode)).toDart;
+    try {
+      await _writer.abort(_reset(streamErrorCode)).toDart;
+    } on Object catch (error) {
+      // A writable side that the transport is already erroring rejects its abort with that error (WHATWG Streams,
+      // WritableStreamAbort): the side is gone, which is what the caller asked for. Any other failure is not that case.
+      if (!_isTransportError(error)) {
+        rethrow;
+      }
+    }
   }
 }
 
@@ -188,6 +209,25 @@ Uint8List? _bytes(JSAny? value) {
     return (value as JSArrayBuffer).toDart.asUint8List();
   }
   return null;
+}
+
+/// Whether [error] is how the transport ended a stream or the session: a `WebTransportError` (the peer's reset, a connection
+/// error), or the `AbortError` with which closing the session errors its streams (the WebTransport specification, cleanup
+/// of the transport).
+bool _isTransportError(Object error) {
+  final JSAny any;
+  try {
+    any = error as JSAny;
+  } on Object {
+    return false;
+  }
+  if (any.isA<web.WebTransportError>()) {
+    return true;
+  }
+  if (!any.isA<web.DOMException>()) {
+    return false;
+  }
+  return (any as web.DOMException).name == 'AbortError';
 }
 
 int? _streamErrorCode(Object error) {

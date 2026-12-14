@@ -30,6 +30,9 @@ final class FakeBrowser implements BrowserTransport {
   BrowserCloseInfo? _closeInfo;
   var holdReady = false;
   var holdCreate = false;
+
+  /// The [FakeStream.cancelReaderError] of the streams created from now on.
+  Error? nextCancelReaderError;
   String? selectedProtocol;
 
   @override
@@ -59,7 +62,7 @@ final class FakeBrowser implements BrowserTransport {
       createHeld = Completer<void>();
       await createHeld!.future;
     }
-    final stream = FakeStream();
+    final stream = FakeStream()..cancelReaderError = nextCancelReaderError;
     created.add(stream);
     return stream;
   }
@@ -151,8 +154,15 @@ final class FakeStream implements BrowserBidiStream {
     return write.future;
   }
 
+  /// When set, [readChunk] fails with it: a failure that is not the transport having ended the stream.
+  Error? readError;
+
   @override
   Future<BrowserReadResult> readChunk() {
+    final failure = readError;
+    if (failure != null) {
+      return Future<BrowserReadResult>.error(failure);
+    }
     if (inbound.isNotEmpty) {
       return Future<BrowserReadResult>.value(inbound.removeAt(0));
     }
@@ -166,6 +176,10 @@ final class FakeStream implements BrowserBidiStream {
     writerFinished = true;
   }
 
+  /// When set, [cancelReader] throws it after it ended a pending read: a failure that is not the transport having ended
+  /// the reader.
+  Error? cancelReaderError;
+
   @override
   Future<void> cancelReader({int? streamErrorCode}) async {
     readerCancelled = true;
@@ -174,11 +188,22 @@ final class FakeStream implements BrowserBidiStream {
     if (read != null && !read.isCompleted) {
       read.complete(const BrowserReadResult.end());
     }
+    final failure = cancelReaderError;
+    if (failure != null) {
+      throw failure;
+    }
   }
+
+  /// When set, [abortWriter] throws it: a failure that is not the transport having ended the writer.
+  Error? abortWriterError;
 
   @override
   Future<void> abortWriter(int streamErrorCode) async {
     writerAbortCode = streamErrorCode;
+    final failure = abortWriterError;
+    if (failure != null) {
+      throw failure;
+    }
     final write = _write;
     if (write != null && !write.isCompleted) {
       write.complete();

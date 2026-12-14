@@ -2,6 +2,7 @@
 
 ## 0.1.0
 
+- A stream that the binding refused itself (a FIN in the middle of a frame, a buffer over its cap) is reset and freed in one step, as a reset of the caller is, and a read after that ends at once without a native call (issue 115, the security re-read of issue 98): the call layer that reads a refusal resets nothing, so the handle of every such stream was held until the session closed or the collector ran, and a hostile server could cause it once per call. A refusal is not recorded for a stream that the session already released. New test: a fake core, a refusal frees the handle once, its reset carries the code, a later read ends, and the reset of the call layer is the same reset.
 - A stream whose two directions ended frees its native handle (OT-SES-333, OT-SES-951), where it was freed only by a `reset`
   or, much later, by the finalizer after a collection: a session that carries many calls held one handle for each until the
   collector ran. The peer's direction ends with its terminal frame and its FIN, with nothing left buffered, and ours with
@@ -21,6 +22,7 @@
   The slot of a finished call was balanced in the Dart server already; the .NET server released neither its streams nor their
   credit before OpenTransport.NET#205.
 
+- `refusal` of the stream (`DuplexStream`, issue 98 review): the code of a frame the binding refused itself (too large, a stream that ends in the middle of a frame); `peerReset` is the peer's reset only (it also reported those refusals).
 - The tests that wait for the garbage collector no longer stop the VM service of the test process (`collect_garbage.dart`): the
   service belongs to the process, in which `dart test` runs every test file, so a file that stopped it took it from another
   file that waited on a collection and that test failed (issue 104).

@@ -7,6 +7,8 @@ import 'dart:typed_data';
 import 'package:open_transport/session.dart';
 import 'package:test/test.dart';
 
+import 'support/forwarding_session.dart';
+
 void main() {
   test('a clean finish is not a peer reset and is not a refusal', () async {
     final pair = MemoryDuplexPair();
@@ -65,4 +67,31 @@ void main() {
       expect(server.peerReset, StreamResetCode.tooLarge);
     },
   );
+
+  test('a stream that its binding refused is a refusal for the reader, not a clean finish and not a peer reset (issue 98)', () async {
+    final pair = MemoryDuplexPair();
+    final client = await pair.client.openStream();
+    await pair.server.acceptStreams().first;
+    final refused = _RefusedStream(client, StreamResetCode.tooLarge);
+    final read = await SessionFrames.read(
+      refused,
+      SessionTransportKind.webTransport,
+    );
+    expect(read.refused, isTrue);
+    expect(read.peerReset, isNull);
+    expect(read.frame, isNull);
+  });
+}
+
+/// A stream whose read ended null after its binding refused a frame with the given code.
+final class _RefusedStream extends ForwardingDuplexStream {
+  _RefusedStream(super.inner, this._code);
+
+  final StreamResetCode _code;
+
+  @override
+  Future<Uint8List?> read() async => null;
+
+  @override
+  StreamResetCode? get refusal => _code;
 }

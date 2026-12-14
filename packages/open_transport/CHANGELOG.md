@@ -2,6 +2,12 @@
 
 ## 0.2.0
 
+- `DuplexStream.refusal` (issue 98 review): the code with which a binding reset the stream after it refused a frame itself (too large, held
+  past a limit, a stream that ends in the middle of a frame, a frame after the peer's `END`); never the peer's reset, and `peerReset` is
+  the peer's reset only. `SessionFrames.read` reports a stream that its binding refused as `refused`, so every generated client throws
+  `frame-error` for it, as it does for a frame the codec refuses; a binding's own refusal was a clean finish (`missing-end`) on the
+  WebSocket and a peer reset on native and in the browser. A third-party implementation of `DuplexStream` has to add the getter (null
+  when it never refuses a frame itself).
 - The client channel host (issue 97, OT-SES-611, OT-SES-613): `OperationDescriptor.hubKey` names the hub of a `push` operation and of
   a client channel (as NET's `HubKey` does). `SessionServer.push(operationKey, write)` queues one
   server-to-client call on the open client channel of its hub and returns `ClientPushResult` (`queued`, `refused`:

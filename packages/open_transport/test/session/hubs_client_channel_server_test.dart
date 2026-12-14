@@ -7,6 +7,7 @@ import 'dart:typed_data';
 import 'package:open_transport/session.dart';
 import 'package:test/test.dart';
 
+import 'support/forwarding_session.dart';
 import 'support/harness.dart';
 
 /// The scenarios of `conformance/scenarios/hubs.json` whose subject is the server and that are about the client
@@ -104,6 +105,30 @@ void main() {
           FrameType.push,
           reason: 'no 409: the channel is free',
         );
+        expect(handler.entries, 2);
+      });
+
+      test('a channel that its binding refused after the END ends the call and frees the channel, so the reopen is served and a push is closed (OT-SES-330, 612) (issue 98)', () async {
+        late _RefusableSession wrapped;
+        final handler = _ChannelServer(hold: true);
+        final harness = SessionHarness.create(
+          transport: transport,
+          handler: handler,
+          wrapServer: (server) => wrapped = _RefusableSession(server),
+        );
+        harness.server.start();
+        addTearDown(harness.dispose);
+        addTearDown(handler.release);
+        await harness.handshake();
+        final first = await harness.openOperation('v1/items/client');
+        await harness.writeEnd(first);
+        await handler.entered.future.timeout(const Duration(seconds: 2));
+        // The binding refuses the stream after the END: its read ends null with a refusal, not a peer reset.
+        wrapped.refuseChannels();
+        await handler.ended.future.timeout(const Duration(seconds: 2));
+        final second = await harness.openOperation('v1/items/client');
+        await harness.writeEnd(second);
+        expect((await harness.readStream(second))?.type, FrameType.push);
         expect(handler.entries, 2);
       });
 
@@ -396,4 +421,56 @@ final class _ChannelServer implements OperationHandler {
     await operation.writePush(push, payload!);
     await operation.writeEnd();
   }
+}
+
+/// A server-side session whose accepted streams can be made to end their read null with a [DuplexStream.refusal], as a
+/// binding does that refuses a frame of the stream.
+final class _RefusableSession extends ForwardingDuplexSession {
+  _RefusableSession(super.inner);
+
+  final List<_RefusableStream> _streams = [];
+
+  @override
+  Stream<DuplexStream> acceptStreams() => inner.acceptStreams().map((stream) {
+    final wrapped = _RefusableStream(stream);
+    _streams.add(wrapped);
+    return wrapped;
+  });
+
+  /// Makes the pending and the next reads of every accepted stream end null with the refusal `frame-error`.
+  void refuseChannels() {
+    for (final stream in _streams) {
+      stream.refuse();
+    }
+  }
+}
+
+final class _RefusableStream extends ForwardingDuplexStream {
+  _RefusableStream(super.inner);
+
+  StreamResetCode? _refusal;
+  final Completer<void> _refused = Completer<void>();
+
+  void refuse() {
+    _refusal = StreamResetCode.frameError;
+    if (!_refused.isCompleted) {
+      _refused.complete();
+    }
+  }
+
+  @override
+  StreamResetCode? get refusal => _refusal;
+
+  @override
+  Future<Uint8List?> read() async {
+    final winner = await Future.any<Object?>([
+      super.read(),
+      _refused.future.then<Object?>((_) => const _Refused()),
+    ]);
+    return winner is _Refused ? null : winner as Uint8List?;
+  }
+}
+
+final class _Refused {
+  const _Refused();
 }

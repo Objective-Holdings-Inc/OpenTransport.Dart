@@ -58,6 +58,7 @@ silent defaults.
 | Stream reset (OT-SES-500) | `WritableStream.abort` / `ReadableStream.cancel` with `WebTransportError.streamErrorCode` (0–255) | `reset` aborts the writer and cancels the reader with the application code. `finish` is send-FIN only, so a later read can still complete. |
 | `cancelRead` of one in-flight chunk | `ReadableStreamDefaultReader.read` cannot be aborted by itself | Completes the Dart waiter with null and keeps the stream. Bytes that arrive afterward stay in the frame buffer for the next `read`. |
 | Dropped Dart session | No `NativeFinalizer` on JS objects | `dart:core` `Finalizer` calls `WebTransport.close` with no session code (`going-away`). Package C owns native FFI finalizers. `close` is still required; GC is a last resort. |
+| A close the binding starts itself | The session closes a datagram, a server-opened stream or a refused control frame start (`protocol-violation`) | There is no caller to tell, so a stream whose teardown fails with something other than a `WebTransportError` or an `AbortError` makes an uncaught error of the zone: loud in the console, never swallowed (issue 118, accepted by the owner). The `close` an application calls reports the failure to it. |
 | Safari | No `WebTransport` in the page | `connectBrowserSession` throws. The WebSocket fallback is `package:open_transport_websocket` (it has a browser port). |
 
 ## Conformance

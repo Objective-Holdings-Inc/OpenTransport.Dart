@@ -220,7 +220,7 @@ final class _WebSocketDuplex implements DuplexSession {
       final id = SessionVarint.tryRead(bytes, 0);
       final stream = id.reason == FrameReason.none ? _streams[id.value] : null;
       if (stream != null && !stream._isControl) {
-        unawaited(stream.reset(StreamResetCode.tooLarge));
+        unawaited(stream._refuse(StreamResetCode.tooLarge));
         return;
       }
     }
@@ -268,6 +268,7 @@ final class _MuxStream implements DuplexStream {
   int _queued = 0;
   Completer<Uint8List?>? _waiter;
   StreamResetCode? _peerReset;
+  StreamResetCode? _refusal;
   final Completer<StreamResetCode> _peerResetSignal =
       Completer<StreamResetCode>();
   bool _localEnded = false;
@@ -279,6 +280,18 @@ final class _MuxStream implements DuplexStream {
 
   @override
   StreamResetCode? get peerReset => _peerReset;
+
+  @override
+  StreamResetCode? get refusal => _refusal;
+
+  /// This binding refuses a frame of the stream: it resets the stream and keeps the code as the [refusal].
+  Future<void> _refuse(StreamResetCode code) {
+    if (_resetSent || _abandoned || _peerReset != null) {
+      return Future<void>.value();
+    }
+    _refusal ??= code;
+    return reset(code);
+  }
 
   @override
   Future<StreamResetCode> get whenPeerReset => _peerResetSignal.future;
@@ -432,7 +445,7 @@ final class _MuxStream implements DuplexStream {
     }
     if (_peerEnded) {
       // A frame after the peer's terminal frame on this direction.
-      unawaited(reset(StreamResetCode.frameError));
+      unawaited(_refuse(StreamResetCode.frameError));
       return;
     }
     final cap = _isControl
@@ -443,7 +456,7 @@ final class _MuxStream implements DuplexStream {
       if (_isControl) {
         unawaited(_duplex.close(SessionCloseCode.overloaded));
       } else {
-        unawaited(reset(StreamResetCode.overloaded));
+        unawaited(_refuse(StreamResetCode.overloaded));
       }
       return;
     }

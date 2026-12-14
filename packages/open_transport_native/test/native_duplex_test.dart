@@ -74,6 +74,93 @@ void main() {
     expect(seen, StreamResetCode.tooLarge);
   });
 
+  test('a peer reset is no refusal of the binding (issue 98)', () async {
+    final session = await _open(fake);
+    final read = session.control.read();
+    fake.completeRead(const NativeReply(NativeStatus.reset, 2, null));
+    expect(await read, isNull);
+    expect(session.control.peerReset, StreamResetCode.frameError);
+    expect(session.control.refusal, isNull);
+  });
+
+  test('a stream that ends in the middle of a frame is a refusal of the binding, not a peer reset (issue 98)', () async {
+    final session = await _open(fake);
+    final stream = await _openStream(session, fake, 21);
+    StreamResetCode? seen;
+    unawaited(stream.whenPeerReset.then((code) => seen = code));
+    final read = stream.read();
+    await _flush();
+    // A type byte and no length, then the end of the stream: the binding resets the stream `frame-error`.
+    fake.completeRead(
+      NativeReply(NativeStatus.ok, 0, Uint8List.fromList(const [0x11])),
+    );
+    await _flush();
+    fake.completeRead(const NativeReply(NativeStatus.end, 0, null));
+    await _flush();
+    fake.completeReset(const NativeReply(NativeStatus.ok, 0, null));
+    expect(await read, isNull);
+    await _flush();
+    expect(fake.resetArgs.last, (21, StreamResetCode.frameError.wire));
+    expect(stream.refusal, StreamResetCode.frameError);
+    expect(stream.peerReset, isNull);
+    expect(seen, isNull);
+    expect(
+      (await SessionFrames.read(
+        stream,
+        SessionTransportKind.webTransport,
+      )).refused,
+      isTrue,
+    );
+  });
+
+  test('a stream that the binding refused is freed with its reset, once, and a later read ends at once (issue 115)', () async {
+    final session = await _open(fake);
+    final stream = await _openStream(session, fake, 21);
+    final read = stream.read();
+    await _flush();
+    fake.completeRead(
+      NativeReply(NativeStatus.ok, 0, Uint8List.fromList(const [0x11])),
+    );
+    await _flush();
+    fake.completeRead(const NativeReply(NativeStatus.end, 0, null));
+    await _flush();
+    expect(fake.freed, isEmpty, reason: 'the reset is not answered yet');
+    fake.completeReset(const NativeReply(NativeStatus.ok, 0, null));
+    expect(await read, isNull);
+    await _flush();
+    expect(fake.resetArgs, [(21, StreamResetCode.frameError.wire)]);
+    expect(fake.freed, [21], reason: 'the refusal frees the handle');
+    expect(stream.refusal, StreamResetCode.frameError);
+    // The stream is gone in the core: the reader of a later read learns the end and nothing reaches the core.
+    expect(await stream.read(), isNull);
+    expect(fake.freed, [21]);
+    // The call layer resets a refused stream it learns of: that is the same reset, not another one.
+    await stream.reset(StreamResetCode.frameError);
+    expect(fake.resetArgs, [(21, StreamResetCode.frameError.wire)]);
+    expect(fake.freed, [21]);
+  });
+
+  test('a stream that the caller reset is no refusal of the binding, and is reset once (issue 98)', () async {
+    final session = await _open(fake);
+    final stream = await _openStream(session, fake, 21);
+    final read = stream.read();
+    await _flush();
+    fake.completeRead(
+      NativeReply(NativeStatus.ok, 0, Uint8List.fromList(const [0x11])),
+    );
+    await _flush();
+    final resetting = stream.reset(StreamResetCode.cancel);
+    await _flush();
+    fake.completeRead(const NativeReply(NativeStatus.end, 0, null));
+    await _flush();
+    fake.completeReset(const NativeReply(NativeStatus.ok, 0, null));
+    await resetting;
+    expect(await read, isNull);
+    expect(stream.refusal, isNull);
+    expect(stream.peerReset, isNull);
+    expect(fake.resetArgs, [(21, StreamResetCode.cancel.wire)]);
+  });
+
   test('an unmapped reset code is internal-error', () async {
     final session = await _open(fake);
     final read = session.control.read();
@@ -409,7 +496,7 @@ void main() {
       },
     );
 
-    test('a partial frame and the FIN: the violation is reset with frame-error, on a handle that is still live', () async {
+    test('a partial frame and the FIN: the violation is reset with frame-error, and the reset frees the handle (issue 115)', () async {
       final session = await _open(fake);
       final stream = await _openStream(session, fake, 21);
       await stream.finish();
@@ -424,7 +511,7 @@ void main() {
       expect(fake.resetArgs, [(21, StreamResetCode.frameError.wire)]);
       fake.completeReset(const NativeReply(NativeStatus.ok, 0, null));
       expect(await reading, isNull);
-      expect(fake.freed, isEmpty);
+      expect(fake.freed, [21]);
     });
 
     test('a reset that the background read of the FIN meets is the reset of the peer', () async {

@@ -2,6 +2,7 @@
 library;
 
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:open_transport/session.dart';
 import 'package:open_transport_web/open_transport_web.dart';
@@ -50,6 +51,187 @@ void main() {
     expect(await resetRead, isNull);
     await _flush();
     expect(seen, StreamResetCode.frameError);
+  });
+
+  test('a reset that the caller asked for is not kept as peerReset, and whenPeerReset stays pending (issue 98)', () async {
+    final session = await openFake(fake);
+    final stream = await session.openStream();
+    var completed = false;
+    unawaited(stream.whenPeerReset.then((_) => completed = true));
+    await stream.reset(StreamResetCode.cancel);
+    await _flush();
+    expect(stream.peerReset, isNull);
+    expect(completed, isFalse);
+  });
+
+  test('a stream that ends in the middle of a frame is a refusal of the binding, not a peer reset (issue 98)', () async {
+    final session = await openFake(fake);
+    final stream = await session.openStream();
+    final refusing = fake.created.last;
+    var completed = false;
+    unawaited(stream.whenPeerReset.then((_) => completed = true));
+    final read = stream.read();
+    // The stream ends in the middle of a frame (a type byte, no length): the binding resets it `frame-error`.
+    refusing
+      ..completeRead(BrowserReadResult.data(Uint8List.fromList(const [0x11])))
+      ..completeRead(const BrowserReadResult.end());
+    expect(await read, isNull);
+    await _flush();
+    expect(stream.refusal, StreamResetCode.frameError);
+    expect(stream.peerReset, isNull);
+    expect(completed, isFalse);
+    expect(
+      (await SessionFrames.read(
+        stream,
+        SessionTransportKind.webTransport,
+      )).refused,
+      isTrue,
+    );
+  });
+
+  test('a stream that the caller reset is no refusal, whatever the pending read meets (issue 98)', () async {
+    final session = await openFake(fake);
+    final stream = await session.openStream();
+    final reading = fake.created.last;
+    final read = stream.read();
+    reading.completeRead(
+      BrowserReadResult.data(Uint8List.fromList(const [0x11])),
+    );
+    await _flush();
+    await stream.reset(StreamResetCode.cancel);
+    expect(await read, isNull);
+    await _flush();
+    expect(stream.refusal, isNull, reason: 'the reset was the caller\'s');
+    expect(stream.peerReset, isNull);
+  });
+
+  test('a failure of the abort that is not the transport having ended the writer reaches the caller (issue 98)', () async {
+    final session = await openFake(fake);
+    final stream = await session.openStream();
+    fake.created.last.abortWriterError = StateError('the writer failed');
+    await expectLater(stream.reset(StreamResetCode.cancel), throwsStateError);
+  });
+
+  test('a reset whose abort and cancel both fail reports both failures, and a single failure is itself (issue 98)', () async {
+    final session = await openFake(fake);
+    final both = await session.openStream();
+    fake.created.last
+      ..abortWriterError = StateError('the writer failed')
+      ..cancelReaderError = StateError('the reader failed');
+    await expectLater(
+      both.reset(StreamResetCode.cancel),
+      throwsA(
+        isA<ParallelWaitError<Object?, Object?>>().having(
+          (e) => (e.errors! as List<Object?>)
+              .whereType<AsyncError>()
+              .map((a) => (a.error as StateError).message)
+              .toList(),
+          'the messages',
+          ['the writer failed', 'the reader failed'],
+        ),
+      ),
+    );
+    final single = await session.openStream();
+    fake.created.last.cancelReaderError = StateError('the reader failed');
+    await expectLater(
+      single.reset(StreamResetCode.cancel),
+      throwsA(
+        isA<StateError>().having(
+          (e) => e.message,
+          'message',
+          'the reader failed',
+        ),
+      ),
+    );
+    expect(fake.created.last.writerAbortCode, StreamResetCode.cancel.wire);
+  });
+
+  test('a stream opened as the session closes is still aborted when the cancel of its reader fails (issue 98)', () async {
+    final session = await openFake(fake);
+    fake.holdCreate = true;
+    final opening = session.openStream();
+    await _flush();
+    await session.close(SessionCloseCode.done);
+    fake
+      ..holdCreate = false
+      ..nextCancelReaderError = StateError('the reader failed')
+      ..createHeld!.complete();
+    await expectLater(
+      opening,
+      throwsA(
+        isA<StateError>().having(
+          (e) => e.message,
+          'message',
+          'the reader failed',
+        ),
+      ),
+    );
+    // The writer of the stream that the closed session cannot use is aborted, whatever the reader did.
+    expect(fake.created.last.writerAbortCode, StreamResetCode.refused.wire);
+  });
+
+  test('a read that fails with something that is not the transport ending reaches the reader, it does not hang (issue 98)', () async {
+    final session = await openFake(fake);
+    final stream = await session.openStream();
+    fake.created.last.readError = StateError('the reader broke');
+    await expectLater(
+      stream.read().timeout(const Duration(seconds: 5)),
+      throwsA(
+        isA<StateError>().having(
+          (e) => e.message,
+          'message',
+          'the reader broke',
+        ),
+      ),
+    );
+  });
+
+  test('close reports the failure of a stream that cannot tear down as itself, two as both, and still closes the session (issue 98)', () async {
+    final session = await openFake(fake);
+    await session.openStream();
+    fake.created.last.cancelReaderError = StateError('the reader failed');
+    await expectLater(
+      session.close(SessionCloseCode.done),
+      throwsA(
+        isA<StateError>().having(
+          (e) => e.message,
+          'message',
+          'the reader failed',
+        ),
+      ),
+    );
+    expect(session.closeCode, SessionCloseCode.done);
+    expect(fake.closes.single.$1, SessionCloseCode.done.wire);
+
+    final second = FakeBrowser()..selectedProtocol = ProtocolTokens.messagePack;
+    final other = await openFake(second);
+    await other.openStream();
+    second.created.first.cancelReaderError = StateError('the control failed');
+    second.created.last.cancelReaderError = StateError('the stream failed');
+    await expectLater(
+      other.close(SessionCloseCode.done),
+      throwsA(
+        isA<ParallelWaitError<Object?, Object?>>().having(
+          (e) => (e.errors! as List<Object?>)
+              .whereType<AsyncError>()
+              .map((a) => (a.error as StateError).message)
+              .toList(),
+          'the messages',
+          ['the control failed', 'the stream failed'],
+        ),
+      ),
+    );
+    expect(other.closeCode, SessionCloseCode.done);
+  });
+
+  test('a stream that a peer resets has no refusal (issue 98)', () async {
+    final session = await openFake(fake);
+    final stream = await session.openStream();
+    final read = stream.read();
+    fake.created.last.completeRead(const BrowserReadResult.reset(2));
+    expect(await read, isNull);
+    expect(stream.peerReset, StreamResetCode.frameError);
+    expect(stream.refusal, isNull);
   });
 }
 

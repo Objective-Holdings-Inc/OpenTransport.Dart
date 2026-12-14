@@ -324,6 +324,9 @@ final class _GatedStream implements DuplexStream {
   StreamResetCode? get peerReset => _inner.peerReset;
 
   @override
+  StreamResetCode? get refusal => _inner.refusal;
+
+  @override
   Future<StreamResetCode> get whenPeerReset => _inner.whenPeerReset;
 
   @override
@@ -346,7 +349,7 @@ final class _GatedStream implements DuplexStream {
     final raw = await _inner.read();
     // The client's direction ended with a frame that is exactly `END`, or with a FIN.
     if (raw == null) {
-      if (_inner.peerReset == null) {
+      if (_inner.peerReset == null && _inner.refusal == null) {
         _owner._clientEnded = true;
       }
     } else if (_owner._isEnd(raw)) {

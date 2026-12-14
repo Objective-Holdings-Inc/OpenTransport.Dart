@@ -1133,6 +1133,8 @@ final class SessionServer {
   Future<StreamResetCode?> _channelFault(DuplexStream stream) async {
     final raw = await stream.read();
     if (raw == null || raw.isEmpty) {
+      // The stream ended without its `END`. A binding that refused it has reset it already; the reset here frees the stream
+      // of a binding that needs it (native) and is a no-op for the others.
       return StreamResetCode.frameError;
     }
     final decoded = FrameCodec.tryRead(
@@ -1162,6 +1164,11 @@ final class SessionServer {
     try {
       final more = await stream.read();
       if (more == null) {
+        if (stream.refusal != null) {
+          // The binding refused the stream (a frame after `END`, one too large): the call and the channel end.
+          box.release();
+          call.cancel();
+        }
         return;
       }
       box.release();

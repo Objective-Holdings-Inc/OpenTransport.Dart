@@ -220,16 +220,8 @@ final class _BrowserSession implements DuplexSession {
     }
     final opened = await _transport.createBidirectionalStream();
     if (_closeCode != null || _sent) {
-      try {
-        await opened.cancelReader();
-      } on Object {
-        // The stream is already gone with the session.
-      }
-      try {
-        await opened.abortWriter(StreamResetCode.refused.wire);
-      } on Object {
-        // The writer is already gone.
-      }
+      // The stream of a session that closed meanwhile is ended on both sides; a failure of that reaches the caller.
+      await _endBothSides(opened, StreamResetCode.refused.wire);
       throw StateError('The session is closed.');
     }
     final stream = _BrowserStream(this, opened, control: false);
@@ -243,13 +235,11 @@ final class _BrowserSession implements DuplexSession {
     if (_sent) {
       return;
     }
-    beginClose(SessionCloseCode.protocolViolation);
+    await beginClose(SessionCloseCode.protocolViolation);
   }
 
   @override
-  Future<void> close(SessionCloseCode code) async {
-    beginClose(code);
-  }
+  Future<void> close(SessionCloseCode code) => beginClose(code);
 
   @override
   void cancelPending() {
@@ -260,20 +250,24 @@ final class _BrowserSession implements DuplexSession {
   }
 
   /// Sets [code] when none is set, completes [whenClosed], and closes the
-  /// browser transport.
-  void beginClose(SessionCloseCode code) {
+  /// browser transport. The returned future ends when the streams are torn down; it fails with every failure of that
+  /// which is not the transport having ended a stream (a caller of [close] gets it, and the session is closed all the
+  /// same).
+  Future<void> beginClose(SessionCloseCode code) {
     final send = _closeCode ?? code;
     _observe(code);
     if (_sent) {
-      return;
+      return Future<void>.value();
     }
     _sent = true;
     _lifetime.release(this);
-    unawaited(_control.tearDown());
-    for (final weak in _opened) {
-      unawaited(weak.target?.tearDown() ?? Future<void>.value());
-    }
+    final teardowns = <Future<void>>[
+      _control.tearDown(),
+      for (final weak in _opened)
+        weak.target?.tearDown() ?? Future<void>.value(),
+    ];
     _transport.close(closeCode: send.wire, reason: send.reason);
+    return _waitForAll(teardowns);
   }
 
   void _observe(SessionCloseCode code) {
@@ -313,7 +307,7 @@ Future<void> _watchForbidden(
       if (session == null || session._sent) {
         return;
       }
-      session.beginClose(SessionCloseCode.protocolViolation);
+      unawaited(session.beginClose(SessionCloseCode.protocolViolation));
       return;
     }
   } on Object {
@@ -333,6 +327,7 @@ final class _BrowserStream implements DuplexStream {
   Completer<Uint8List?>? _waiter;
   Completer<void>? _tail;
   StreamResetCode? _peerReset;
+  StreamResetCode? _refusal;
   final Completer<StreamResetCode> _peerResetSignal =
       Completer<StreamResetCode>();
   var _pumping = false;
@@ -341,6 +336,9 @@ final class _BrowserStream implements DuplexStream {
 
   @override
   StreamResetCode? get peerReset => _peerReset;
+
+  @override
+  StreamResetCode? get refusal => _refusal;
 
   @override
   Future<StreamResetCode> get whenPeerReset => _peerResetSignal.future;
@@ -359,11 +357,7 @@ final class _BrowserStream implements DuplexStream {
       return;
     }
     _torn = true;
-    try {
-      await _stream.cancelReader();
-    } on Object {
-      // The stream is already gone with the session.
-    }
+    await _stream.cancelReader();
   }
 
   @override
@@ -435,7 +429,17 @@ final class _BrowserStream implements DuplexStream {
         _succeed(waiter, leftover);
         return;
       }
-      final chunk = await _stream.readChunk();
+      final BrowserReadResult chunk;
+      try {
+        chunk = await _stream.readChunk();
+      } on Object catch (error, stack) {
+        // A failure that is not the transport ending the stream reaches the reader; it is not an end, and not a loop.
+        if (identical(_waiter, waiter) && !waiter.isCompleted) {
+          _waiter = null;
+          waiter.completeError(error, stack);
+        }
+        return;
+      }
       if (!identical(_waiter, waiter) || waiter.isCompleted) {
         if (chunk.bytes != null) {
           _add(chunk.bytes!);
@@ -458,14 +462,15 @@ final class _BrowserStream implements DuplexStream {
   Future<void> _overflow(Completer<Uint8List?> waiter) async {
     _buffer.clear();
     if (_control) {
-      _session.beginClose(SessionCloseCode.protocolViolation);
+      unawaited(_session.beginClose(SessionCloseCode.protocolViolation));
       if (!waiter.isCompleted) {
         _succeed(waiter, null);
       }
       return;
     }
-    await _reset(StreamResetCode.tooLarge);
-    _succeed(waiter, null);
+    if (await _refuse(waiter, StreamResetCode.tooLarge)) {
+      _succeed(waiter, null);
+    }
   }
 
   Future<void> _finishEnd(Completer<Uint8List?> waiter) async {
@@ -476,18 +481,43 @@ final class _BrowserStream implements DuplexStream {
     }
     _buffer.clear();
     if (_control) {
-      _session.beginClose(SessionCloseCode.protocolViolation);
+      unawaited(_session.beginClose(SessionCloseCode.protocolViolation));
       if (!waiter.isCompleted) {
         _succeed(waiter, null);
       }
       return;
     }
-    await _reset(StreamResetCode.frameError);
-    _succeed(waiter, null);
+    if (await _refuse(waiter, StreamResetCode.frameError)) {
+      _succeed(waiter, null);
+    }
   }
 
+  /// Resets the stream for a frame this binding refuses. A failure of the reset ends the read of the caller with that
+  /// failure; false then, and the read is already completed.
+  Future<bool> _refuse(
+    Completer<Uint8List?> waiter,
+    StreamResetCode code,
+  ) async {
+    try {
+      await _reset(code);
+      return true;
+    } on Object catch (error, stack) {
+      if (identical(_waiter, waiter) && !waiter.isCompleted) {
+        _waiter = null;
+        waiter.completeError(error, stack);
+      }
+      return false;
+    }
+  }
+
+  /// This binding refuses a frame itself (too large, no `END`): it resets the stream and keeps the code as the
+  /// [refusal], so the reader of the stream learns why its read ended.
   Future<void> _reset(StreamResetCode code) async {
-    _peerReset ??= code;
+    if (_torn) {
+      // The caller reset the stream, or the session ended it: nothing is refused here, and nothing is reset twice.
+      return;
+    }
+    _refusal ??= code;
     await reset(code);
   }
 
@@ -614,19 +644,31 @@ final class _BrowserStream implements DuplexStream {
   }
 
   @override
-  Future<void> reset(StreamResetCode code) async {
-    _peerReset ??= code;
-    try {
-      await _stream.abortWriter(code.wire);
-    } on Object {
-      // The writer is already gone.
-    }
-    try {
-      await _stream.cancelReader(streamErrorCode: code.wire);
-    } on Object {
-      // The reader is already gone.
-    }
+  Future<void> reset(StreamResetCode code) {
     _torn = true;
+    return _endBothSides(_stream, code.wire);
+  }
+}
+
+/// Aborts the writer and cancels the reader of [stream] with [code]. Each is done whatever the other did, so a pending
+/// read ends and the writer is not left open; a failure of one is thrown as it is, and failures of both are thrown
+/// together (a [ParallelWaitError]). A side that the transport already ended does not fail (the stream's own contract).
+Future<void> _endBothSides(BrowserBidiStream stream, int code) => _waitForAll([
+  stream.abortWriter(code),
+  stream.cancelReader(streamErrorCode: code),
+]);
+
+/// Waits for every one of [futures]: a failure of one is thrown as it is, and failures of several together (a
+/// [ParallelWaitError] that holds each).
+Future<void> _waitForAll(List<Future<void>> futures) async {
+  try {
+    await futures.wait;
+  } on ParallelWaitError<List<void>, List<AsyncError?>> catch (failure) {
+    final errors = failure.errors.whereType<AsyncError>().toList();
+    if (errors.length == 1) {
+      Error.throwWithStackTrace(errors.single.error, errors.single.stackTrace);
+    }
+    rethrow;
   }
 }
 

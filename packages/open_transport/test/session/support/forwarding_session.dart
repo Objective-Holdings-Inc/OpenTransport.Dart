@@ -78,6 +78,9 @@ base class ForwardingDuplexStream implements DuplexStream {
   StreamResetCode? get peerReset => inner.peerReset;
 
   @override
+  StreamResetCode? get refusal => inner.refusal;
+
+  @override
   Future<StreamResetCode> get whenPeerReset => inner.whenPeerReset;
 }
 

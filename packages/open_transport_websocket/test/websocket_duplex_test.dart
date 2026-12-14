@@ -366,7 +366,7 @@ void main() {
     }
 
     test('a frame after the peer END on a half-open stream resets it frame-error; the session stays', () async {
-      await opened();
+      final stream = await opened();
       port
         ..deliverFrame(1, SessionFrame.end)
         ..deliverFrame(1, _frame(FrameType.message, _desk));
@@ -376,7 +376,29 @@ void main() {
       expect(reset!.streamId, 1);
       expect(reset.frame!.type, FrameType.reset);
       expect(reset.frame!.resetCode, StreamResetCode.frameError.wire);
+      // The binding refused the frame: the stream's refusal, not a reset by the peer.
+      expect(stream.refusal, StreamResetCode.frameError);
+      expect(stream.peerReset, isNull);
       expect(duplex.closeCode, isNull);
+    });
+
+    test('a reset that the caller asked for is no refusal, whatever frame follows (issue 98)', () async {
+      final stream = await opened();
+      await stream.reset(StreamResetCode.cancel);
+      port.deliver(
+        WebSocketBinary(
+          WebsocketMessage.write(
+            1,
+            SessionFrame(
+              FrameType.message,
+              Uint8List(SessionLimits.messagePayload + 1),
+            ),
+          ),
+        ),
+      );
+      await _pump();
+      expect(stream.refusal, isNull);
+      expect(stream.peerReset, isNull);
     });
 
     test('after a local RESET the peer terminal frame forgets the id; a later frame is unknown-stream', () async {
@@ -421,6 +443,8 @@ void main() {
       expect(reset.streamId, 1);
       expect(reset.frame!.resetCode, StreamResetCode.overloaded.wire);
       expect(await stream.read(), isNull);
+      expect(stream.refusal, StreamResetCode.overloaded);
+      expect(stream.peerReset, isNull);
       expect(duplex.closeCode, isNull);
     });
 
@@ -486,6 +510,15 @@ void main() {
       expect(reset.frame!.resetCode, StreamResetCode.tooLarge.wire);
       expect(await stream.read(), isNull);
       expect(stream.peerReset, isNull);
+      // The frame was refused by the binding: that is the refusal of the stream, not a reset by the peer.
+      expect(stream.refusal, StreamResetCode.tooLarge);
+      expect(
+        (await SessionFrames.read(
+          stream,
+          SessionTransportKind.webSocket,
+        )).refused,
+        isTrue,
+      );
       expect(duplex.closeCode, isNull);
     });
 

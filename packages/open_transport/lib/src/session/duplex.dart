@@ -21,7 +21,9 @@ abstract interface class DuplexStream {
     Future<void>? abandon,
   });
 
-  /// Reads one complete frame, or null when the peer finished this direction.
+  /// Reads one complete frame, or null when this direction ended: the peer finished it, the peer reset the stream
+  /// ([peerReset]), the binding refused the stream ([refusal]), or the read was cancelled ([cancelRead]) or the session
+  /// closed.
   Future<Uint8List?> read();
 
   /// Completes a pending [read] with null without finishing the peer.
@@ -34,8 +36,16 @@ abstract interface class DuplexStream {
   /// `RESET` on the WebSocket): what was written and finished is delivered (OT-SES-500, OT-SES-332).
   Future<void> reset(StreamResetCode code);
 
-  /// The reset code when the peer reset the stream.
+  /// The reset code when the peer reset the stream. Never a reset that this side asked for, and never the reset of a
+  /// frame that this side's binding refused (see [refusal]).
   StreamResetCode? get peerReset;
+
+  /// The code with which this binding reset the stream after it refused a frame itself (too large, held past a limit, a
+  /// stream that ends in the middle of a frame, a frame after the peer's `END`). Never the peer's reset and never a reset
+  /// that the caller of [reset] asked for. A reader whose read ended null learns from it why: `SessionFrames.read` reports
+  /// it as a refusal. Null for a stream that is not refused, and for a stream that never refuses a frame (the in-memory
+  /// stream).
+  StreamResetCode? get refusal;
 
   /// Completes with the code when the peer resets the stream, and at most once. It never completes for a finish: a reset
   /// that comes after the peer finished its direction completes it all the same. The in-memory and WebSocket streams
@@ -72,6 +82,10 @@ abstract interface class DuplexSession {
   Stream<Uint8List> get datagrams;
 
   /// Closes the session with [code] and the code's name as the reason (OT-SES-240).
+  ///
+  /// The session is closed ([closeCode] is set) before the future ends. A binding that tears its streams down while it
+  /// closes (the browser's) may end the future with the failure of that teardown when it was something other than the
+  /// transport having ended a stream: the failure is reported, not swallowed, and the close itself is done.
   Future<void> close(SessionCloseCode code);
 
   /// The close code when the session has closed.

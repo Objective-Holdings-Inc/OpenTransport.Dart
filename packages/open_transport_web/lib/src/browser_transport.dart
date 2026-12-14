@@ -45,10 +45,12 @@ abstract interface class BrowserBidiStream {
   Future<void> finishWriter();
 
   /// Cancels the readable side. [streamErrorCode] is the application code when
-  /// this is a reset.
+  /// this is a reset. A readable side that the transport already ended is cancelled all the same; any other failure
+  /// is thrown.
   Future<void> cancelReader({int? streamErrorCode});
 
-  /// Aborts the writable side with [streamErrorCode].
+  /// Aborts the writable side with [streamErrorCode]. A writable side that is closed or errored is aborted all the same
+  /// (it does not fail); any other failure is thrown.
   Future<void> abortWriter(int streamErrorCode);
 }
 

@@ -384,6 +384,7 @@ final class _NativeStream implements DuplexStream, Finalizable {
   Completer<Uint8List?>? _waiter;
   Completer<void>? _tail;
   StreamResetCode? _peerReset;
+  StreamResetCode? _refusal;
   final Completer<StreamResetCode> _peerResetSignal =
       Completer<StreamResetCode>();
   var _pumping = false;
@@ -397,6 +398,9 @@ final class _NativeStream implements DuplexStream, Finalizable {
 
   @override
   StreamResetCode? get peerReset => _peerReset;
+
+  @override
+  StreamResetCode? get refusal => _refusal;
 
   @override
   Future<StreamResetCode> get whenPeerReset => _peerResetSignal.future;
@@ -488,6 +492,11 @@ final class _NativeStream implements DuplexStream, Finalizable {
         _succeed(waiter, ready);
         return;
       }
+      if (_tokenReleased) {
+        // The stream is freed (a reset, a refusal) or the session released it: the core has no stream to read.
+        _succeed(waiter, null);
+        return;
+      }
       _nativeRead = true;
       final reply = await _session._transport.read(_handle);
       _nativeRead = false;
@@ -544,8 +553,9 @@ final class _NativeStream implements DuplexStream, Finalizable {
       }
       return;
     }
-    await _reset(StreamResetCode.tooLarge);
-    _succeed(waiter, null);
+    if (await _refuse(waiter, StreamResetCode.tooLarge)) {
+      _succeed(waiter, null);
+    }
   }
 
   Future<void> _finishEnd(Completer<Uint8List?> waiter) async {
@@ -562,16 +572,39 @@ final class _NativeStream implements DuplexStream, Finalizable {
       }
       return;
     }
-    await _reset(StreamResetCode.frameError);
-    _succeed(waiter, null);
+    if (await _refuse(waiter, StreamResetCode.frameError)) {
+      _succeed(waiter, null);
+    }
   }
 
-  Future<void> _reset(StreamResetCode code) async {
-    _peerReset ??= code;
-    final reply = await _session._transport.reset(_handle, code.wire);
-    if (reply.status != NativeStatus.ok) {
-      throw StateError(_utf8(reply.data));
+  /// Resets the stream for a frame this binding refuses. A failure of the reset ends the read of the caller with that
+  /// failure; false then, and the read is already completed.
+  Future<bool> _refuse(
+    Completer<Uint8List?> waiter,
+    StreamResetCode code,
+  ) async {
+    try {
+      await _reset(code);
+      return true;
+    } on Object catch (error, stack) {
+      if (identical(_waiter, waiter) && !waiter.isCompleted) {
+        _waiter = null;
+        waiter.completeError(error, stack);
+      }
+      return false;
     }
+  }
+
+  /// This binding refuses a frame itself (too large, no `END`): it resets the stream and keeps the code as the
+  /// [refusal], so the reader of the stream learns why its read ended. The reset frees the stream, as the reset of the
+  /// caller does: the call layer that reads a refusal resets nothing, so no one else would free its handle (issue 115).
+  Future<void> _reset(StreamResetCode code) async {
+    if (_freeing != null || _tokenReleased) {
+      // The caller reset the stream, or the session released it: nothing is refused here, and nothing is reset twice.
+      return;
+    }
+    _refusal ??= code;
+    await reset(code);
   }
 
   void _succeed(Completer<Uint8List?> waiter, Uint8List? frame) {
