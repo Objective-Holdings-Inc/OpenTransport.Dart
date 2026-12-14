@@ -77,6 +77,20 @@ final class ItemsHubClient {
     return _readUnary(session, stream, _readLink);
   }
 
+  Future<Tick> links(Stream<Link> request) async {
+    final stream = await session.openCall(const Open('v1/items/links', []));
+    await for (final frame in request) {
+      await stream.write(
+        FrameBytes.encode(
+          SessionFrame(FrameType.message, _writeLink(session.codec, frame)),
+        ),
+      );
+    }
+    await stream.write(FrameBytes.encode(SessionFrame.end));
+    await stream.finish();
+    return _readUnary(session, stream, _readTick);
+  }
+
   Future<Empty> remove(UuidValue id) async {
     final stream = await session.openCall(
       Open('v1/items/remove/{id}', [OpenParameter('id', UuidSlotValue(id))]),
@@ -177,6 +191,9 @@ final class ItemsHubChannel {
           }
           final frame = read.frame;
           if (frame == null) {
+            if (session.closeCode != null) {
+              throw SessionCancelled(cause: session.endCause);
+            }
             await channel.stream.reset(StreamResetCode.frameError);
             throw StateError('missing-end');
           }
@@ -410,6 +427,11 @@ Future<SessionFrame> _requireFrame(
   }
   final frame = read.frame;
   if (frame == null) {
+    // A call that was in flight when the session ended (a lost connection, a close) fails with the report of the closed
+    // session (OT-SES-241, OT-SES-264); the session's `closeCode` says why.
+    if (session.closeCode != null) {
+      throw SessionCancelled(cause: session.endCause);
+    }
     await stream.reset(StreamResetCode.frameError);
     throw StateError('missing-end');
   }
@@ -483,6 +505,9 @@ Stream<T> _readStream<T>(
         }
         final frame = read.frame;
         if (frame == null) {
+          if (session.closeCode != null) {
+            throw SessionCancelled(cause: session.endCause);
+          }
           await stream.reset(StreamResetCode.frameError);
           throw StateError('missing-end');
         }

@@ -1,3 +1,4 @@
+import 'dart:collection' show Queue;
 import 'dart:convert';
 import 'dart:math' show min;
 
@@ -253,6 +254,14 @@ final RegExp _wireName = RegExp(r'^[a-z][A-Za-z0-9]*$');
 final RegExp _enumMemberName = RegExp(r'^[A-Za-z][A-Za-z0-9]*$');
 final RegExp _expressionChars = RegExp(r'^[A-Za-z0-9<>,]+$');
 final RegExp _majorMinor = RegExp(r'^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$');
+
+final RegExp _nameCharacter = RegExp(r'[A-Za-z0-9]');
+final RegExp _nameStart = RegExp(r'^[A-Za-z]');
+
+/// Whether the canonical decimal text [a] is greater than the canonical decimal text [b]: a longer text is greater, and texts of one
+/// length compare by their digits.
+bool _canonicalAbove(String a, String b) =>
+    a.length != b.length ? a.length > b.length : a.compareTo(b) > 0;
 final RegExp _serviceId = RegExp(r'^[a-z][a-z0-9]*(-[a-z0-9]+)*$');
 final RegExp _roleName = RegExp(r'^[A-Za-z][A-Za-z0-9._-]*$');
 
@@ -277,31 +286,28 @@ int _nesting(TypeRef t) => switch (t) {
   KindRef() || ParamRef() => 0,
 };
 
-/// The limits of OT-CAT-022: closed uses of templates and parts of one expression.
-const int _maxClosedUses = 512;
+/// The limits of OT-CAT-022 (they are the only budget of a catalog): the distinct closed uses of all of it, the parts of a
+/// closed use and of each closed member, and the parts of all the closed members together.
+const int _maxClosedUses = 16384;
+const int _maxNodes = 1024;
+const int _maxParts = 1048576;
 
 /// The most collections and generic uses one type expression nests: the depth limit of the wire (OT-WIRE-600).
 const int _maxNesting = 64;
 
+/// The most syntactic levels a type expression may have: a constructor (`nullable<`, `list<`, `map<`, a closed generic `Name<`)
+/// or the kind or bare name at the end of one path of the text, counted along the deepest path. The most that a valid expression
+/// has is 130: the 64 levels of OT-CAT-053 with a `nullable` around each and around the innermost kind (OT-CAT-022).
+const int _maxSyntacticLevels = 130;
+
+/// The most ancestors of a type (OT-CAT-021).
+const int _maxAncestors = 64;
+
+/// The most code points of the `pattern` of a service, a hub or an operation (OT-CAT-071).
+const int _maxPatternCodePoints = 8192;
+
 /// The most characters of a type expression (OT-CAT-052).
 const int _maxExpressionLength = 4096;
-const int _maxExpressionParts = 1024;
-
-/// The member visits of all closings of one catalog. The number is the reference checker's work cap (`MAX_WORK`); the
-/// unit is not the reference's, which counts the closed uses the finite-value pass reaches.
-const int _maxCloseWork = 100000;
-
-/// The separators that a member type may have once its parameters are closed. A closed use of at most 1,024 parts has at
-/// most 1,023 separators (one fewer than its parts) and the wrappers around it, a list or a map (at most 64 deep) and a
-/// nullable (at most one per list or map), add at most 3 each, 384 in all. A member that has more holds a use of more
-/// than 1,024 parts, which the closing refuses (OT-CAT-022), so refusing it here changes no verdict.
-const int _maxVisitSeparators = _maxExpressionParts + 6 * _maxNesting;
-
-/// The characters that a member type may have once its parameters are closed, and the characters of all the member types
-/// that the closings of one catalog build. Names have no length limit of their own, so the parts limit does not bound the
-/// text: 1,024 parts of names of 3,000 characters are 3 MB, and every nested use is printed again.
-const int _maxVisitChars = 16 * 1024;
-const int _maxCloseChars = 8 * 1024 * 1024;
 
 /// Reads and checks a catalog from UTF-8 [bytes]. Throws a [CatalogRefusal] with every finding when the text is
 /// refused; invalid UTF-8 is a `schema` finding of the document.
@@ -436,32 +442,14 @@ final class _Reader {
   /// Whether closing the templates hit a limit of OT-CAT-022: the finite-value check does not run on that catalog.
   bool _limitReported = false;
 
-  /// The member visits of every closing of the catalog so far, and the characters of the member types they built; the
-  /// budgets are [_maxCloseWork] and [_maxCloseChars] for all of them.
-  int _closeWork = 0;
-  int _closeChars = 0;
+  /// The distinct closed uses passed the first limit, or the parts the third: no closing goes on (OT-CAT-022).
+  bool _countLimitReached = false;
 
-  /// Takes one member visit of [chars] characters from the budgets of the catalog. The 512 closed uses of OT-CAT-022 bound
-  /// one closing, and the body of every template is closed on its own, so without these budgets the work would grow with
-  /// the number of templates times the uses in their bodies. When a budget is gone the catalog is refused with
-  /// `generic-instantiation-limit` at [origin], once, and no closing goes on.
-  bool _spend(String origin, int chars) {
-    if (_closeWork > _maxCloseWork || _closeChars > _maxCloseChars) {
-      return false;
-    }
-    _closeWork++;
-    _closeChars += chars;
-    if (_closeWork > _maxCloseWork || _closeChars > _maxCloseChars) {
-      _limitReported = true;
-      _add(
-        'generic-instantiation-limit',
-        origin,
-        'closing the templates of the catalog needs more than $_maxCloseWork member visits or $_maxCloseChars characters: the check stops here (OT-CAT-022)',
-      );
-      return false;
-    }
-    return true;
-  }
+  /// The parts of the closed members of every closed use so far (the third limit of OT-CAT-022).
+  int _closedParts = 0;
+
+  /// The templates refused as non-regular: they are not closed, and the finite-value pass takes them to have a value.
+  final Set<String> _nonRegular = {};
 
   void _add(String code, String path, String message) =>
       _findings.putIfAbsent((code, path), () => Finding(code, path, message));
@@ -478,6 +466,9 @@ final class _Reader {
     if (_findings.isNotEmpty) {
       throw CatalogRefusal(_findings.values);
     }
+    // Every number of a catalog is an integer in canonical text of at most 40 characters (catalog.md section 1): the shape
+    // layer judges it wherever it stands, so no rule reads a document that holds another.
+    _checkNumbers(document, '');
     final root = _object(
       document,
       '',
@@ -497,8 +488,9 @@ final class _Reader {
         _add('schema', '/format', 'the format is "<major>.<minor>"');
       } else {
         final parts = format.split('.');
-        if (BigInt.parse(parts[0]) != BigInt.from(_supportedMajor) ||
-            BigInt.parse(parts[1]) > BigInt.from(_supportedMinor)) {
+        // The digits are canonical (no leading zero) and of any length: they are compared as text, never parsed.
+        if (parts[0] != '$_supportedMajor' ||
+            _canonicalAbove(parts[1], '$_supportedMinor')) {
           _add(
             'unsupported-format',
             '/format',
@@ -539,6 +531,12 @@ final class _Reader {
         }
       }
     }
+    // The shape of the services is judged with the shape of the types, before any rule reads either (OT-CAT-071).
+    final beforeServices = _findings.length;
+    final rawServices = _readServices(
+      services is List<Object?> ? services : null,
+    );
+    final servicesRead = _findings.length == beforeServices;
     if (_findings.values.any((f) => f.code == 'schema')) {
       // A fault of the shape ends the reading, as it does for CatalogCheck: the rules read a document of the right shape.
       // `invalid-text` is OT-CAT-011, not a shape fault: services still have to be walked so every free-text field is checked.
@@ -549,7 +547,8 @@ final class _Reader {
       title,
       apiVersion,
       format ?? '',
-      services is List<Object?> ? services : null,
+      rawServices,
+      servicesRead: servicesRead,
     );
     if (_findings.isNotEmpty) {
       throw CatalogRefusal(_findings.values);
@@ -584,6 +583,27 @@ final class _Reader {
       case final List<Object?> list:
         for (var i = 0; i < list.length; i++) {
           _checkSurrogates(list[i], pointer(path, i));
+        }
+      default:
+        break;
+    }
+  }
+
+  void _checkNumbers(Object? value, String path) {
+    switch (value) {
+      case NonIntegerNumber():
+        _add(
+          'schema',
+          path,
+          'a number of a catalog is an integer in canonical text of at most $maxIntegerTokenLength characters (no fraction, no exponent, no leading zero)',
+        );
+      case final Map<String, Object?> map:
+        for (final entry in map.entries) {
+          _checkNumbers(entry.value, pointer(path, entry.key));
+        }
+      case final List<Object?> list:
+        for (var i = 0; i < list.length; i++) {
+          _checkNumbers(list[i], pointer(path, i));
         }
       default:
         break;
@@ -1088,7 +1108,7 @@ final class _Reader {
     }
     return RawService(
       id: id,
-      pattern: _string(map, 'pattern', path, nonEmpty: true),
+      pattern: _patternText(map, path),
       mount: _string(map, 'mount', path, nonEmpty: true),
       security: _readSecurity(map, path),
       hubs: [
@@ -1136,7 +1156,7 @@ final class _Reader {
       'a hub id',
       code: 'invalid-name',
     );
-    final pattern = _string(map, 'pattern', path, nonEmpty: true);
+    final pattern = _patternText(map, path);
     final operationsValue = map['operations'];
     if (operationsValue is! List<Object?> || operationsValue.isEmpty) {
       if (map.containsKey('operations')) {
@@ -1220,7 +1240,15 @@ final class _Reader {
     final seen = <String>{};
     for (var i = 0; i < rolesValue.length; i++) {
       final role = rolesValue[i];
-      if (role is! String || !_roleName.hasMatch(role)) {
+      if (role is! String) {
+        _add(
+          'schema',
+          pointer(pointer(path, 'roles'), i),
+          'a role is a string',
+        );
+        continue;
+      }
+      if (!_roleName.hasMatch(role)) {
         _add(
           'invalid-name',
           pointer(pointer(path, 'roles'), i),
@@ -1231,9 +1259,28 @@ final class _Reader {
       if (!seen.add(role)) {
         _add('schema', pointer(path, 'roles'), 'roles are unique');
       }
+      if (roles.isNotEmpty && _compareUtf8(role, roles.last) < 0) {
+        _add(
+          'roles-order',
+          pointer(path, 'roles'),
+          "the roles '${roles.last}' and '$role' are not in ascending order of their UTF-8 bytes: the array is a set and has one form (OT-CAT-122)",
+        );
+      }
       roles.add(role);
     }
     return SecurityDecl(roles: roles);
+  }
+
+  /// Compares [a] and [b] by their UTF-8 bytes (OT-CAT-122).
+  static int _compareUtf8(String a, String b) {
+    final x = utf8.encode(a);
+    final y = utf8.encode(b);
+    for (var i = 0; i < x.length && i < y.length; i++) {
+      if (x[i] != y[i]) {
+        return x[i] - y[i];
+      }
+    }
+    return x.length - y.length;
   }
 
   /// The one form of the anonymous marker (OT-CAT-120): the `security` of an operation holds the one key
@@ -1287,7 +1334,6 @@ final class _Reader {
         'name',
         'pattern',
         'shape',
-        'method',
         'transports',
         'parameters',
         'response',
@@ -1311,8 +1357,20 @@ final class _Reader {
       }
     }
     final pattern = map['pattern'] is String ? map['pattern']! as String : '';
+    if (pattern.runes.length > _maxPatternCodePoints) {
+      _add(
+        'schema',
+        pointer(path, 'pattern'),
+        'a pattern has at most $_maxPatternCodePoints code points (OT-CAT-071)',
+      );
+    }
     final shape = _enumString(map, 'shape', path, _operationShapes);
-    final method = _enumString(map, 'method', path, _httpMethods);
+    // `method` exists exactly when `rest` is listed (OT-CAT-060): the rules judge that, so a key that is there is read here
+    // and an absent one is no schema finding.
+    final method = map.containsKey('method')
+        ? _enumString(map, 'method', path, _httpMethods)
+        : null;
+    final hasMethodKey = map.containsKey('method');
     // An absent key is `schema` at the operation (it is required); a present one is read, and a null is not absent.
     final transports = map.containsKey('transports')
         ? _readTransports(map['transports'], pointer(path, 'transports'))
@@ -1325,7 +1383,10 @@ final class _Reader {
         ? _readProblems(map['problems'], pointer(path, 'problems'))
         : const <int>[];
     final anonymous = _readAnonymous(map, path);
-    if (name == null || shape == null || method == null || response == null) {
+    if (name == null ||
+        shape == null ||
+        (hasMethodKey && method == null) ||
+        response == null) {
       return null;
     }
     return RawOperation(
@@ -1394,6 +1455,13 @@ final class _Reader {
       if (!seen.add(status)) {
         _add('schema', path, 'problems are unique');
       }
+      if (problems.isNotEmpty && status < problems.last) {
+        _add(
+          'problems-order',
+          path,
+          'the statuses ${problems.last} and $status are not in ascending order: the array is a set and has one form (OT-CAT-063)',
+        );
+      }
       problems.add(status);
     }
     return problems;
@@ -1456,6 +1524,20 @@ final class _Reader {
       return null;
     }
     return value;
+  }
+
+  /// The `pattern` of a service or a hub: a non-empty string of at most 8,192 code points (OT-CAT-071; a surrogate pair is
+  /// one).
+  String? _patternText(Map<String, Object?> map, String path) {
+    final text = _string(map, 'pattern', path, nonEmpty: true);
+    if (text != null && text.runes.length > _maxPatternCodePoints) {
+      _add(
+        'schema',
+        pointer(path, 'pattern'),
+        'a pattern has at most $_maxPatternCodePoints code points (OT-CAT-071)',
+      );
+    }
+    return text;
   }
 
   String? _enumString(
@@ -1527,8 +1609,9 @@ final class _Reader {
     String title,
     String apiVersion,
     String format,
-    List<Object?>? servicesJson,
-  ) {
+    List<RawService> rawServices, {
+    required bool servicesRead,
+  }) {
     _byName = {};
     final seen = <String, String>{};
     final folded = <String, String>{};
@@ -1618,13 +1701,11 @@ final class _Reader {
     _checkSubtypesAreCases(types);
     _checkParameters(types);
     _checkClientDefaults(types, memberTypes);
-    final beforeServices = _findings.length;
-    final rawServices = _readServices(servicesJson);
     var uses = const <DeclRef>[];
     var services = const <ServiceDecl>[];
     // CatalogCheck returns after schema and free-text faults and does not run
     // ServiceRules. A clientDefault finding is a later rule: services still run.
-    if (_findings.length == beforeServices) {
+    if (servicesRead) {
       final extraRoots = _serviceTypeRoots(rawServices);
       uses = _closeGenerics(types, parents, memberTypes, extraRoots);
       for (final t in types) {
@@ -1649,7 +1730,13 @@ final class _Reader {
         (name) => decls[name],
         decls.keys,
       ).run(rawServices);
-      _checkClientDefaultReach(types, parents, memberTypes, services, uses);
+      _checkClientDefaultReach(
+        types,
+        parents,
+        memberTypes,
+        services,
+        _entryUses,
+      );
     }
     if (_findings.isNotEmpty) {
       return null;
@@ -1913,10 +2000,6 @@ final class _Reader {
           _clientDefaultKind(label, path, value, 'a boolean');
         }
       case _IntSlot(:final kind):
-        if (value is NonIntegerNumber) {
-          _nonCanonicalNumber(path);
-          return;
-        }
         if (value is! BigInt) {
           _clientDefaultKind(label, path, value, '${_article(kind)} $kind');
           return;
@@ -1949,10 +2032,6 @@ final class _Reader {
           );
         }
       case _EnumSlot(:final decl):
-        if (value is NonIntegerNumber) {
-          _nonCanonicalNumber(path);
-          return;
-        }
         if (value is! BigInt) {
           _clientDefaultKind(label, path, value, 'an integer of ${decl.name}');
           return;
@@ -1995,12 +2074,6 @@ final class _Reader {
       default:
         return null;
     }
-  }
-
-  /// catalog.md section 1: a number that is not a canonical integer (a fraction, an exponent, `-0`) is
-  /// `schema`, as `_integer` reports it for `position` and an enum `value` (issue 26).
-  void _nonCanonicalNumber(String path) {
-    _add('schema', path, 'an integer in canonical text was expected');
   }
 
   void _clientDefaultKind(
@@ -2047,7 +2120,14 @@ final class _Reader {
     if (marked.isEmpty) {
       return;
     }
-    final walk = _ReachWalk(_byName, parents, memberTypes);
+    final walk = _ReachWalk(
+      _byName,
+      parents,
+      memberTypes,
+      _intern,
+      _closedMembers,
+      _isClosedUse,
+    );
     for (final service in services) {
       service.operations.forEach(walk.consider);
       for (final hub in service.hubs) {
@@ -2061,14 +2141,12 @@ final class _Reader {
       }
     }
     for (final use in closedUses) {
-      walk.walk(use, asValue: true, request: false, depth: 0);
+      walk.walk(use, asValue: true, request: false);
     }
     if (walk.limited) {
-      _add(
-        'generic-instantiation-limit',
-        '/types',
-        'the client-default reachability walk hit its bound and stopped, so every clientDefault is treated as reachable from a read (OT-CAT-111)',
-      );
+      // A walk that reached a closed use that closing refused, or did not close, takes every clientDefault to be reachable
+      // from a read, and reports nothing of its own: the one `generic-instantiation-limit` of the catalog is that of closing
+      // (OT-CAT-022).
       for (final t in types) {
         if (t.isObject || t.isUnion) {
           walk.readNames.add(t.name);
@@ -2096,23 +2174,32 @@ final class _Reader {
 
   // ---- type expressions ----
 
+  /// Whether the last [_parseExpression] stopped because the text nests more than [_maxSyntacticLevels] levels.
+  bool _parseTooDeep = false;
+
+  /// Parses a type expression. A text that nests more than [_maxSyntacticLevels] syntactic levels is refused before it is built
+  /// (OT-CAT-022): the parser is recursive, so a text of 100,000 `list<` opened must not use the stack.
   _RawExpr? _parseExpression(String text) {
     var index = 0;
-    _RawExpr? parse() {
+    _parseTooDeep = false;
+    _RawExpr? parse(int level) {
+      if (level > _maxSyntacticLevels) {
+        _parseTooDeep = true;
+        return null;
+      }
       final start = index;
-      while (index < text.length &&
-          RegExp(r'[A-Za-z0-9]').hasMatch(text[index])) {
+      while (index < text.length && _nameCharacter.hasMatch(text[index])) {
         index++;
       }
       final name = text.substring(start, index);
-      if (name.isEmpty || !RegExp(r'^[A-Za-z]').hasMatch(name)) {
+      if (name.isEmpty || !_nameStart.hasMatch(name)) {
         return null;
       }
       final args = <_RawExpr>[];
       if (index < text.length && text[index] == '<') {
         index++;
         while (true) {
-          final arg = parse();
+          final arg = parse(level + 1);
           if (arg == null) {
             return null;
           }
@@ -2131,7 +2218,7 @@ final class _Reader {
       return _RawExpr(name, args);
     }
 
-    final result = parse();
+    final result = parse(1);
     return result == null || index != text.length ? null : result;
   }
 
@@ -2140,6 +2227,14 @@ final class _Reader {
   TypeRef? _resolve(String text, String path, Set<String> params) {
     final raw = _parseExpression(text);
     if (raw == null) {
+      if (_parseTooDeep) {
+        _add(
+          'type-nesting-too-deep',
+          path,
+          'the type expression nests more than $_maxSyntacticLevels syntactic levels (OT-CAT-022)',
+        );
+        return null;
+      }
       _add('invalid-type-expression', path, 'not a type expression: $text');
       return null;
     }
@@ -2326,6 +2421,14 @@ final class _Reader {
   ) {
     final raw = _parseExpression(text);
     if (raw == null) {
+      if (_parseTooDeep) {
+        _add(
+          'type-nesting-too-deep',
+          path,
+          'the type expression nests more than $_maxSyntacticLevels syntactic levels (OT-CAT-022)',
+        );
+        return null;
+      }
       _add('invalid-type-expression', path, 'not a type expression: $text');
       return null;
     }
@@ -2468,6 +2571,7 @@ final class _Reader {
     }
     // The wire names on the path from the top to the type being entered, counted.
     final onPath = <String, int>{};
+    final ancestors = <_RawType, int>{};
     final stack = <(_RawType, bool)>[
       for (final top in tops.reversed) (top, false),
     ];
@@ -2497,6 +2601,17 @@ final class _Reader {
       }
       _chains[t] = facts;
       _chainOrder.add(t);
+      // OT-CAT-021: a type has at most 64 ancestors; the first type over the limit of its chain is the one refused, at its
+      // `parent`, so a chain is reported once.
+      final depth = above == null ? 0 : ancestors[above]! + 1;
+      ancestors[t] = depth;
+      if (depth == _maxAncestors + 1) {
+        _add(
+          'parent-chain-too-deep',
+          pointer(t.path, 'parent'),
+          '${t.name} has more than $_maxAncestors ancestors (OT-CAT-021)',
+        );
+      }
       stack.add((t, true));
       for (final child in below[t] ?? const <_RawType>[]) {
         stack.add((child, false));
@@ -2927,7 +3042,7 @@ final class _Reader {
     // from `t` to the use exists).
     final component = _stronglyConnected(edges);
 
-    var regular = true;
+    _nonRegular.clear();
     for (final t in templates.values) {
       for (final (use, path) in bodyUses[t.name]!) {
         if (templates.containsKey(use.name) &&
@@ -2938,7 +3053,7 @@ final class _Reader {
               [for (var i = 0; i < own.length; i++) use.args[i] == own[i]]
                   .every((same) => same);
           if (!bare) {
-            regular = false;
+            _nonRegular.add(t.name);
             _add(
               'non-regular-generic',
               path,
@@ -2948,42 +3063,19 @@ final class _Reader {
         }
       }
     }
-    if (!regular) {
-      return const [];
-    }
-
-    final closed = <String, DeclRef>{};
-    void root(TypeRef type, String path) => uses(
-      type,
-      (u) => _close(u, path, templates, parents, memberTypes, closed, uses),
-    );
+    final closed = <int, DeclRef>{};
+    void root(TypeRef type, String path) => uses(type, (u) {
+      _rootUses.add(_intern(u));
+      _close(u, path, templates, parents, memberTypes, closed, uses);
+    });
     for (final t in types) {
       if (_byName[t.name] != t || t.isEnum) {
         continue;
       }
       if (t.isObject && t.parameters.isNotEmpty) {
-        // OT-CAT-022: the body of a template is closed with its own parameters bare, so a template whose closure
-        // overflows is refused though no use of it exists. Each use is closed on its own and only the first overflow
-        // of the catalog is reported; the closed uses are not kept.
-        final body = [
-          for (final m in t.members)
-            if (memberTypes[t.name]![m] case final type?)
-              (type, pointer(m.path, 'type')),
-          if (parents[t.name] case final parent?)
-            (parent, pointer(t.path, 'parent')),
-        ];
-        for (final (type, path) in body) {
-          uses(type, (u) {
-            if (!_limitReported) {
-              _close(u, path, templates, parents, memberTypes, {}, uses);
-            }
-          });
-        }
+        // A template is judged as it is declared: a use in its body that names a type parameter is no closed use, and it
+        // is closed when a closed use of the template is (OT-CAT-022).
         continue;
-      }
-      final parent = parents[t.name];
-      if (parent != null) {
-        root(parent, pointer(t.path, 'parent'));
       }
       for (final m in t.members) {
         final type = memberTypes[t.name]![m];
@@ -2991,33 +3083,100 @@ final class _Reader {
           root(type, pointer(m.path, 'type'));
         }
       }
+      final parent = parents[t.name];
+      if (parent != null) {
+        root(parent, pointer(t.path, 'parent'));
+      }
     }
     for (final (type, path) in extraRoots) {
       root(type, path);
     }
     _closeEntries(templates, parents, memberTypes, closed, uses);
-    if (!_limitReported) {
-      _checkFiniteValues(types, parents, memberTypes);
+    _checkFiniteValues(types, parents, memberTypes);
+    // The order of the result is by structure, so the text of a closed use is never made (OT-CAT-022).
+    return closed.values.toList()..sort(_compareClosedUses);
+  }
+
+  /// The order of two closed uses: by structure, never by text. Two types are compared by their kind of expression (a kind, a
+  /// parameter, a list, a nullable, a map, a named type) and then by their parts: a name by its characters, then its arguments in
+  /// turn, a shorter list of arguments first. Structures that are equal are equal by their number, so a part that both have is
+  /// never walked.
+  int _compareClosedUses(DeclRef a, DeclRef b) => _compareTypes(a, b);
+
+  int _compareTypes(TypeRef a, TypeRef b) {
+    if (identical(a, b) || _intern(a) == _intern(b)) {
+      return 0;
     }
-    return [for (final key in closed.keys.toList()..sort()) closed[key]!];
+    int rank(TypeRef t) => switch (t) {
+      KindRef() => 0,
+      ParamRef() => 1,
+      ListRef() => 2,
+      NullableRef() => 3,
+      MapRef() => 4,
+      DeclRef() => 5,
+    };
+    final byRank = rank(a).compareTo(rank(b));
+    if (byRank != 0) {
+      return byRank;
+    }
+    return switch ((a, b)) {
+      (KindRef(:final kind), KindRef(kind: final other)) => kind.compareTo(
+        other,
+      ),
+      (ParamRef(:final name), ParamRef(name: final other)) => name.compareTo(
+        other,
+      ),
+      (ListRef(:final item), ListRef(item: final other)) => _compareTypes(
+        item,
+        other,
+      ),
+      (NullableRef(:final item), NullableRef(item: final other)) =>
+        _compareTypes(item, other),
+      (
+        MapRef(:final value, :final uuidKey),
+        MapRef(value: final otherValue, uuidKey: final otherKey),
+      ) =>
+        uuidKey != otherKey
+            ? (uuidKey ? 1 : 0).compareTo(otherKey ? 1 : 0)
+            : _compareTypes(value, otherValue),
+      (
+        DeclRef(:final name, :final args),
+        DeclRef(name: final otherName, args: final otherArgs),
+      ) =>
+        name != otherName
+            ? name.compareTo(otherName)
+            : _compareArguments(args, otherArgs),
+      _ => 0,
+    };
+  }
+
+  int _compareArguments(List<TypeRef> a, List<TypeRef> b) {
+    for (var i = 0; i < a.length && i < b.length; i++) {
+      final order = _compareTypes(a[i], b[i]);
+      if (order != 0) {
+        return order;
+      }
+    }
+    return a.length.compareTo(b.length);
   }
 
   /// The strongly connected component of every node of [edges] (Tarjan, without recursion): two nodes have the same
-  /// number exactly when each reaches the other. A name that is no node has none.
-  static Map<String, int> _stronglyConnected(Map<String, Set<String>> edges) {
-    final index = <String, int>{};
-    final low = <String, int>{};
-    final onStack = <String>{};
-    final stack = <String>[];
-    final component = <String, int>{};
+  /// number exactly when each reaches the other, and a component has a greater number than every component it reaches. A
+  /// name that is no node has none.
+  static Map<K, int> _stronglyConnected<K>(Map<K, Iterable<K>> edges) {
+    final index = <K, int>{};
+    final low = <K, int>{};
+    final onStack = <K>{};
+    final stack = <K>[];
+    final component = <K, int>{};
     var counter = 0;
     var components = 0;
     for (final start in edges.keys) {
       if (index.containsKey(start)) {
         continue;
       }
-      final work = <(String, Iterator<String>)>[];
-      void enter(String node) {
+      final work = <(K, Iterator<K>)>[];
+      void enter(K node) {
         index[node] = low[node] = counter++;
         stack.add(node);
         onStack.add(node);
@@ -3045,7 +3204,7 @@ final class _Reader {
           low[parent] = min(low[parent]!, low[node]!);
         }
         if (low[node] == index[node]) {
-          String member;
+          K member;
           do {
             member = stack.removeLast();
             onStack.remove(member);
@@ -3058,219 +3217,244 @@ final class _Reader {
     return component;
   }
 
-  /// OT-CAT-023: every declared type has a finite value. A node is a declared type (a template with its own parameters
-  /// bare), a closed use of a template, or a union taken as a parent (`@Name`: its own members only). A node has a value
-  /// when everything its required members name has one; a list, a map and a nullable slot can be empty and need nothing,
-  /// an enum has a value, and a union needs one of its cases. The nodes are the closed uses that required members reach,
-  /// each visited once. Every member the pass substitutes is measured and charged to a budget of its own first (the work
-  /// and the characters of the closing's budgets), so the pass is bounded by the declared types and that budget whatever
-  /// the closing stopped at.
+  /// OT-CAT-023: every type has a finite value. A type has one when everything its required members name has one; a list,
+  /// a map and a nullable slot can be empty and need nothing, a union needs one case, and a type parameter stands for a
+  /// type that has one. A template is judged once, in its declared form, and a use of it asks for the arguments of the
+  /// parameters the template requires, found by one fixed point over the templates, so no use is ever closed: the pass
+  /// visits each member and each use written in the catalog a bounded number of times and has no budget of its own (the
+  /// budget of OT-CAT-022 is that of closing). A template refused as non-regular is taken to have a value.
   void _checkFiniteValues(
     List<_RawType> types,
     Map<String, DeclRef?> parents,
     Map<String, Map<_RawMember, TypeRef?>> memberTypes,
   ) {
-    String keyOf(DeclRef use, bool base) => base ? '@$use' : '$use';
-    final needs = <String, List<String>>{};
-    final unions = <String>{};
-    // The pass has the work and the characters of the closing for itself, as the reference's pass has its own cap: after
-    // a refusal for depth alone the closing has stopped, and the closed uses that required members reach can be as many
-    // as 4 members per level over any number of levels. A member is charged when it is measured, before it is built.
-    var passWork = 0;
-    var passChars = 0;
-    final queue = <(DeclRef, bool, String)>[
+    final requirers = <String, _Requirer>{};
+    final work = Queue<(_Requirer, TypeRef?, _RequiredUse?, int)>();
+    final declared = [
       for (final t in types)
-        if (_byName[t.name] == t && !t.isEnum)
-          (
-            DeclRef(t.name, [for (final p in t.parameters) ParamRef(p)]),
-            false,
-            t.path,
-          ),
+        if (_byName[t.name] == t && !t.isEnum) t,
     ];
-    for (var next = 0; next < queue.length; next++) {
-      final (use, base, path) = queue[next];
-      final key = keyOf(use, base);
-      if (needs.containsKey(key)) {
-        continue;
+    for (final t in declared) {
+      if (t.isUnion) {
+        requirers['@${t.name}'] = _Requirer({});
+        requirers[t.name] = _Requirer({});
+      } else {
+        requirers[t.name] = _Requirer({
+          for (var i = 0; i < t.parameters.length; i++) t.parameters[i]: i,
+        });
       }
-      final list = needs[key] = [];
-      final decl = _byName[use.name];
-      if (decl == null || decl.isEnum) {
-        continue;
-      }
-      final bound = {
-        for (var i = 0; i < decl.parameters.length && i < use.args.length; i++)
-          decl.parameters[i]: use.args[i],
-      };
-      final argumentSizes = {
-        for (final entry in bound.entries)
-          entry.key: _measure(entry.value, const {}),
-      };
-      // A need is substituted only when its size is one a visit of the closing accepts, so no expression that the
-      // closing did not look at is built here: the closing refuses a member that is over it, and a catalog that has been
-      // refused for its depth alone has such members and is not closed further.
-      void need(TypeRef type, {bool asBase = false}) {
-        final substituted = type.substitute(bound);
-        if (substituted is DeclRef && _byName.containsKey(substituted.name)) {
-          list.add(keyOf(substituted, asBase));
-          queue.add((substituted, asBase, path));
-        }
-      }
-
-      bool tooBig(TypeRef type) {
-        final size = _measure(type, argumentSizes);
-        passWork++;
-        passChars += size.chars;
-        if (!_overVisit(size) &&
-            passWork <= _maxCloseWork &&
-            passChars <= _maxCloseChars) {
-          return false;
-        }
-        _limitReported = true;
-        _add(
-          'generic-instantiation-limit',
-          path,
-          "the finite-value check stops at '${use.name}': the member types it closes are too many or too large to check (OT-CAT-022)",
-        );
-        return true;
-      }
-
-      if (decl.isUnion && !base) {
-        unions.add(key);
-        for (final c in decl.cases) {
-          if (_byName.containsKey(c.type)) {
-            need(DeclRef(c.type));
-          } else {
-            // A case that is not declared is a need that nothing visits, which is met.
-            list.add(c.type);
-          }
-        }
-        continue;
-      }
-      if (decl.isObject && decl.parameters.length != use.args.length) {
-        continue;
-      }
-      for (final m in decl.members) {
-        if (memberTypes[decl.name]?[m] case final type?) {
-          if (tooBig(type)) {
-            return;
-          }
-          need(type);
-        }
-      }
-      final parent = decl.isObject ? parents[decl.name] : null;
-      if (parent != null) {
-        if (tooBig(parent)) {
-          return;
-        }
-        final named = parent.substitute(bound);
-        need(
-          parent,
-          asBase: named is DeclRef && (_byName[named.name]?.isUnion ?? false),
-        );
+    }
+    void need(_Requirer holder, String name) {
+      if (holder.needSet.add(name)) {
+        holder.needs.add(name);
       }
     }
 
-    bool met(String need) => !needs.containsKey(need);
-    final pending = <String, int>{};
-    final dependents = <String, List<String>>{};
-    final inhabited = <String>{};
-    final ready = <String>[];
-    for (final MapEntry(:key, value: list) in needs.entries) {
-      final open = [
-        for (final need in list)
-          if (!met(need)) need,
-      ];
-      for (final need in open) {
-        dependents.putIfAbsent(need, () => []).add(key);
+    bool isTemplate(String name, int arguments) {
+      final t = _byName[name];
+      return t != null &&
+          t.isObject &&
+          t.parameters.isNotEmpty &&
+          t.parameters.length == arguments;
+    }
+
+    for (final t in declared) {
+      if (!t.isObject || _nonRegular.contains(t.name)) {
+        continue;
       }
-      final count = unions.contains(key)
-          ? (open.length < list.length || list.isEmpty ? 0 : 1)
-          : open.length;
-      pending[key] = count;
-      if (count == 0) {
-        inhabited.add(key);
-        ready.add(key);
+      final holder = requirers[t.name]!;
+      final chainValid = _chainValid(t, parents);
+      final parent = parents[t.name];
+      for (final m in t.members) {
+        if (memberTypes[t.name]![m] case final type?) {
+          work.add((holder, type, null, 0));
+        }
+      }
+      if (parent != null && chainValid) {
+        // A parent that parent-cycle refuses is not followed; a union as a parent is its base members.
+        if (parent.args.isEmpty && (_byName[parent.name]?.isUnion ?? false)) {
+          need(holder, '@${parent.name}');
+        } else {
+          work.add((holder, parent, null, 0));
+        }
       }
     }
-    for (var next = 0; next < ready.length; next++) {
-      for (final dependent in dependents[ready[next]] ?? const <String>[]) {
-        final left = pending[dependent]! - 1;
-        pending[dependent] = left;
-        if (left == 0 && inhabited.add(dependent)) {
-          ready.add(dependent);
+    for (final u in declared.where((t) => t.isUnion)) {
+      final anyOf = requirers[u.name]!;
+      for (final c in u.cases) {
+        need(anyOf, c.type);
+      }
+      final members = requirers['@${u.name}']!;
+      for (final m in u.members) {
+        if (memberTypes[u.name]?[m] case final type?) {
+          work.add((members, type, null, 0));
         }
       }
     }
 
-    // A type whose parent chain has a cycle, or reaches one, is judged by `parent-cycle` and not here (the reference
-    // skips it). Each name is settled once, so the walks of all the types together are linear.
-    final cyclic = <String, bool>{};
-    bool chainHasCycle(String start) {
-      final path = <String>[];
-      final onPath = <String>{};
-      var result = false;
-      for (String? name = start; name != null; name = parents[name]?.name) {
-        final known = cyclic[name];
-        if (known != null) {
-          result = known;
+    while (work.isNotEmpty) {
+      final (holder, expression, use, argument) = work.removeFirst();
+      if (use != null) {
+        if (use.arguments.add(argument)) {
+          work.add((use.holder, use.use.args[argument], null, 0));
+        }
+        continue;
+      }
+      switch (expression) {
+        case ListRef() || NullableRef() || MapRef():
+          // Not required: a list, a map and a nullable slot can be empty or null.
           break;
-        }
-        if (!onPath.add(name)) {
-          result = true;
+        case ParamRef(:final name):
+          // A type parameter stands for a type that has a value: its use requires the argument of the use.
+          final position = holder.parameters[name];
+          if (position != null && holder.required.add(position)) {
+            for (final user in holder.uses) {
+              work.add((holder, null, user, position));
+            }
+          }
+        case DeclRef(:final name, :final args) when args.isEmpty:
+          if (requirers.containsKey(name) &&
+              (_byName[name]?.parameters.isEmpty ?? false)) {
+            need(holder, name);
+          }
+        case DeclRef(:final name, :final args)
+            when requirers.containsKey(name) &&
+                isTemplate(name, args.length) &&
+                !_nonRegular.contains(name):
+          final callee = requirers[name]!;
+          final required = _RequiredUse(holder, expression);
+          callee.uses.add(required);
+          need(holder, name);
+          for (final position in callee.required.toList()) {
+            work.add((holder, null, required, position));
+          }
+        default:
           break;
-        }
-        path.add(name);
       }
-      for (final name in path) {
-        cyclic[name] = result;
-      }
-      return result;
     }
 
-    for (final t in types) {
-      if (_byName[t.name] != t || t.isEnum || chainHasCycle(t.name)) {
+    final inhabited = _inhabited({
+      for (final entry in requirers.entries)
+        entry.key: (
+          entry.value.needs,
+          !entry.key.startsWith('@') && (_byName[entry.key]?.isUnion ?? false),
+        ),
+    });
+    for (final t in declared) {
+      if (t.isObject && !_chainValid(t, parents)) {
         continue;
       }
-      final key = t.isObject
-          ? '${DeclRef(t.name, [for (final p in t.parameters) ParamRef(p)])}'
-          : t.name;
-      if (needs.containsKey(key) && !inhabited.contains(key)) {
-        _add(
-          'uninhabitable-type',
-          t.path,
-          t.isObject
-              ? "'${t.name}' has no finite value: its required members lead back to itself"
-              : "'${t.name}' has no finite value: none of its cases has one",
-        );
+      if (inhabited.contains(t.name)) {
+        continue;
       }
+      _add(
+        'uninhabitable-type',
+        t.path,
+        t.isObject
+            ? "'${t.name}' has no finite value: its required members lead back to itself"
+            : "'${t.name}' has no finite value: none of its cases has one",
+      );
     }
   }
 
-  /// The separators (`<`, `>` and `,`) and the characters in the text of [type] with each parameter of [arguments]
-  /// replaced by an argument of that size, counted on the structure: the text is not built, so the count costs the size of
-  /// [type] and no more, whatever the arguments name.
-  _Size _measure(TypeRef type, Map<String, _Size> arguments) => switch (type) {
-    KindRef(:final kind) => _Size(0, kind.length),
-    ParamRef(:final name) => arguments[name] ?? _Size(0, name.length),
-    ListRef(:final item) => _measure(item, arguments) + const _Size(2, 6),
-    NullableRef(:final item) => _measure(item, arguments) + const _Size(2, 10),
-    MapRef(:final value, :final uuidKey) =>
-      _measure(value, arguments) +
-          (uuidKey ? const _Size(3, 10) : const _Size(2, 5)),
-    DeclRef(:final name, :final args) =>
-      args.isEmpty
-          ? _Size(0, name.length)
-          : args.fold(
-              _Size(args.length + 1, name.length + args.length + 1),
-              (sum, a) => sum + _measure(a, arguments),
-            ),
+  /// The verdict of [_chainValid] for each name it has walked: every name of a walk has the verdict of the walk, so a chain is
+  /// walked once for the catalog.
+  final Map<String, bool> _chainVerdicts = {};
+
+  /// Whether the parent chain of [t] has no cycle and every parent is declared (a chain that `parent-cycle` refuses is not
+  /// followed).
+  bool _chainValid(_RawType t, Map<String, DeclRef?> parents) {
+    final path = <String>[];
+    final onPath = <String>{};
+    var valid = true;
+    for (String? name = t.name; name != null; name = parents[name]?.name) {
+      final known = _chainVerdicts[name];
+      if (known != null) {
+        valid = known;
+        break;
+      }
+      if (!onPath.add(name)) {
+        valid = false;
+        break;
+      }
+      path.add(name);
+      if (_byName[name] == null) {
+        break;
+      }
+    }
+    for (final name in path) {
+      _chainVerdicts[name] = valid;
+    }
+    return valid;
+  }
+
+  /// The nodes that have a value: a worklist over the reverse edges, linear in nodes and edges. A need that is no node, or
+  /// an enum, has one.
+  Set<String> _inhabited(Map<String, (List<String>, bool)> nodes) {
+    bool trivial(String name) =>
+        !nodes.containsKey(name) || (_byName[name]?.isEnum ?? false);
+    final pending = <String, int>{};
+    final reverse = <String, List<String>>{};
+    final inhabited = <String>{};
+    final queue = Queue<String>();
+    for (final MapEntry(:key, value: (needs, anyOf)) in nodes.entries) {
+      pending[key] = anyOf
+          ? (needs.isEmpty || needs.any(trivial) ? 0 : 1)
+          : needs.where((n) => !trivial(n)).length;
+      for (final need in needs.where((n) => !trivial(n))) {
+        reverse.putIfAbsent(need, () => []).add(key);
+      }
+      if (pending[key] == 0 && inhabited.add(key)) {
+        queue.add(key);
+      }
+    }
+    while (queue.isNotEmpty) {
+      final done = queue.removeFirst();
+      for (final dependent in reverse[done] ?? const <String>[]) {
+        if (!inhabited.contains(dependent)) {
+          final left = pending[dependent]! - 1;
+          pending[dependent] = left;
+          if (left == 0) {
+            inhabited.add(dependent);
+            queue.add(dependent);
+          }
+        }
+      }
+    }
+    return inhabited;
+  }
+
+  /// The parts of [type]: each name, kind, `list`, `map` (its key is a part too) and `nullable`; a type parameter counts as
+  /// the argument it is bound to in [sizes]. Counted on the structure, so the expression is never built.
+  int _parts(TypeRef type, Map<String, int> sizes) => switch (type) {
+    KindRef() => 1,
+    ParamRef(:final name) => sizes[name] ?? 1,
+    ListRef(:final item) => 1 + _parts(item, sizes),
+    NullableRef(:final item) => 1 + _parts(item, sizes),
+    MapRef(:final value) => 1 + _parts(value, sizes),
+    DeclRef(:final args) => args.fold(1, (sum, a) => sum + _parts(a, sizes)),
   };
 
-  /// Whether a member type of that [size] after closing is over what one visit may build: more parts than OT-CAT-022
-  /// allows a closed use, or more characters than any closed use of a catalog of this size can have.
-  bool _overVisit(_Size size) =>
-      size.separators > _maxVisitSeparators || size.chars > _maxVisitChars;
+  /// Whether [use] is a closed use: every type it names is declared and it names no type parameter.
+  bool _isClosedUse(DeclRef use) =>
+      !_namesParameter(use) && !_namesUndeclared(use);
+
+  bool _namesUndeclared(TypeRef type) => switch (type) {
+    ParamRef() || KindRef() => false,
+    ListRef(:final item) || NullableRef(:final item) => _namesUndeclared(item),
+    MapRef(:final value) => _namesUndeclared(value),
+    DeclRef(:final name, :final args) =>
+      _byName[name] == null || args.any(_namesUndeclared),
+  };
+
+  /// Whether [type] names a type parameter: a use of that kind is no closed use (OT-CAT-022).
+  bool _namesParameter(TypeRef type) => switch (type) {
+    ParamRef() => true,
+    KindRef() => false,
+    ListRef(:final item) || NullableRef(:final item) => _namesParameter(item),
+    MapRef(:final value) => _namesParameter(value),
+    DeclRef(:final args) => args.any(_namesParameter),
+  };
 
   /// The entries of `closedUses` (OT-CAT-004): each a closed use of a template, in order, unique, and not already named
   /// or reached by the rest of the catalog, including the types operations name.
@@ -3278,12 +3462,14 @@ final class _Reader {
     Map<String, _RawType> templates,
     Map<String, DeclRef?> parents,
     Map<String, Map<_RawMember, TypeRef?>> memberTypes,
-    Map<String, DeclRef> closed,
+    Map<int, DeclRef> closed,
     void Function(TypeRef, void Function(DeclRef)) uses,
   ) {
-    final base = closed.keys.toSet();
+    // The closed uses that something other than an entry names, or that closing a template one of them names reaches (a template
+    // that closing refused reaches nothing): an entry for one of them is redundant.
+    final base = _reachedKeys(_rootUses);
     final entries = <int, DeclRef>{};
-    final reached = <int, Map<String, DeclRef>>{};
+    final writtenUses = <int, List<DeclRef>>{};
     for (var i = 0; i < _closedUses.length; i++) {
       final text = _closedUses[i];
       if (text == null) {
@@ -3303,10 +3489,13 @@ final class _Reader {
         continue;
       }
       entries[i] = use;
-      final own = <String, DeclRef>{};
-      _close(use, path, templates, parents, memberTypes, own, uses);
-      reached[i] = own;
-      closed.addAll(own);
+      _entryUses.add(use);
+      // The entry and the closed uses that its arguments write are closed, and are where its reach begins.
+      final written = writtenUses[i] = [];
+      uses(use, (u) {
+        written.add(u);
+        _close(u, path, templates, parents, memberTypes, closed, uses);
+      });
     }
     final texts = [for (final t in _closedUses) ?t];
     if (texts.toSet().length != texts.length) {
@@ -3331,18 +3520,29 @@ final class _Reader {
     if (texts.toSet().length != texts.length) {
       return;
     }
-    final entryTexts = {
-      for (final entry in entries.entries) entry.key: entry.value.toString(),
+    final entryKeys = {
+      for (final entry in entries.entries) entry.key: _intern(entry.value),
     };
+    // What closing each entry reaches: which entries are its closed use or are reached from it through the expansions that
+    // closing made once (OT-CAT-022). A use that was closed before is reached again and charged nothing.
+    final order = entries.keys.toList();
+    final position = {for (var n = 0; n < order.length; n++) order[n]: n};
+    final reached = _entriesReachedFrom(
+      [for (final i in order) entryKeys[i]!],
+      [
+        for (final i in order) [for (final u in writtenUses[i]!) _intern(u)],
+      ],
+    );
     for (final i in entries.keys) {
-      final key = entryTexts[i]!;
+      final key = entryKeys[i]!;
       var redundant = base.contains(key);
       for (final j in entries.keys) {
         if (redundant || j == i) {
           continue;
         }
-        final reachesIt = reached[j]!.containsKey(key) && entryTexts[j] != key;
-        final reachesBack = reached[i]!.containsKey(entryTexts[j]);
+        final reachesIt =
+            _bit(reached[position[j]!], position[i]!) && entryKeys[j] != key;
+        final reachesBack = _bit(reached[position[i]!], position[j]!);
         // Of two entries that reach each other, the later one is redundant.
         if (reachesIt && (!reachesBack || j < i)) {
           redundant = true;
@@ -3352,90 +3552,256 @@ final class _Reader {
         _add(
           'redundant-closed-use',
           pointer('/closedUses', i),
-          '$key is already named or reached by the rest of the catalog',
+          '${entries[i]} is already named or reached by the rest of the catalog',
         );
       }
     }
   }
 
+  static bool _bit(BigInt bits, int index) =>
+      ((bits >> index) & BigInt.one) == BigInt.one;
+
+  /// For each entry, the entries (by position) that are among the closed uses it writes (`starts`: itself and those its
+  /// arguments write) or that closing them reaches, as the bits of a number; `entryKeys` are the numbers of the entries
+  /// themselves. The expansions that closing made are one graph over the closed uses; its components are found once (Tarjan,
+  /// with no stack of calls) and the entries a component reaches are the entries it holds and those of the components it has an
+  /// edge to, so the work is the size of the graph and not that size for each entry (OT-CAT-022: every other work of a check is
+  /// bounded by the size of the catalog and the three limits).
+  /// The closed uses that closing reaches from [starts]: the keys themselves and, through the expansions, those below them.
+  Set<int> _reachedKeys(Iterable<int> starts) {
+    final seen = <int>{};
+    final stack = [...starts];
+    while (stack.isNotEmpty) {
+      final key = stack.removeLast();
+      if (seen.add(key)) {
+        stack.addAll(_expansionKeys(key));
+      }
+    }
+    return seen;
+  }
+
+  /// The numbers of the closed uses that closing the closed use [key] once reaches: none when the count limit stopped the
+  /// closing or a member of a use of its template was refused (OT-CAT-022).
+  List<int> _expansionKeys(int key) =>
+      _countLimitReached || _closureRefused.contains(_expansionTemplate[key])
+      ? const []
+      : [
+          for (final inner in _expansions[key] ?? const <DeclRef>[])
+            _intern(inner),
+        ];
+
+  List<BigInt> _entriesReachedFrom(
+    List<int> entryKeys,
+    List<List<int>> starts,
+  ) {
+    final edges = <int, List<int>>{};
+    final pending = [...entryKeys, for (final keys in starts) ...keys];
+    while (pending.isNotEmpty) {
+      final key = pending.removeLast();
+      if (!edges.containsKey(key)) {
+        final next = edges[key] = _expansionKeys(key);
+        pending.addAll(next);
+      }
+    }
+    final component = _stronglyConnected<int>(edges);
+    final nodesOf = <int, List<int>>{};
+    for (final key in edges.keys) {
+      nodesOf.putIfAbsent(component[key]!, () => []).add(key);
+    }
+    final bits = <int, BigInt>{};
+    for (var n = 0; n < entryKeys.length; n++) {
+      final c = component[entryKeys[n]]!;
+      bits[c] = (bits[c] ?? BigInt.zero) | (BigInt.one << n);
+    }
+    // A component has a greater number than every component it reaches, so those are done when it is.
+    for (var c = 0; c < nodesOf.length; c++) {
+      var held = bits[c] ?? BigInt.zero;
+      for (final key in nodesOf[c]!) {
+        for (final child in edges[key]!) {
+          final other = component[child]!;
+          if (other != c) {
+            held |= bits[other]!;
+          }
+        }
+      }
+      bits[c] = held;
+    }
+    return [
+      for (final keys in starts)
+        keys.fold(BigInt.zero, (held, key) => held | bits[component[key]!]!),
+    ];
+  }
+
   /// Compares two ASCII texts by their UTF-8 bytes.
   int _compareBytes(String a, String b) => a.compareTo(b);
 
+  /// Closes [use], and every closed use that closing reaches, depth first in member order (OT-CAT-022). Each closed use is
+  /// closed once for the whole catalog in [closed]: a use that is counted already adds nothing and reports nothing. A use
+  /// that still names a type parameter is not closed here (the template that holds it is judged as it is declared). The
+  /// one `generic-instantiation-limit` of the catalog is reported at [origin], the type expression whose closing first
+  /// reaches a limit; a closed use that passes the first or the third limit stops the closing, and a member that passes
+  /// the second closes nothing of its use. The work list is explicit, so a chain of templates does not use the stack.
   void _close(
     DeclRef use,
     String origin,
     Map<String, _RawType> templates,
     Map<String, DeclRef?> parents,
     Map<String, Map<_RawMember, TypeRef?>> memberTypes,
-    Map<String, DeclRef> closed,
+    Map<int, DeclRef> closed,
     void Function(TypeRef, void Function(DeclRef)) uses,
   ) {
-    final key = use.toString();
-    if (closed.containsKey(key)) {
-      return;
-    }
-    if (closed.length >= _maxClosedUses ||
-        key.split(RegExp(r'[<>,]')).length > _maxExpressionParts) {
-      _limitReported = true;
-      _add(
-        'generic-instantiation-limit',
-        origin,
-        'closing the templates needs more than $_maxClosedUses closed uses or an expression of more than $_maxExpressionParts parts',
-      );
-      return;
-    }
-    closed[key] = use;
-    final template = templates[use.name];
-    if (template == null) {
-      return;
-    }
-    final bound = {
-      for (var i = 0; i < template.parameters.length; i++)
-        template.parameters[i]: use.args[i],
-    };
-    final argumentSizes = {
-      for (final entry in bound.entries)
-        entry.key: _measure(entry.value, const {}),
-    };
-    void visit(TypeRef type) {
-      if (_closeWork > _maxCloseWork || _closeChars > _maxCloseChars) {
-        return;
+    final pending = <DeclRef>[use];
+    while (pending.isNotEmpty && !_countLimitReached) {
+      final current = pending.removeLast();
+      final template = templates[current.name];
+      if (template == null ||
+          current.args.length != template.parameters.length ||
+          _namesParameter(current) ||
+          _nonRegular.contains(template.name)) {
+        continue;
       }
-      final size = _measure(type, argumentSizes);
-      if (_overVisit(size)) {
-        // Counted on the structure, so that the expression is never built, printed or walked: one visit costs at most
-        // the size of the member type and of the arguments, whatever they name.
-        _limitReported = true;
-        _add(
-          'generic-instantiation-limit',
+      final key = _intern(current);
+      if (closed.containsKey(key)) {
+        continue;
+      }
+      closed[key] = current;
+      if (closed.length > _maxClosedUses) {
+        _countLimitReached = true;
+        _reportLimit(
           origin,
-          'a member type of ${template.name} closes to an expression of more than $_maxExpressionParts parts or $_maxVisitChars characters',
+          'the catalog has more than $_maxClosedUses distinct closed uses: the check stops here (OT-CAT-022)',
         );
-        return;
+        break;
       }
-      if (!_spend(origin, size.chars)) {
-        return;
+      if (_parts(current, const {}) > _maxNodes) {
+        _reportLimit(
+          origin,
+          "closing '${template.name}' leads to an expression of more than $_maxNodes parts: the check stops here (OT-CAT-022)",
+        );
+        _closureRefused.add(template.name);
+        continue;
       }
-      final substituted = type.substitute(bound);
-      if (_withinDepth(substituted, origin) == null) {
-        return;
+      final bound = {
+        for (var i = 0; i < template.parameters.length; i++)
+          template.parameters[i]: current.args[i],
+      };
+      final sizes = {
+        for (final entry in bound.entries)
+          entry.key: _parts(entry.value, const {}),
+      };
+      final ownMembers = <TypeRef>[
+        for (final m in template.members) ?memberTypes[template.name]![m],
+      ];
+      final members = <TypeRef>[...ownMembers, ?parents[template.name]];
+      var refused = false;
+      for (final type in members) {
+        if (_parts(type, sizes) > _maxNodes) {
+          _reportLimit(
+            origin,
+            "closing '${template.name}' leads to an expression of more than $_maxNodes parts: the check stops here (OT-CAT-022)",
+          );
+          refused = true;
+          _closureRefused.add(template.name);
+          break;
+        }
+        _closedParts += _parts(type, sizes);
+        if (_closedParts > _maxParts) {
+          _countLimitReached = true;
+          _reportLimit(
+            origin,
+            'the closed members of the catalog have more than $_maxParts parts in all: the check stops here (OT-CAT-022)',
+          );
+          refused = true;
+          break;
+        }
       }
-      uses(
-        substituted,
-        (u) => _close(u, origin, templates, parents, memberTypes, closed, uses),
-      );
+      if (refused) {
+        continue;
+      }
+      final inners = <DeclRef>[];
+      final innerKeys = <int>{};
+      final madeMembers = <(TypeRef, bool)>[];
+      _closedMembers[key] = madeMembers;
+      for (var i = 0; i < members.length; i++) {
+        final closedMember = members[i].substitute(bound);
+        // The parent is the last of the members, and a union reached by it does not pull its cases (OT-CAT-111).
+        madeMembers.add((closedMember, i < ownMembers.length));
+        if (_withinDepth(closedMember, origin) == null) {
+          continue;
+        }
+        uses(closedMember, (u) {
+          final inner = templates[u.name];
+          if (inner != null &&
+              inner.parameters.length == u.args.length &&
+              innerKeys.add(_intern(u))) {
+            inners.add(u);
+          }
+        });
+      }
+      _expansions[key] = inners;
+      _expansionTemplate[key] = template.name;
+      // The stack pops the last pushed first: push in reverse so the first use of the first member is closed first.
+      for (var i = inners.length - 1; i >= 0; i--) {
+        pending.add(inners[i]);
+      }
     }
+  }
 
-    final parent = parents[template.name];
-    if (parent != null) {
-      visit(parent);
+  /// The entries of `closedUses` that are closed uses, in order: the roots of the walk of OT-CAT-111 that no member names.
+  final List<DeclRef> _entryUses = [];
+
+  /// The closed members that closing a closed use made, by the number of the use, each with whether it is a member (and not
+  /// the parent): what the walk of OT-CAT-111 walks, so that it makes no closed use of its own. A use that closing refused or
+  /// did not reach has none.
+  final Map<int, List<(TypeRef, bool)>> _closedMembers = {};
+
+  /// The closed uses that closing a closed use once reaches, each once, by the number of the use (the closed uses that were closed;
+  /// a use that closing refused has none).
+  final Map<int, List<DeclRef>> _expansions = {};
+
+  /// The template of each closed use of [_expansions], and the templates that closing refused for a member of more than 1,024
+  /// parts: no use of such a template is taken to reach anything (the check of the reference stops closing the template).
+  final Map<int, String> _expansionTemplate = {};
+  final Set<String> _closureRefused = {};
+
+  /// The numbers of the closed uses that the types, the services and the records name (every root but the entries of `closedUses`).
+  final Set<int> _rootUses = {};
+
+  final Map<String, int> _ids = {};
+  final Map<TypeRef, int> _idOfNode = Map.identity();
+
+  /// The number of the structure of [type]: equal for equal expressions, made from the numbers of its parts, so the text
+  /// of an expression is never built (it can be millions of characters long, OT-CAT-022). A node is numbered once.
+  int _intern(TypeRef type) {
+    final known = _idOfNode[type];
+    if (known != null) {
+      return known;
     }
-    for (final m in template.members) {
-      final type = memberTypes[template.name]![m];
-      if (type != null) {
-        visit(type);
-      }
+    final key = switch (type) {
+      KindRef(:final kind) => 'K$kind',
+      ParamRef(:final name) => 'P${_nameId(name)}',
+      ListRef(:final item) => 'L${_intern(item)}',
+      NullableRef(:final item) => 'N${_intern(item)}',
+      MapRef(:final value, :final uuidKey) =>
+        'M${uuidKey ? 1 : 0},${_intern(value)}',
+      DeclRef(:final name, :final args) =>
+        'D${_nameId(name)}:${[for (final a in args) _intern(a)].join(',')}',
+    };
+    final id = _ids.putIfAbsent(key, () => _ids.length);
+    _idOfNode[type] = id;
+    return id;
+  }
+
+  final Map<String, int> _nameIds = {};
+  int _nameId(String name) => _nameIds.putIfAbsent(name, () => _nameIds.length);
+
+  /// Reports the one `generic-instantiation-limit` of a catalog, at the first place that reaches a limit (OT-CAT-022).
+  void _reportLimit(String path, String message) {
+    if (_limitReported) {
+      return;
     }
+    _limitReported = true;
+    _add('generic-instantiation-limit', path, message);
   }
 }
 
@@ -3462,15 +3828,29 @@ final class _EnumSlot extends _ClientDefaultSlot {
 }
 
 /// OT-CAT-111 request and read sets. A union reached as a parent does not pull its cases; a union
-/// reached as a value does.
+/// reached as a value does. The walk has no count of steps and no depth of its own and uses no stack of calls: it walks the
+/// declared types and the closed members that closing made (OT-CAT-022), each type once per side, and it stops, as
+/// [limited], at a closed use that closing refused or did not reach.
 final class _ReachWalk {
-  _ReachWalk(this._byName, this._parents, this._memberTypes);
+  _ReachWalk(
+    this._byName,
+    this._parents,
+    this._memberTypes,
+    this._intern,
+    this._closedMembers,
+    this._isClosed,
+  );
 
   final Map<String, _RawType> _byName;
   final Map<String, DeclRef?> _parents;
   final Map<String, Map<_RawMember, TypeRef?>> _memberTypes;
+  final int Function(TypeRef) _intern;
+  final Map<int, List<(TypeRef, bool)>> _closedMembers;
+
+  /// Whether a use of a template is a closed use: it names declared types only and no type parameter.
+  final bool Function(DeclRef) _isClosed;
   final Set<String> _expanded = {};
-  int _steps = 0;
+  final List<(TypeRef, bool, bool)> _work = [];
 
   final Set<String> requestNames = {};
   final Set<String> readNames = {};
@@ -3478,121 +3858,102 @@ final class _ReachWalk {
 
   void consider(OperationDecl operation) {
     final request = operation.shape != 'push';
-    walk(operation.response, asValue: true, request: false, depth: 0);
+    walk(operation.response, asValue: true, request: false);
     final body = operation.request;
     if (body != null) {
-      walk(body, asValue: true, request: request, depth: 0);
+      walk(body, asValue: true, request: request);
     }
     for (final parameter in operation.parameters) {
-      walk(parameter.type, asValue: true, request: request, depth: 0);
+      walk(parameter.type, asValue: true, request: request);
     }
   }
 
   void rootName(String name, {required bool request}) {
-    walk(DeclRef(name), asValue: true, request: request, depth: 0);
+    walk(DeclRef(name), asValue: true, request: request);
   }
 
+  /// Walks [expression] and everything it reaches.
   void walk(
     TypeRef expression, {
     required bool asValue,
     required bool request,
-    required int depth,
   }) {
-    if (limited) {
-      return;
+    _push(expression, asValue, request);
+    while (_work.isNotEmpty && !limited) {
+      final (next, nextAsValue, nextRequest) = _work.removeLast();
+      _process(next, nextAsValue, nextRequest);
     }
-    if (depth > _maxNesting ||
-        expression.toString().length > _maxExpressionLength) {
-      limited = true;
-      return;
-    }
-    _steps++;
-    if (_steps > 8192) {
-      limited = true;
-      return;
-    }
-    switch (expression) {
-      case ListRef(:final item):
-        walk(item, asValue: true, request: request, depth: depth + 1);
-      case MapRef(:final value):
-        walk(value, asValue: true, request: request, depth: depth + 1);
-      case NullableRef(:final item):
-        walk(item, asValue: true, request: request, depth: depth + 1);
-      case KindRef() || ParamRef():
-        return;
-      case DeclRef(:final name, :final args):
-        _walkNamed(
-          name,
-          args,
-          asValue: asValue,
-          request: request,
-          depth: depth,
-        );
+    _work.clear();
+  }
+
+  void _push(TypeRef expression, bool asValue, bool request) {
+    if (!limited) {
+      _work.add((expression, asValue, request));
     }
   }
 
-  void _walkNamed(
-    String name,
-    List<TypeRef> args, {
-    required bool asValue,
-    required bool request,
-    required int depth,
-  }) {
-    final decl = _byName[name];
+  void _process(TypeRef expression, bool asValue, bool request) {
+    switch (expression) {
+      case ListRef(:final item) || NullableRef(:final item):
+        _push(item, true, request);
+      case MapRef(:final value):
+        _push(value, true, request);
+      case KindRef() || ParamRef():
+        return;
+      case DeclRef():
+        _processNamed(expression, asValue, request);
+    }
+  }
+
+  void _processNamed(DeclRef named, bool asValue, bool request) {
+    final decl = _byName[named.name];
     if (decl == null || decl.isEnum) {
       return;
     }
     if (decl.isUnion) {
-      if (args.isEmpty) {
-        _walkUnion(decl, asValue: asValue, request: request, depth: depth);
+      if (named.args.isEmpty) {
+        _walkUnion(decl, asValue: asValue, request: request);
       }
       return;
     }
-    _walkObject(decl, DeclRef(name, args), request: request, depth: depth);
+    _walkObject(decl, named, request: request);
   }
 
-  void _walkObject(
-    _RawType obj,
-    DeclRef named, {
-    required bool request,
-    required int depth,
-  }) {
-    if (!_expanded.add('${_side(request)}obj:$named') || limited) {
+  void _walkObject(_RawType obj, DeclRef named, {required bool request}) {
+    if (obj.parameters.length != named.args.length ||
+        !_expanded.add('${_side(request)}obj:${_intern(named)}')) {
       return;
     }
     _names(request).add(obj.name);
-    if (obj.parameters.length != named.args.length) {
-      return;
-    }
-    final bound = {
-      for (var i = 0; i < obj.parameters.length; i++)
-        obj.parameters[i]: named.args[i],
-    };
-    final members = _memberTypes[obj.name];
-    if (members != null) {
-      for (final member in obj.members) {
-        final type = members[member];
-        if (type != null) {
-          walk(
-            type.substitute(bound),
-            asValue: true,
-            request: request,
-            depth: depth + 1,
-          );
-          if (limited) {
-            return;
+    if (obj.parameters.isEmpty) {
+      final members = _memberTypes[obj.name];
+      if (members != null) {
+        for (final member in obj.members) {
+          final type = members[member];
+          if (type != null) {
+            _push(type, true, request);
           }
         }
       }
+      final parent = _parents[obj.name];
+      if (parent != null) {
+        _push(parent, false, request);
+      }
+      return;
     }
-    final parent = _parents[obj.name];
-    if (parent != null) {
-      walk(
-        parent.substitute(bound),
-        asValue: false,
-        request: request,
-        depth: depth + 1,
-      );
+    // A use that names a type that is not declared, or a type parameter, is no closed use: the other rules report it.
+    if (!_isClosed(named)) {
+      return;
+    }
+    // A closed use that closing refused or did not reach stops the walk: every clientDefault is taken to be reachable from a
+    // read, and the one `generic-instantiation-limit` is the finding of the closing.
+    final closedMembers = _closedMembers[_intern(named)];
+    if (closedMembers == null) {
+      limited = true;
+      return;
+    }
+    for (final (member, isMember) in closedMembers) {
+      _push(member, isMember, request);
     }
   }
 
@@ -3600,7 +3961,6 @@ final class _ReachWalk {
     _RawType union, {
     required bool asValue,
     required bool request,
-    required int depth,
   }) {
     final side = _side(request);
     if (asValue) {
@@ -3608,17 +3968,9 @@ final class _ReachWalk {
         return;
       }
       _names(request).add(union.name);
-      _walkUnionMembers(union, request: request, depth: depth);
+      _walkUnionMembers(union, request: request);
       for (final c in union.cases) {
-        walk(
-          DeclRef(c.type),
-          asValue: true,
-          request: request,
-          depth: depth + 1,
-        );
-        if (limited) {
-          return;
-        }
+        _push(DeclRef(c.type), true, request);
       }
       return;
     }
@@ -3626,14 +3978,10 @@ final class _ReachWalk {
       return;
     }
     _names(request).add(union.name);
-    _walkUnionMembers(union, request: request, depth: depth);
+    _walkUnionMembers(union, request: request);
   }
 
-  void _walkUnionMembers(
-    _RawType union, {
-    required bool request,
-    required int depth,
-  }) {
+  void _walkUnionMembers(_RawType union, {required bool request}) {
     if (!_expanded.add('${_side(request)}umem:${union.name}')) {
       return;
     }
@@ -3644,10 +3992,7 @@ final class _ReachWalk {
     for (final member in union.members) {
       final type = members[member];
       if (type != null) {
-        walk(type, asValue: true, request: request, depth: depth + 1);
-        if (limited) {
-          return;
-        }
+        _push(type, true, request);
       }
     }
   }
@@ -3657,13 +4002,28 @@ final class _ReachWalk {
   static String _side(bool request) => request ? 'req:' : 'read:';
 }
 
-/// The separators and characters of the text of a type expression (see `_Reader._measure`).
-final class _Size {
-  const _Size(this.separators, this.chars);
+/// A type or a union base that the finite-value pass judges: the members and the parent it requires, with the position of
+/// each type parameter it has.
+final class _Requirer {
+  _Requirer(this.parameters);
 
-  final int separators;
-  final int chars;
+  /// The position of each type parameter of the template.
+  final Map<String, int> parameters;
 
-  _Size operator +(_Size other) =>
-      _Size(separators + other.separators, chars + other.chars);
+  /// The positions of the type parameters whose argument must have a finite value for a use of this template to have one.
+  final Set<int> required = {};
+
+  /// The uses of this template that the types judged so far require.
+  final List<_RequiredUse> uses = [];
+  final List<String> needs = [];
+  final Set<String> needSet = {};
+}
+
+/// A use of a template inside a required member, and the arguments of it that are already required.
+final class _RequiredUse {
+  _RequiredUse(this.holder, this.use);
+
+  final _Requirer holder;
+  final DeclRef use;
+  final Set<int> arguments = {};
 }

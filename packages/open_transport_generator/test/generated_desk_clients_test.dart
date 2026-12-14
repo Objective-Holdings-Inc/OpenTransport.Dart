@@ -157,6 +157,68 @@ void main() {
     expect(changes.current.text, 'mine');
   });
 
+  test('the message of DeskProblem holds the status and the code of a protocol problem, and no text of the peer (OT-SES-404)', () {
+    const hostile = Problem(
+      status: 503,
+      title: '\u001b[31mred\nforged line',
+      type: 'https://elsewhere.example/x',
+    );
+    expect(const DeskProblem(hostile).toString(), 'DeskProblem: 503');
+    expect(
+      DeskProblem(ProblemCodes.forbidden).toString(),
+      'DeskProblem: 403 forbidden',
+    );
+  });
+
+  test('a call in flight when the session ends fails with SessionCancelled, not missing-end (OT-SES-241, OT-SES-264)', () async {
+    late DuplexSession transport;
+    final items = await _start(
+      fault: 'hold',
+      wrap: (client) => transport = client,
+    );
+    final failed = expectLater(
+      items.get(itemId),
+      throwsA(isA<SessionCancelled>()),
+    );
+    await pump();
+    // The connection is gone: no close code is written, and the reads of its streams end (OT-SES-264).
+    (transport as LostConnection).loseConnection();
+    await failed;
+  });
+
+  test('a call in flight when the peer closes the connection fails with SessionCancelled, and nothing ended the session but the peer (OT-SES-241)', () async {
+    late _DeadConnection transport;
+    final items = await _start(
+      fault: 'hold',
+      wrap: (client) => transport = _DeadConnection(client),
+    );
+    final failed = expectLater(
+      items.get(itemId),
+      throwsA(isA<SessionCancelled>().having((e) => e.cause, 'cause', isNull)),
+    );
+    await pump();
+    transport.closeByPeer(SessionCloseCode.goingAway);
+    await failed;
+  });
+
+  test('a call in flight when the client ends the session for a control stream it cannot read fails with SessionCancelled that holds the failure as its cause (OT-SES-264)', () async {
+    late _DeadConnection transport;
+    final items = await _start(
+      fault: 'hold',
+      wrap: (client) => transport = _DeadConnection(client),
+    );
+    final failure = StateError('the control stream failed');
+    final failed = expectLater(
+      items.get(itemId),
+      throwsA(
+        isA<SessionCancelled>().having((e) => e.cause, 'cause', same(failure)),
+      ),
+    );
+    await pump();
+    transport.failControl(failure);
+    await failed;
+  });
+
   test('a missing Get throws DeskProblem', () async {
     final items = await _start();
     try {
@@ -594,6 +656,9 @@ final class _DeskOpsHandler implements OperationHandler {
   @override
   Future<void> handle(OperationCall operation) async {
     switch (operation.operation.key) {
+      case 'v1/items/get/{id}' when fault == 'hold':
+        // The call is in flight until the session ends or the client cancels.
+        await operation.cancellation;
       case 'v1/items/get/{id}' when fault == 'reset':
         await operation.stream.reset(StreamResetCode.refused);
       case 'v1/items/get/{id}' when fault == 'garbage':
@@ -935,4 +1000,51 @@ final class _ReservedRewriteStream extends ForwardingDuplexStream {
       ),
     );
   }
+}
+
+/// A connection that ends under a client: the peer closes it with a code, or its control stream fails. The reads of every stream
+/// end, as they do on a transport that is gone.
+final class _DeadConnection extends ForwardingDuplexSession {
+  _DeadConnection(super.inner);
+
+  final Completer<void> _ended = Completer<void>();
+  final Completer<Error> _controlFailure = Completer<Error>();
+  SessionCloseCode? _peerCode;
+
+  /// The peer closes the connection with [code].
+  void closeByPeer(SessionCloseCode code) {
+    _peerCode = code;
+    _ended.complete();
+  }
+
+  /// Reading the control stream fails with [error].
+  void failControl(Error error) {
+    _controlFailure.complete(error);
+    _ended.complete();
+  }
+
+  @override
+  SessionCloseCode? get closeCode => _peerCode ?? super.closeCode;
+
+  @override
+  DuplexStream get control =>
+      _DeadStream(super.control, _ended.future, _controlFailure.future);
+
+  @override
+  Future<DuplexStream> openStream() async =>
+      _DeadStream(await super.openStream(), _ended.future, null);
+}
+
+final class _DeadStream extends ForwardingDuplexStream {
+  _DeadStream(super.inner, this._ended, this._failure);
+
+  final Future<void> _ended;
+  final Future<Error>? _failure;
+
+  @override
+  Future<Uint8List?> read() => Future.any([
+    super.read(),
+    ?_failure?.then<Uint8List?>((error) => throw error),
+    if (_failure == null) _ended.then<Uint8List?>((_) => null),
+  ]);
 }

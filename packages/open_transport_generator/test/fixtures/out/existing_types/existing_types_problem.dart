@@ -18,7 +18,12 @@ final class ExistingTypesProblem implements Exception {
   /// The session problem.
   final Problem problem;
 
+  /// The status, and the code of a protocol problem: no text of the peer (OT-SES-404).
   @override
-  String toString() =>
-      'ExistingTypesProblem: ${problem.title} (${problem.status})';
+  String toString() {
+    final code = ProblemCodes.protocolCodeOf(problem);
+    return code == null
+        ? 'ExistingTypesProblem: ${problem.status}'
+        : 'ExistingTypesProblem: ${problem.status} $code';
+  }
 }

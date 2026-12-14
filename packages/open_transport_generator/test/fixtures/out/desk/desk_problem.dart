@@ -17,6 +17,12 @@ final class DeskProblem implements Exception {
   /// The session problem.
   final Problem problem;
 
+  /// The status, and the code of a protocol problem: no text of the peer (OT-SES-404).
   @override
-  String toString() => 'DeskProblem: ${problem.title} (${problem.status})';
+  String toString() {
+    final code = ProblemCodes.protocolCodeOf(problem);
+    return code == null
+        ? 'DeskProblem: ${problem.status}'
+        : 'DeskProblem: ${problem.status} $code';
+  }
 }

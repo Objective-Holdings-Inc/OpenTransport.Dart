@@ -50,7 +50,8 @@ Future<String> catalogCheck() async {
     final archive = '${scratch.path}/spec.tar';
     // The paths are what `tools/CatalogCheck` builds from: its project, its one ProjectReference
     // (`src/OpenTransport.Validation`), the build props, the central package versions
-    // (`Directory.Packages.props`: the projects name packages without a version) and the SDK pin, and the
+    // (`Directory.Packages.props`: the projects name packages without a version), the naming rules of `.editorconfig` (the
+    // spec builds with them: without it the constant names of the checker fail the build) and the SDK pin, and the
     // files it reads. A new ProjectReference of the tool, or another root file it imports, must be added here
     // (issue 54). `git archive` needs a real git checkout
     // of the spec: a folder that is itself an archive fails with git's `rev-parse` error (issue 60).
@@ -67,6 +68,7 @@ Future<String> catalogCheck() async {
       'spec',
       'conformance/catalog',
       'Directory.Build.props',
+      '.editorconfig',
       'Directory.Packages.props',
       'global.json',
       'VERSION',

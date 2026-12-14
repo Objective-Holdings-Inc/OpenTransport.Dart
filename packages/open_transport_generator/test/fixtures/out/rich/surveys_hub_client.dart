@@ -203,6 +203,11 @@ Future<SessionFrame> _requireFrame(
   }
   final frame = read.frame;
   if (frame == null) {
+    // A call that was in flight when the session ended (a lost connection, a close) fails with the report of the closed
+    // session (OT-SES-241, OT-SES-264); the session's `closeCode` says why.
+    if (session.closeCode != null) {
+      throw SessionCancelled(cause: session.endCause);
+    }
     await stream.reset(StreamResetCode.frameError);
     throw StateError('missing-end');
   }
@@ -276,6 +281,9 @@ Stream<T> _readStream<T>(
         }
         final frame = read.frame;
         if (frame == null) {
+          if (session.closeCode != null) {
+            throw SessionCancelled(cause: session.endCause);
+          }
           await stream.reset(StreamResetCode.frameError);
           throw StateError('missing-end');
         }

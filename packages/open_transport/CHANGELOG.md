@@ -2,6 +2,7 @@
 
 ## 0.2.0
 
+- `SessionClient.endCause` and `ProblemCodes.protocolCodeOf` (issue 103): the failure that ended the session when the client ended it as a lost connection, which a generated client puts in the `SessionCancelled` of a call that was in flight; and the code of a protocol problem (section 6.2 of the session spec), the one part of a problem that a message may repeat (OT-SES-404). The generated problem classes use it and no longer hold a copy of the table.
 - `DuplexStream.refusal` (issue 98 review): the code with which a binding reset the stream after it refused a frame itself (too large, held
   past a limit, a stream that ends in the middle of a frame, a frame after the peer's `END`); never the peer's reset, and `peerReset` is
   the peer's reset only. `SessionFrames.read` reports a stream that its binding refused as `refused`, so every generated client throws

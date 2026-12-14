@@ -1,4 +1,8 @@
-/// A JSON number that is not an integer in canonical text: it has a fraction or an exponent, or it is `-0`.
+/// The characters of the widest integer a catalog can hold, sign included: `-170141183460469231731687303715884105728`.
+const int maxIntegerTokenLength = 40;
+
+/// A JSON number that is not an integer in canonical text of at most 40 characters: it has a fraction or an exponent, it
+/// is `-0`, or its token is longer than [maxIntegerTokenLength].
 /// The catalog refuses it (`schema`); it is kept as text so the reader can name the pointer.
 final class NonIntegerNumber {
   /// Creates the token [text].
@@ -227,7 +231,10 @@ final class _Parser {
       }
     }
     final token = _text.substring(start, _index);
-    return integer && token != '-0'
+    // A token of more than 40 characters has no legal value (the widest is the minimum of an `int128`), so it is refused
+    // as it stands and never handed to `BigInt.parse`, whose time grows with the square of the length (catalog.md
+    // section 1).
+    return integer && token != '-0' && token.length <= maxIntegerTokenLength
         ? BigInt.parse(token)
         : NonIntegerNumber(token);
   }

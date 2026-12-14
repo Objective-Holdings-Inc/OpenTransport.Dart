@@ -54,6 +54,8 @@ void main() {
     'handshake-validation-deadline-expires',
     'handshake-validation-deadline-is-the-handshake-budget',
     'handshake-validation-throw-closes',
+    // OT-SES-930, section 12 (issue 101): a server is refused at construction above 16 MiB (session_buffer_test.dart).
+    'session-buffer-bytes-above-16-mib-refused',
     // Walked step by step on both transports in anonymous_test.dart.
     'anonymous-session',
     // OT-SES-226: the anonymous expiry is measured from the send of AUTHENTICATED (issue 52).
@@ -67,6 +69,31 @@ void main() {
     'unidirectional-stream-refused',
     'server-opened-stream-refused',
     'server-keep-alive',
+    // The session pull request that follows (PR C of issue 103, the list of issue 117): the option bounds, the `expiresIn`
+    // ceiling, the statuses of a connect that is refused, the late write of AUTHENTICATED and the validation that returns
+    // near its deadline.
+    'connect-over-the-session-cap-is-503',
+    'connect-while-the-host-drains-is-503',
+    'handshake-validation-returns-near-the-deadline-accepted',
+    'handshake-validation-returns-near-the-deadline-refused',
+    'max-sessions-below-one-refused',
+    'max-sessions-unset-refused',
+    'terminal-write-deadline-zero-refused',
+    'terminal-write-deadline-negative-refused',
+    'terminal-write-deadline-above-30-seconds-refused',
+    'terminal-write-deadline-at-30-seconds-accepted',
+    'maximum-credential-lifetime-below-30-seconds-refused',
+    'maximum-credential-lifetime-above-24-hours-refused',
+    'stream-after-authenticated-is-served-when-the-write-completes-late',
+    'authenticated-expires-in-at-the-ceiling-is-read',
+    'authenticated-expires-in-above-the-ceiling-closes',
+    'authenticated-expires-in-zero-closes',
+    // OT-SES-242, OT-SES-240 (issue 123): how a client reads the close of its transport (a close with no reason is
+    // `going-away`, a `done` close, a reason that is not the name of its code, a code outside the table): PR C of issue 103 (issue 117).
+    'client-reads-a-close-with-no-reason-as-going-away',
+    'client-reads-a-done-close',
+    'client-reads-a-close-whose-reason-is-not-its-name',
+    'client-reads-a-code-outside-the-table',
   };
 
   // The anonymous-operation scenarios of the spec (OT-SES-226, OT-SES-316, OT-SES-830, OT-CAT-120) whose subject is a
@@ -116,12 +143,26 @@ void main() {
     'client-refreshed-on-anonymous-session',
     'client-second-refreshed-after-the-answer',
     'client-refreshed-after-a-refused-refresh',
+    // OT-SES-263, OT-SES-264 and OT-SES-412, walked on the client in client_local_problems_test.dart (issue 103): the token
+    // provider that throws (and its schedule), the two reserved problems, the control stream that is lost and the write of a
+    // REFRESH that fails.
+    'client-token-provider-throws-on-automatic-refresh',
+    'client-refresh-answered-with-a-local-problem-closes',
+    'client-automatic-refresh-answered-with-a-local-problem-closes',
+    'client-loses-its-control-stream-and-ends-the-session',
+    'client-refresh-write-fails-ends-the-session',
   };
 
   const refreshLaterSlice = {
     'refresh-websocket-fallback',
     'refresh-during-record-stream',
     'refresh-demote-unary-finishes',
+    // OT-SES-111, the ceiling of `expiresIn` (issue 117): PR C of issue 103.
+    'client-refreshed-above-the-ceiling-closes',
+    // OT-SES-265 (issue 123, issue 120): the floor of 10 s for the automatic refresh: PR C of issue 103 (issue 117).
+    'client-refresh-floor-after-a-short-lifetime',
+    'client-refresh-floor-after-a-short-first-lifetime',
+    'client-refresh-backoff-after-a-refusal-is-not-the-floor',
   };
 
   test('OT-SES session.json in-slice ids are known', () {
@@ -230,6 +271,12 @@ void main() {
     'open-unknown-id',
     'open-forbidden',
     'client-end-keeps-watching',
+    // The races of the open of a record hub and its refusals (issue 117): the Dart session server has no record hub either.
+    'open-race-change-during-the-open',
+    'open-race-delete-during-the-open',
+    'open-race-refused-open-reveals-nothing',
+    'record-client-stops-listening-and-keeps-following',
+    'record-open-refusal-the-peer-never-reads-resets-internal-error',
   };
 
   test('OT-SES record-hub.json in-slice ids are known', () {

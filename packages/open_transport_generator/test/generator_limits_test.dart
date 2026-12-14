@@ -115,18 +115,17 @@ void main() {
     );
   });
 
-  // OT-CAT-022 stops the closing of templates "for any input". The body of every template is closed on its own, so the
-  // bound is on the whole catalog: the member visits of all closings share one budget, and the finite-value pass that
-  // follows visits only what those closings and the declared types gave it.
-  group('the work of closing the templates is bounded for the whole catalog', () {
+  // OT-CAT-022: a template is judged as it is declared, and only a closed use is closed. A use inside a template that names
+  // a type parameter is no closed use, so these catalogs close nothing, and a check does the work of the catalog and not of
+  // the closings (there is no work budget).
+  group('a template is not closed in its declared form (OT-CAT-022)', () {
     String templates(int count, String Function(int i) members) => [
       for (var i = 0; i < count; i++)
         '{"name":"X$i","entry":"object","parameters":["T"],"members":[${members(i)}]}',
     ].join(',');
 
-    test('a mesh of templates that name each other with their own parameter is refused, not run for hours', () {
-      // 50 templates, each with 50 list members of every template with its own parameter: regular, every closing is
-      // under 512 uses, and 2,500 body uses close 50 uses of 50 members each.
+    test('a mesh of templates that name each other with their own parameter is read at once', () {
+      // 50 templates, each with 50 list members of every template with its own parameter: regular, and no closed use.
       final text = catalogOf(
         templates(
           50,
@@ -136,17 +135,13 @@ void main() {
           ].join(','),
         ),
       );
-      final findings = refused(text);
-      expect(findings, hasLength(1), reason: '$findings');
-      expect(
-        findings.single,
-        startsWith('generic-instantiation-limit /types/'),
-      );
+      final clock = Stopwatch()..start();
+      expect(readCatalog(text).types, hasLength(50));
+      expect(clock.elapsed, lessThan(const Duration(seconds: 10)));
     });
 
-    test('templates that each reach a long chain with their own parameter are refused before the finite-value pass', () {
-      // 100 chained templates F0..F99 and 1,100 templates that name F0 with their own parameter: each closes a chain of
-      // 100 uses, 110,000 nodes in all, and `required` members keep every node on the finite-value pass.
+    test('templates that each reach a long chain with their own parameter are read at once', () {
+      // 100 chained templates F0..F99 and 1,100 templates that name F0 with their own parameter.
       final chain = [
         for (var i = 0; i < 99; i++)
           '{"name":"F$i","entry":"object","parameters":["A"],"members":[${member('next', 'F${i + 1}<A>', 0)}]}',
@@ -156,12 +151,9 @@ void main() {
         for (var k = 0; k < 1100; k++)
           '{"name":"Y$k","entry":"object","parameters":["P$k"],"members":[${member('first', 'F0<P$k>', 0)}]}',
       ].join(',');
-      final findings = refused(catalogOf('$chain,$owners'));
-      expect(findings, hasLength(1), reason: '$findings');
-      expect(
-        findings.single,
-        startsWith('generic-instantiation-limit /types/'),
-      );
+      final clock = Stopwatch()..start();
+      expect(readCatalog(catalogOf('$chain,$owners')).types, hasLength(1200));
+      expect(clock.elapsed, lessThan(const Duration(seconds: 10)));
     });
   });
 
@@ -200,8 +192,9 @@ void main() {
       ]);
     });
 
-    test('a member that names its parameter 256 times, closed with a name of 3,000 characters, is refused at once', () {
-      // 766 parts is under the parts limit, and the text is 256 x 3,000 characters.
+    test('a member that names its parameter 256 times, closed with a name of 3,000 characters, is keyed by structure and refused once, at the use that spends the parts of the catalog', () {
+      // Each closed use has 100 members of 511 parts, so the 1,048,576 parts of OT-CAT-022 are spent by the 21st use. The
+      // text of a use is 256 x 3,000 characters and is never built.
       final names = [
         for (var i = 0; i < 300; i++)
           'L${i.toString().padLeft(3, '0')}${'a' * 2990}',
@@ -214,18 +207,12 @@ void main() {
       final findings = refusedWithin(catalogOf(types), [
         for (final name in names) 'Big<$name>',
       ]);
-      expect(findings, hasLength(300), reason: '${findings.take(3)}');
-      expect(
-        findings.every(
-          (f) => f.startsWith('generic-instantiation-limit /closedUses/'),
-        ),
-        isTrue,
-      );
+      expect(findings, ['generic-instantiation-limit /closedUses/20']);
     });
 
-    test('the finite-value pass does not build the members of a use that the closing refused for its depth', () {
-      // `T<X>` closes to `Q<P<..A..>, X>`, which nests 66 levels: refused for its depth alone, so it is not closed. The
-      // finite-value pass reaches it as a needed type, and each of the members of `Q` would be 256 copies of `X`.
+    test('a use that the closing refused for its depth is refused for that alone, and nothing of it is built', () {
+      // `T<X>` closes to `Q<P<..A..>, X>`, which nests 66 levels: refused for its depth alone, so it is not closed, and
+      // the finite-value pass closes nothing at all.
       final x = 'P<${chain(58, 'K')},${tree(7, 'K')}>';
       final types = [
         object('K', ''),
@@ -235,17 +222,13 @@ void main() {
         object('R', member('t', 'T<$x>', 0)),
       ].join(',');
       final findings = refusedWithin(catalogOf(types), const []);
-      expect(findings, [
-        'generic-instantiation-limit /types/4',
-        'type-nesting-too-deep /types/4/members/0/type',
-      ]);
+      expect(findings, ['type-nesting-too-deep /types/4/members/0/type']);
     });
   });
 
-  // The finite-value pass has a budget of its own work, as the closing has: after a refusal for depth alone the closing
-  // stops, and the pass would go on through every distinct closed use that required members reach (4 members per level
-  // over 10 levels: 4^10 of them, each nested 600 levels deep).
-  test('the finite-value pass stops at its budget on a catalog whose closing was refused for depth', () {
+  // The finite-value pass has no budget (OT-CAT-023): it judges each type as it is declared and builds no closed use, so a
+  // catalog of templates that nest each other 59 levels deep at 4 members per level over 10 levels is read at once.
+  test('the finite-value pass builds no closed use, so a catalog of templates that nest deeply is read at once', () {
     String wrap(String pattern, String inner) =>
         '${[for (final w in pattern.split('')) 'W$w<'].join()}$inner${'>' * pattern.length}';
     final patterns = [
@@ -261,13 +244,7 @@ void main() {
         '{"name":"L$level","entry":"object","parameters":["A"],"members":[${[for (var i = 0; i < 4; i++) member('m$i', level == 9 ? 'int32' : 'L${level + 1}<${wrap(patterns[i], 'A')}>', i)].join(',')}]}',
     ].join(',');
     final clock = Stopwatch()..start();
-    final findings = refused(catalogOf(types));
-    clock.stop();
-    expect(
-      findings.where((f) => f.startsWith('generic-instantiation-limit ')),
-      hasLength(1),
-      reason: '$findings',
-    );
+    expect(readCatalog(catalogOf(types)).types, hasLength(12));
     expect(clock.elapsed, lessThan(const Duration(seconds: 20)));
   });
 
@@ -587,6 +564,287 @@ void main() {
       );
       expect(code, 1);
       expect('$err', contains('blocker'));
+    });
+  });
+
+  // Findings of the review of the alignment to the spec of OT-CAT-022 and OT-CAT-111: each of these catalogs was judged
+  // wrongly, or took time or memory that the input does not earn.
+  group('the closing of OT-CAT-022 and the walk of OT-CAT-111, as the spec says', () {
+    String template(
+      String name,
+      List<String> parameters,
+      String members, {
+      bool abstract = false,
+    }) =>
+        '{"name":"$name","entry":"object",${abstract ? '"abstract":true,' : ''}"parameters":[${parameters.map((p) => '"$p"').join(',')}],"members":[$members]}';
+
+    List<String> parameters(String prefix, int count) => [
+      for (var i = 1; i <= count; i++) '$prefix$i',
+    ];
+
+    const kinds = [
+      'boolean',
+      'int16',
+      'int32',
+      'int64',
+      'int8',
+      'string',
+      'uint16',
+      'uint32',
+      'uint64',
+      'uint8',
+    ];
+
+    /// The [n]th use of a template of five parameters: every n is another use.
+    String useOfFive(String name, int n) =>
+        '$name<${[for (var d = 0, k = n; d < 5; d++, k ~/= 10) kinds[k % 10]].join(',')}>';
+
+    test('a format of a million digits is judged as text, not parsed: unsupported-format, at once', () {
+      final text = catalogOf('')
+          .replaceFirst('"format":"1.0"', '"format":"1.${'1' * 1000000}"');
+      expect(refused(text), ['unsupported-format /format']);
+    }, timeout: const Timeout(Duration(seconds: 20)));
+
+    test('a pattern of 8,193 code points is a schema finding alone: the shape of the services is judged before any rule of the types (OT-CAT-071)', () {
+      final service = requestService('Note')
+          .replaceFirst('"pattern":"send"', '"pattern":"${'a' * 8193}"');
+      final text = catalogOf(
+        [object('Ack', ''), object('Note', ''), object('Note', '')].join(','),
+        services: service,
+      );
+      expect(refused(text), ['schema /services/0/operations/0/pattern']);
+    });
+
+    test('a closed use that two entries reach is closed once for the whole catalog: it is counted once, not once per entry', () {
+      // C<int32> has 1,400 closed members of 401 parts: 561,400 parts. Reached by A<int32> and by B<int32>, counted twice
+      // it would pass the 1,048,576 parts of the catalog, counted once it does not.
+      final text = catalogOf(
+        [
+          object('Note', ''),
+          template('M', parameters('P', 400), ''),
+          template(
+            'C',
+            ['T'],
+            [
+              for (var i = 0; i < 1400; i++)
+                member(
+                  'm${i.toString().padLeft(4, '0')}',
+                  'M<${List.filled(400, 'T').join(',')}>',
+                  i,
+                ),
+            ].join(','),
+          ),
+          template('A', ['T'], member('c', 'C<T>', 0)),
+          template('B', ['T'], member('c', 'C<T>', 0)),
+        ].join(','),
+      );
+      final catalog = readCatalog(
+        withClosedUses(text, const []).replaceFirst(
+          '"services":[]',
+          '"services":[],"closedUses":["A<int32>","B<int32>"]',
+        ),
+      );
+      expect([
+        for (final u in catalog.closedUses) '$u',
+      ], containsAll(['A<int32>', 'B<int32>', 'C<int32>']));
+    });
+
+    test('the entries of closedUses count toward the 16,384 closed uses of the catalog, with the uses the types make', () {
+      // 100 objects name 16,300 distinct closed uses; 200 entries add 200 more: the 16,385th is the 85th entry.
+      final names = [for (var n = 0; n < 16300; n++) useOfFive('R', n)];
+      final objects = [
+        for (var o = 0; o < 100; o++)
+          object(
+            'Box${o.toString().padLeft(3, '0')}',
+            [
+              for (var m = 0; m < 163; m++)
+                member(
+                  'm${m.toString().padLeft(3, '0')}',
+                  names[o * 163 + m],
+                  m,
+                ),
+            ].join(','),
+          ),
+      ];
+      final entries = [for (var n = 16300; n < 16500; n++) useOfFive('R', n)]
+        ..sort();
+      final text = catalogOf(
+        [template('R', parameters('P', 5), ''), ...objects].join(','),
+      );
+      expect(refused(text, uses: entries), [
+        'generic-instantiation-limit /closedUses/84',
+      ]);
+    }, timeout: const Timeout(Duration(minutes: 2)));
+
+    test('a map counts as one part, its key is no part: a closed member of 1,024 parts is within the limit, one of 1,025 is not', () {
+      // R<A> has the member map<uuid,G<A, ... n times>>: the map, G and n arguments.
+      String of(int arguments) => catalogOf(
+        [
+          object('Note', ''),
+          template('G', parameters('P', arguments), ''),
+          template(
+            'R',
+            ['A'],
+            member(
+              'g',
+              'map<uuid,G<${List.filled(arguments, 'A').join(',')}>>',
+              0,
+            ),
+          ),
+          object('Box', member('r', 'R<Note>', 0)),
+        ].join(','),
+      );
+      expect(readCatalog(of(1022)).closedUses, isNotEmpty);
+      expect(refused(of(1023)), [
+        'generic-instantiation-limit /types/3/members/0/type',
+      ]);
+    });
+
+    test('an entry that another entry reaches is redundant, and of two that reach each other the later one is (OT-CAT-004)', () {
+      final types = [
+        object('Note', ''),
+        template('A', ['T'], member('b', 'B<T>', 0)),
+        template('B', ['T'], member('items', 'list<A<T>>', 0)),
+        template('C', ['T'], member('items', 'list<T>', 0)),
+        template('D', ['T'], member('c', 'C<T>', 0)),
+      ].join(',');
+      // A<Note> and B<Note> reach each other: the later is redundant. D<Note> reaches C<Note>, and C<Note> reaches nothing.
+      expect(refused(catalogOf(types), uses: ['A<Note>', 'B<Note>']), [
+        'redundant-closed-use /closedUses/1',
+      ]);
+      expect(refused(catalogOf(types), uses: ['C<Note>', 'D<Note>']), [
+        'redundant-closed-use /closedUses/0',
+      ]);
+      expect(
+        readCatalog(withClosedUses(catalogOf(types), ['A<Note>', 'D<Note>']))
+            .closedUses,
+        hasLength(4),
+      );
+    });
+
+    test('an entry reaches the closed uses its arguments write: Pair<int32,int32> in Box<Pair<int32,int32>> makes the entry for Pair redundant', () {
+      final types = [
+        template('Box', ['T'], member('n', 'int32', 0)),
+        template('Pair', [
+          'A',
+          'B',
+        ], [member('first', 'A', 0), member('second', 'B', 1)].join(',')),
+      ].join(',');
+      expect(
+        refused(
+          catalogOf(types),
+          uses: ['Box<Pair<int32,int32>>', 'Pair<int32,int32>'],
+        ),
+        ['redundant-closed-use /closedUses/1'],
+      );
+    });
+
+    test('a template that one use of closing refused for its size reaches nothing for any use: its other entries make nothing redundant', () {
+      final types = [
+        object('A', ''),
+        template('Inner', ['T'], ''),
+        template('Box', ['T'], member('x', 'Inner<T>', 0)),
+        template('Q', parameters('P', 250), ''),
+        template('R', parameters('S', 4), ''),
+      ].join(',');
+      final big = 'Q<${List.filled(250, 'R<A,A,A,A>').join(',')}>';
+      expect(
+        refused(catalogOf(types), uses: ['Box<A>', 'Box<$big>', 'Inner<A>']),
+        ['generic-instantiation-limit /closedUses/1'],
+      );
+    });
+
+    test('a closed use that only a refused template reaches is not named by the catalog: its entry is not redundant for it', () {
+      final types = [
+        object('A', ''),
+        template('Inner', ['T'], ''),
+        template('Box', ['T'], member('x', 'Inner<T>', 0)),
+        template('Q', parameters('P', 250), ''),
+        template('R', parameters('S', 4), ''),
+        object(
+          'H',
+          [
+            member('a', 'Box<A>', 0),
+            member(
+              'b',
+              'Box<Q<${List.filled(250, 'R<A,A,A,A>').join(',')}>>',
+              1,
+            ),
+          ].join(','),
+        ),
+      ].join(',');
+      expect(refused(catalogOf(types), uses: ['Inner<A>']), [
+        'generic-instantiation-limit /types/5/members/1/type',
+      ]);
+    });
+
+    test('the members of a type are closed before its parent: the limit is reported at the first member that passes it', () {
+      // G<Note> and H<Note> each close to a member of 1,251 parts; the member of Box comes first.
+      String big(String name, {bool abstract = false}) => template(
+        name,
+        ['T'],
+        member('m', 'M<${List.filled(250, 'N<T,T,T,T>').join(',')}>', 0),
+        abstract: abstract,
+      );
+      final text = catalogOf(
+        [
+          object('Note', ''),
+          template('M', parameters('P', 250), ''),
+          template('N', parameters('Q', 4), ''),
+          big('G'),
+          big('H', abstract: true),
+          '{"name":"Box","entry":"object","parent":"H<Note>","members":[${member('g', 'G<Note>', 1)}]}',
+        ].join(','),
+      );
+      expect(refused(text), [
+        'generic-instantiation-limit /types/5/members/0/type',
+      ]);
+    });
+
+    test('a request-only member with a clientDefault is request-only however many members its type has and however deep the types nest', () {
+      // The walk has no count of steps and no depth of its own (OT-CAT-111): 8,200 members, and 70 types that name each other.
+      final request = object(
+        'Req',
+        [
+          member('flag', 'boolean', 0, extra: ',"clientDefault":true'),
+          for (var i = 1; i <= 8200; i++)
+            member('m${i.toString().padLeft(5, '0')}', 'int32', i),
+          member('next', 'T1', 8201),
+        ].join(','),
+      );
+      final chain = [
+        for (var i = 1; i <= 70; i++)
+          object('T$i', member('next', i == 70 ? 'int32' : 'T${i + 1}', 0)),
+      ];
+      final text = catalogOf(
+        [object('Ack', ''), request, ...chain].join(','),
+        services: requestService('Req'),
+      );
+      expect(readCatalog(text).types, isNotEmpty);
+    });
+
+    test('a limit that the walk does not reach is not a reason for a request-only clientDefault to be on a read', () {
+      String big(String name) => template(name, [
+        'T',
+      ], member('m', 'M<${List.filled(250, 'N<T,T,T,T>').join(',')}>', 0));
+      final text = catalogOf(
+        [
+          object('Ack', ''),
+          object('Note', ''),
+          template('M', parameters('P', 250), ''),
+          template('N', parameters('Q', 4), ''),
+          big('G'),
+          object(
+            'Req',
+            member('flag', 'boolean', 0, extra: ',"clientDefault":true'),
+          ),
+          object('Unused', member('g', 'G<Note>', 0)),
+        ].join(','),
+        services: requestService('Req'),
+      );
+      expect(refused(text), [
+        'generic-instantiation-limit /types/6/members/0/type',
+      ]);
     });
   });
 }

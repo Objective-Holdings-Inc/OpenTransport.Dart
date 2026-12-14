@@ -145,6 +145,9 @@ Stream<T> _readStream<T>(
         }
         final frame = read.frame;
         if (frame == null) {
+          if (session.closeCode != null) {
+            throw SessionCancelled(cause: session.endCause);
+          }
           await stream.reset(StreamResetCode.frameError);
           throw StateError('missing-end');
         }

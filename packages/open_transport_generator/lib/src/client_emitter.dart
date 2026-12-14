@@ -130,16 +130,11 @@ void claimClientNames(
   }
 }
 
-/// Locals and members every generated session method introduces.
-const Set<String> _emitterLocals = {
-  'session',
-  'stream',
-  'request',
-  'frame',
-  'channel',
-};
+/// Locals every generated session method introduces that the catalog check does not refuse (`session` and `request` are
+/// refused by it, OT-CAT-095).
+const Set<String> _emitterLocals = {'stream', 'frame', 'channel'};
 
-/// Refuses names that hide emitter locals. A path parameter kind needs no check: the catalog check (OT-CAT-062)
+/// Refuses path parameters that hide emitter locals. A path parameter kind needs no check: the catalog check (OT-CAT-062)
 /// refuses every kind the session has no slot for, so every path parameter that reaches the emitter has one.
 void checkClientEmission(Catalog catalog) {
   final findings = <Finding>[];
@@ -147,21 +142,9 @@ void checkClientEmission(Catalog catalog) {
     findings.add(Finding(code, path, message));
   }
 
-  void checkOp(OperationDecl op, {required bool hubHasPush}) {
+  void checkOp(OperationDecl op) {
     if (!op.isSession || op.shape == 'push') {
       return;
-    }
-    // The method of an operation is a member of the client class: it may not be the field `session` or the method
-    // `openClientChannel`. A local of the method body (`stream`) only shadows the method's own name, which the body
-    // never calls.
-    final lowered = lowerFirst(op.name);
-    if (lowered == 'session' ||
-        (hubHasPush && lowered == 'openClientChannel')) {
-      add(
-        'generated-name-collision',
-        pointer(op.path, 'name'),
-        "the operation name '${op.name}' is the generated ${lowered == 'session' ? 'field' : 'method'} '$lowered'",
-      );
     }
     for (var i = 0; i < op.parameters.length; i++) {
       final p = op.parameters[i];
@@ -177,14 +160,9 @@ void checkClientEmission(Catalog catalog) {
   }
 
   for (final service in catalog.services) {
-    for (final op in sessionOperations(service.operations)) {
-      checkOp(op, hubHasPush: false);
-    }
+    sessionOperations(service.operations).forEach(checkOp);
     for (final hub in service.hubs) {
-      final hubHasPush = pushOperations(hub.operations).isNotEmpty;
-      for (final op in sessionOperations(hub.operations)) {
-        checkOp(op, hubHasPush: hubHasPush);
-      }
+      sessionOperations(hub.operations).forEach(checkOp);
     }
   }
   if (findings.isNotEmpty) {
@@ -255,8 +233,14 @@ final class $className implements Exception {
   /// The session problem.
   final Problem problem;
 
+  /// The status, and the code of a protocol problem: no text of the peer (OT-SES-404).
   @override
-  String toString() => '$className: \${problem.title} (\${problem.status})';
+  String toString() {
+    final code = ProblemCodes.protocolCodeOf(problem);
+    return code == null
+        ? '$className: \${problem.status}'
+        : '$className: \${problem.status} \$code';
+  }
 }
 ''';
 
@@ -777,6 +761,11 @@ String _channelTypes(HubDecl hub, String problemClass) {
       ..writeln('          }')
       ..writeln('          final frame = read.frame;')
       ..writeln('          if (frame == null) {')
+      ..writeln('            if (session.closeCode != null) {')
+      ..writeln(
+        '              throw SessionCancelled(cause: session.endCause);',
+      )
+      ..writeln('            }')
       ..writeln(
         '            await channel.stream.reset(StreamResetCode.frameError);',
       )
@@ -1117,6 +1106,11 @@ Future<SessionFrame> _requireFrame(
   }
   final frame = read.frame;
   if (frame == null) {
+    // A call that was in flight when the session ended (a lost connection, a close) fails with the report of the closed
+    // session (OT-SES-241, OT-SES-264); the session's `closeCode` says why.
+    if (session.closeCode != null) {
+      throw SessionCancelled(cause: session.endCause);
+    }
     await stream.reset(StreamResetCode.frameError);
     throw StateError('missing-end');
   }
@@ -1199,6 +1193,9 @@ Stream<T> _readStream<T>(
         }
         final frame = read.frame;
         if (frame == null) {
+          if (session.closeCode != null) {
+            throw SessionCancelled(cause: session.endCause);
+          }
           await stream.reset(StreamResetCode.frameError);
           throw StateError('missing-end');
         }

@@ -83,6 +83,15 @@ const Set<String> dartCoreTypeIdentifiers = {
   'num',
 };
 
+/// The names of the parameters that a generator adds to the method of every operation (OT-CAT-095): a path parameter of
+/// one of these names is refused at its name, whether or not the operation has a request or lists the session transports.
+const Set<String> generatorAddedParameterNames = {
+  'request',
+  'cancellationToken',
+  'call',
+  'session',
+};
+
 /// The reserved words of Dart plus `await` and `yield` (OT-CAT-093).
 const Set<String> dartReservedWords = {
   'assert',
@@ -143,6 +152,9 @@ final class ServiceRules {
   final List<(String name, String path)> _clientNames = [];
   final Set<String> _serviceIds = {};
   final Set<String> _reservedRoutes = {};
+
+  /// The hub roots by their folded route, with the pointer of the pattern that took it (OT-CAT-070).
+  final Map<String, String> _hubRoots = {};
 
   /// The lengths of the reserved routes: a path is below one only at a prefix of one of these lengths.
   final Set<int> _reservedRouteLengths = {};
@@ -270,6 +282,7 @@ final class ServiceRules {
         servicePattern,
         null,
         inHub: false,
+        hubHasPush: false,
         names: names,
         clientName: '${pascal(service.id)}Client',
       );
@@ -307,6 +320,19 @@ final class ServiceRules {
           "the hub root '${joinPath([servicePattern, hubPattern])}' is the route of the client channel of another hub, which is reserved (OT-CAT-061)",
         );
       }
+      // A hub is identified by its root path: compared as a route template and without regard to case, across the services
+      // of the catalog (OT-CAT-070).
+      final rootFold = routeFold(joinPath([servicePattern, hubPattern]));
+      final rootOwner = _hubRoots[rootFold];
+      if (rootOwner != null) {
+        _add(
+          'duplicate-path',
+          pointer(hubPath, 'pattern'),
+          "the hub root '${joinPath([servicePattern, hubPattern])}' is the root of $rootOwner, compared as a route template and without regard to case: a hub is identified by its root path (OT-CAT-070)",
+        );
+      } else {
+        _hubRoots[rootFold] = hubPath;
+      }
       if (!_pathPattern.hasMatch(hubPattern)) {
         _add(
           'invalid-pattern',
@@ -322,6 +348,7 @@ final class ServiceRules {
           servicePattern,
           hubPattern,
           inHub: true,
+          hubHasPush: hub.operations.any((o) => o.shape == 'push'),
           names: hubNames,
           clientName: '${pascal(hub.id)}HubClient',
         );
@@ -375,6 +402,7 @@ final class ServiceRules {
     String? servicePattern,
     String? hubPattern, {
     required bool inHub,
+    required bool hubHasPush,
     required Map<String, String> names,
     required String clientName,
   }) {
@@ -393,7 +421,13 @@ final class ServiceRules {
     } else {
       names[folded] = name;
     }
-    _checkOperationName(name, pointer(path, 'name'), clientName);
+    _checkOperationName(
+      name,
+      pointer(path, 'name'),
+      clientName,
+      hubHasPush: hubHasPush,
+      isPush: operation.shape == 'push',
+    );
     final pattern = operation.pattern;
     if (pattern.isNotEmpty && !_pathPattern.hasMatch(pattern)) {
       _add(
@@ -496,8 +530,29 @@ final class ServiceRules {
     }
   }
 
-  void _checkOperationName(String name, String path, String clientName) {
+  void _checkOperationName(
+    String name,
+    String path,
+    String clientName, {
+    required bool hubHasPush,
+    required bool isPush,
+  }) {
     final lowered = lowerFirst(name);
+    // OT-CAT-095: a name that the catalog chooses is not one that a generator adds to a client. The push itself is never a
+    // method of the client, so it is not refused for its own name.
+    if (!isPush && lowered == 'session') {
+      _add(
+        'generated-name-collision',
+        path,
+        "the operation name '$name' is, with its first letter lowered, the field 'session' that a generated Dart client holds (OT-CAT-095)",
+      );
+    } else if (!isPush && hubHasPush && name == 'OpenClientChannel') {
+      _add(
+        'generated-name-collision',
+        path,
+        "the operation name '$name' is the method that a generated client of a hub with a push opens the client channel with (OT-CAT-095)",
+      );
+    }
     if (dartReservedWords.contains(lowered)) {
       _add(
         'reserved-word',
@@ -544,6 +599,13 @@ final class ServiceRules {
     }
     for (var k = 0; k < operation.parameters.length; k++) {
       final param = operation.parameters[k];
+      if (generatorAddedParameterNames.contains(param.name)) {
+        _add(
+          'reserved-parameter-name',
+          '${pointer(pointer(path, 'parameters'), k)}/name',
+          "the path parameter '${param.name}' is a parameter that every generated method of an operation adds itself: the method would have two parameters of one name (OT-CAT-095)",
+        );
+      }
       if (dartReservedWords.contains(param.name)) {
         _add(
           'reserved-word',
@@ -585,6 +647,22 @@ final class ServiceRules {
     final request = operation.requestText;
     final unary = shape == 'unary';
     final rest = operation.transports.contains('rest');
+    // The `method` is the method of the REST route: an operation has one exactly when it lists `rest` (OT-CAT-060), at the
+    // operation when it is missing and at the key when it is there.
+    if (rest && method == null) {
+      _add(
+        'invalid-method',
+        path,
+        'an operation that lists rest has a method: GET, DELETE, POST or PATCH (OT-CAT-060)',
+      );
+    }
+    if (!rest && method != null) {
+      _add(
+        'invalid-method',
+        pointer(path, 'method'),
+        "'$method' is the HTTP method of a REST route, and the operation lists no rest, so it has none: one operation has one spelling (OT-CAT-060)",
+      );
+    }
     if (rest &&
         (shape == 'server-stream' || shape == 'client-stream') &&
         (method == 'GET' || method == 'DELETE')) {
@@ -594,26 +672,58 @@ final class ServiceRules {
         'a $shape operation listed on rest carries a request, and $method has no body: it uses POST or PATCH (OT-CAT-060)',
       );
     }
-    if (unary && (method == 'GET' || method == 'DELETE') && request != null) {
-      _add(
-        'request-not-allowed',
-        pointer(path, 'request'),
-        'a unary $method has no body, so it has no request (OT-CAT-060)',
-      );
-    }
-    if (request == null && (!unary || method == 'POST' || method == 'PATCH')) {
+    if (shape == 'push') {
+      if (request != null) {
+        _add(
+          'request-not-allowed',
+          pointer(path, 'request'),
+          'a push has no request: the server sends the response and the client sends nothing per call (OT-CAT-060)',
+        );
+      }
+    } else if (unary) {
+      if (rest && (method == 'GET' || method == 'DELETE') && request != null) {
+        _add(
+          'request-not-allowed',
+          pointer(path, 'request'),
+          'a unary $method has no body, so it has no request (OT-CAT-060)',
+        );
+      }
+      if (rest && (method == 'POST' || method == 'PATCH') && request == null) {
+        _add(
+          'request-required',
+          path,
+          'a unary $method needs a request body type (OT-CAT-060)',
+        );
+      }
+    } else if (request == null) {
       _add(
         'request-required',
         path,
-        unary
-            ? 'a unary $method needs a request body type (OT-CAT-060)'
-            : 'a $shape operation needs the frame type the client sends (OT-CAT-060)',
+        'a $shape operation needs the frame type the client sends (OT-CAT-060)',
       );
     }
+    // OT-CAT-064: the request and the response of an operation, and the frames of a stream, are never null.
     if (request != null) {
-      _resolve(request, pointer(path, 'request'));
+      final resolved = _resolve(request, pointer(path, 'request'));
+      if (resolved is NullableRef) {
+        _add(
+          'nullable-operation-type',
+          pointer(path, 'request'),
+          "'$resolved' is a nullable: the request and the response of an operation, and the frames of a stream, are never null (OT-CAT-064)",
+        );
+      }
     }
-    _resolve(operation.responseText, pointer(path, 'response'));
+    final resolvedResponse = _resolve(
+      operation.responseText,
+      pointer(path, 'response'),
+    );
+    if (resolvedResponse is NullableRef) {
+      _add(
+        'nullable-operation-type',
+        pointer(path, 'response'),
+        "'$resolvedResponse' is a nullable: the request and the response of an operation, and the frames of a stream, are never null (OT-CAT-064)",
+      );
+    }
   }
 
   bool _checkTransports(RawOperation operation, bool inHub) {
@@ -963,8 +1073,8 @@ final class RawOperation {
   /// The call shape.
   final String shape;
 
-  /// The HTTP method of the REST projection.
-  final String method;
+  /// The HTTP method of the REST projection: present exactly when the operation lists `rest` (OT-CAT-060).
+  final String? method;
 
   /// Where the operation is served, in catalog order.
   final List<String> transports;

@@ -31,6 +31,100 @@ final class Pair<K, V> with PairMappable<K, V> {
   final V second;
 }
 
+/// The strict JSON and MessagePack codecs of [Pair] closed by `string`, `Inner`.
+abstract final class PairOfStringAndInnerCodec {
+  static const List<String> _names = ['first', 'second'];
+
+  /// Writes [value] as a JSON object of its 2 members in position order. Returns the reason of the first refusal.
+  static WireReason writeJson(JsonWriter w, Pair<String, Inner> value) {
+    var reason = w.writeObjectStart();
+    if (reason != WireReason.none) {
+      return reason;
+    }
+    reason = w.writeMemberName('first');
+    if (reason != WireReason.none) {
+      return reason;
+    }
+    reason = w.writeString(value.first);
+    if (reason != WireReason.none) {
+      return reason;
+    }
+    reason = w.writeMemberName('second');
+    if (reason != WireReason.none) {
+      return reason;
+    }
+    reason = InnerCodec.writeJson(w, value.second);
+    if (reason != WireReason.none) {
+      return reason;
+    }
+    w.writeObjectEnd();
+    return WireReason.none;
+  }
+
+  /// Reads a `Pair` from JSON; null after a refusal, with the reason on the reader.
+  static Pair<String, Inner>? readJson(JsonReader r) {
+    if (!r.beginObject()) {
+      return null;
+    }
+    if (!r.readMemberName(_names, 0)) {
+      return null;
+    }
+    final m0 = r.readString();
+    if (m0 == null) {
+      return null;
+    }
+    if (!r.readMemberName(_names, 1)) {
+      return null;
+    }
+    final m1 = InnerCodec.readJson(r);
+    if (m1 == null) {
+      return null;
+    }
+    if (!r.endObject(_names)) {
+      return null;
+    }
+    return Pair<String, Inner>(first: m0, second: m1);
+  }
+
+  /// Writes [value] as a MessagePack array of its 2 members in position order. Returns the reason of the first refusal.
+  static WireReason writeMessagePack(
+    MessagePackWriter w,
+    Pair<String, Inner> value,
+  ) {
+    var reason = w.writeArrayHeader(2);
+    if (reason != WireReason.none) {
+      return reason;
+    }
+    reason = w.writeString(value.first);
+    if (reason != WireReason.none) {
+      return reason;
+    }
+    reason = InnerCodec.writeMessagePack(w, value.second);
+    if (reason != WireReason.none) {
+      return reason;
+    }
+    w.endContainer();
+    return WireReason.none;
+  }
+
+  /// Reads a `Pair` from MessagePack; null after a refusal, with the reason on the reader.
+  static Pair<String, Inner>? readMessagePack(MessagePackReader r) {
+    if (!r.beginObject(2)) {
+      return null;
+    }
+    final m0 = r.readString();
+    if (m0 == null) {
+      return null;
+    }
+    final m1 = InnerCodec.readMessagePack(r);
+    if (m1 == null) {
+      return null;
+    }
+    r.endContainer();
+    return Pair<String, Inner>(first: m0, second: m1);
+  }
+}
+
 /// The strict JSON and MessagePack codecs of [Pair] closed by `Inner`, `nullable<Inner>`.
 abstract final class PairOfInnerAndNullableInnerCodec {
   static const List<String> _names = ['first', 'second'];
@@ -138,99 +232,5 @@ abstract final class PairOfInnerAndNullableInnerCodec {
     }
     r.endContainer();
     return Pair<Inner, Inner?>(first: m0, second: m1);
-  }
-}
-
-/// The strict JSON and MessagePack codecs of [Pair] closed by `string`, `Inner`.
-abstract final class PairOfStringAndInnerCodec {
-  static const List<String> _names = ['first', 'second'];
-
-  /// Writes [value] as a JSON object of its 2 members in position order. Returns the reason of the first refusal.
-  static WireReason writeJson(JsonWriter w, Pair<String, Inner> value) {
-    var reason = w.writeObjectStart();
-    if (reason != WireReason.none) {
-      return reason;
-    }
-    reason = w.writeMemberName('first');
-    if (reason != WireReason.none) {
-      return reason;
-    }
-    reason = w.writeString(value.first);
-    if (reason != WireReason.none) {
-      return reason;
-    }
-    reason = w.writeMemberName('second');
-    if (reason != WireReason.none) {
-      return reason;
-    }
-    reason = InnerCodec.writeJson(w, value.second);
-    if (reason != WireReason.none) {
-      return reason;
-    }
-    w.writeObjectEnd();
-    return WireReason.none;
-  }
-
-  /// Reads a `Pair` from JSON; null after a refusal, with the reason on the reader.
-  static Pair<String, Inner>? readJson(JsonReader r) {
-    if (!r.beginObject()) {
-      return null;
-    }
-    if (!r.readMemberName(_names, 0)) {
-      return null;
-    }
-    final m0 = r.readString();
-    if (m0 == null) {
-      return null;
-    }
-    if (!r.readMemberName(_names, 1)) {
-      return null;
-    }
-    final m1 = InnerCodec.readJson(r);
-    if (m1 == null) {
-      return null;
-    }
-    if (!r.endObject(_names)) {
-      return null;
-    }
-    return Pair<String, Inner>(first: m0, second: m1);
-  }
-
-  /// Writes [value] as a MessagePack array of its 2 members in position order. Returns the reason of the first refusal.
-  static WireReason writeMessagePack(
-    MessagePackWriter w,
-    Pair<String, Inner> value,
-  ) {
-    var reason = w.writeArrayHeader(2);
-    if (reason != WireReason.none) {
-      return reason;
-    }
-    reason = w.writeString(value.first);
-    if (reason != WireReason.none) {
-      return reason;
-    }
-    reason = InnerCodec.writeMessagePack(w, value.second);
-    if (reason != WireReason.none) {
-      return reason;
-    }
-    w.endContainer();
-    return WireReason.none;
-  }
-
-  /// Reads a `Pair` from MessagePack; null after a refusal, with the reason on the reader.
-  static Pair<String, Inner>? readMessagePack(MessagePackReader r) {
-    if (!r.beginObject(2)) {
-      return null;
-    }
-    final m0 = r.readString();
-    if (m0 == null) {
-      return null;
-    }
-    final m1 = InnerCodec.readMessagePack(r);
-    if (m1 == null) {
-      return null;
-    }
-    r.endContainer();
-    return Pair<String, Inner>(first: m0, second: m1);
   }
 }

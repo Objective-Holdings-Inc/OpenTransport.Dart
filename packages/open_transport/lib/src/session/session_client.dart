@@ -53,39 +53,14 @@ final class AuthenticationRefreshFailed implements Exception {
     if (problem != null) {
       // OT-SES-404: the text a client composes about a failure holds the status and the code of a protocol problem, and no
       // text of the peer (a `title` is up to 64 KiB of whatever the peer wrote).
-      final type = problem.type;
-      final code = type.startsWith(ProblemCodes.typePrefix)
-          ? type.substring(ProblemCodes.typePrefix.length)
-          : null;
-      return _protocolProblemCodes.contains(code)
-          ? 'AuthenticationRefreshFailed: ${problem.status} $code'
-          : 'AuthenticationRefreshFailed: ${problem.status}';
+      final code = ProblemCodes.protocolCodeOf(problem);
+      return code == null
+          ? 'AuthenticationRefreshFailed: ${problem.status}'
+          : 'AuthenticationRefreshFailed: ${problem.status} $code';
     }
     return 'AuthenticationRefreshFailed: $message';
   }
 }
-
-/// The problem codes of spec/session.md section 6.2.
-const Set<String> _protocolProblemCodes = {
-  'invalid-data',
-  'unsupported-media-type',
-  'query-not-allowed',
-  'token-in-url',
-  'unauthenticated',
-  'subject-changed',
-  'forbidden',
-  'unknown-operation',
-  'record-not-found',
-  'not-allowed',
-  'client-already-open',
-  'stale-credential',
-  'payload-too-large',
-  'validation',
-  'too-many-calls',
-  'internal-error',
-  'client-too-slow',
-  'unavailable',
-};
 
 /// The client side of spec/session.md over an abstract duplex session: handshake,
 /// [AccessTokenProvider], the refresh schedule of OT-SES-258, and the SignalR-parity events of
@@ -138,6 +113,11 @@ final class SessionClient {
   SessionCloseCode? _localCloseCode;
   // What ended the session when something other than the caller or the peer did: it goes to the waits that end with it.
   Object? _endCause;
+
+  /// The failure that ended the session when the client ended it as a lost connection (OT-SES-264), such as a control stream that
+  /// could not be read; null when the caller or the peer ended it. It is what a call that was in flight reports as the cause of
+  /// its [SessionCancelled]; it is the failure itself and can hold text of a transport, so a message never repeats it.
+  Object? get endCause => _endCause;
 
   /// Raised when the client reads `REFRESHED` (appendix A `authenticationRefreshed`).
   void onAuthenticationRefreshed(void Function(Duration lifetime) listener) =>

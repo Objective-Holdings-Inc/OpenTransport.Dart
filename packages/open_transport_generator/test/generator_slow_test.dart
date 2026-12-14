@@ -28,14 +28,23 @@ void main() {
   String catalogOf(List<String> types) =>
       '{"format":"1.0","info":{"title":"t","version":"1.0"},"types":[${types.join(',')}],"services":[]}';
 
-  test('a chain of 12,000 types is read in under ten seconds', () {
-    const length = 12000;
+  test('a chain of 50,000 types is refused once, at the first type over 64 ancestors, in under ten seconds (OT-CAT-021)', () {
+    const length = 50000;
     final text = catalogOf([
       for (var i = 0; i < length; i++)
         '{"name":"T$i","entry":"object",${i == 0 ? '' : '"parent":"T${i - 1}",'}${i == length - 1 ? '' : '"abstract":true,'}"members":[{"name":"m$i","type":"int32","position":$i}]}',
     ]);
     final watch = Stopwatch()..start();
-    expect(readCatalog(text).types, hasLength(length));
+    expect(
+      () => readCatalog(text),
+      throwsA(
+        isA<CatalogRefusal>().having(
+          (e) => [for (final f in e.findings) '${f.code} ${f.path}'],
+          'findings',
+          ['parent-chain-too-deep /types/65/parent'],
+        ),
+      ),
+    );
     expect(watch.elapsed, lessThan(const Duration(seconds: 10)));
   });
 
@@ -83,7 +92,7 @@ void main() {
   test('one service with 20,000 hubs of one operation each is read in under ten seconds', () {
     const count = 20000;
     final text = serviceCatalog([
-      '{"id":"s","mount":"s","hubs":[${[for (var i = 0; i < count; i++) '{"id":"h$i","pattern":"h$i","operations":[{"name":"Op","pattern":"","shape":"unary","method":"GET","transports":["websocket","webtransport"],"parameters":[],"response":"string","problems":[]}]}'].join(',')}],"operations":[]}',
+      '{"id":"s","mount":"s","hubs":[${[for (var i = 0; i < count; i++) '{"id":"h$i","pattern":"h$i","operations":[{"name":"Op","pattern":"","shape":"unary","transports":["websocket","webtransport"],"parameters":[],"response":"string","problems":[]}]}'].join(',')}],"operations":[]}',
     ]);
     final watch = Stopwatch()..start();
     expect(readCatalog(text).services.single.hubs, hasLength(count));
@@ -100,22 +109,20 @@ void main() {
     expect(watch.elapsed, lessThan(const Duration(seconds: 10)));
   });
 
-  test('the wire members of a chain of 45,000 types are listed in under ten seconds', () {
-    const length = 45000;
+  test('the wire members of a chain of 64 ancestors, the longest the reader takes, are listed in order (OT-CAT-021)', () {
+    const length = 65;
     final catalog = readCatalog(
       catalogOf([
         for (var i = 0; i < length; i++)
           '{"name":"T$i","entry":"object",${i == 0 ? '' : '"parent":"T${i - 1}",'}${i == length - 1 ? '' : '"abstract":true,'}"members":[{"name":"m$i","type":"int32","position":$i}]}',
       ]),
     );
-    final watch = Stopwatch()..start();
     final members = catalog.wireMembers('T${length - 1}');
     expect(members, hasLength(length));
     expect(
       [for (final m in members) m.decl.position],
       [for (var i = 0; i < length; i++) i],
     );
-    expect(watch.elapsed, lessThan(const Duration(seconds: 10)));
   });
 
   test('60,000 types without a parent are read in under ten seconds', () {

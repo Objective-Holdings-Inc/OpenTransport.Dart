@@ -519,8 +519,8 @@ final class OperationDecl {
   /// The call shape: `unary`, `server-stream`, `client-stream`, `duplex`, or `push`.
   final String shape;
 
-  /// The HTTP method of the REST projection.
-  final String method;
+  /// The HTTP method of the REST projection: present exactly when the operation lists `rest` (OT-CAT-060).
+  final String? method;
 
   /// Where the operation is served, in catalog order.
   final List<String> transports;

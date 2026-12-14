@@ -161,7 +161,14 @@ void main() {
             services: sessionGetService(name, 'uuid'),
           ),
         ),
-        ['generated-name-collision /services/0/operations/0/parameters/0/name'],
+        [
+          // `request` and `session` are parameters and a field that a generator adds (OT-CAT-095): a catalog finding. The
+          // other names are locals of the emitted method body, which are the diagnostic of the generator alone.
+          if (name == 'session' || name == 'request')
+            'reserved-parameter-name /services/0/operations/0/parameters/0/name'
+          else
+            'generated-name-collision /services/0/operations/0/parameters/0/name',
+        ],
         reason: name,
       );
     }
@@ -186,9 +193,8 @@ void main() {
             [{"name":"OpenClientChannel","pattern":"once","shape":"unary","method":"GET",
               "transports":["rest","websocket","webtransport"],"parameters":[],
               "response":"Ack","problems":[]},
-             {"name":"Ping","pattern":"ping","shape":"push","method":"GET",
-              "transports":["websocket","webtransport"],"parameters":[],
-              "request":"Ack","response":"Ack","problems":[]}]'''),
+             {"name":"Ping","pattern":"ping","shape":"push","transports":["websocket","webtransport"],"parameters":[],
+              "response":"Ack","problems":[]}]'''),
         ),
       ),
       ['generated-name-collision /services/0/hubs/0/operations/0/name'],
@@ -203,8 +209,7 @@ void main() {
           catalogOf(
             object('Ack', ''),
             services: sessionHubService('''
-              [{"name":"$name","pattern":"call","shape":"duplex","method":"GET",
-                "transports":["websocket","webtransport"],"parameters":[],
+              [{"name":"$name","pattern":"call","shape":"duplex","transports":["websocket","webtransport"],"parameters":[],
                 "request":"Ack","response":"Ack","problems":[]}]'''),
           ),
         ),
@@ -223,17 +228,15 @@ void main() {
       'a duplex operation named Open on a hub without a record has its call handle${withPush ? ' (with a push)' : ''}',
       () {
         final push = withPush
-            ? ''',{"name":"Notify","pattern":"notify","shape":"push","method":"GET",
-                "transports":["websocket","webtransport"],"parameters":[],
-                "request":"Ack","response":"Ack","problems":[]}'''
+            ? ''',{"name":"Notify","pattern":"notify","shape":"push","transports":["websocket","webtransport"],"parameters":[],
+                "response":"Ack","problems":[]}'''
             : '';
         final client = generateCatalog(
           readCatalog(
             catalogOf(
               object('Ack', ''),
               services: sessionHubService('''
-              [{"name":"Open","pattern":"open","shape":"duplex","method":"GET",
-                "transports":["websocket","webtransport"],"parameters":[],
+              [{"name":"Open","pattern":"open","shape":"duplex","transports":["websocket","webtransport"],"parameters":[],
                 "request":"Ack","response":"Ack","problems":[]}$push]'''),
             ),
           ),
@@ -253,8 +256,7 @@ void main() {
           catalogOf(
             object('Ack', ''),
             services: sessionHubService('''
-              [{"name":"Call","pattern":"call","shape":"duplex","method":"GET",
-                "transports":["websocket","webtransport"],"parameters":[],
+              [{"name":"Call","pattern":"call","shape":"duplex","transports":["websocket","webtransport"],"parameters":[],
                 "summary":"Sends [Ack] to <b>it</b>; {@template x}",
                 "request":"Ack","response":"Ack","problems":[]}]'''),
           ),
@@ -270,14 +272,10 @@ void main() {
 
   test('two catalogs that differ only in operation order emit the same client files', () {
     const ops = [
-      '''{"name":"Watch","pattern":"watch","shape":"duplex","method":"GET",
-          "transports":["websocket","webtransport"],"parameters":[],"request":"Ack","response":"Ack","problems":[]}''',
-      '''{"name":"Chat","pattern":"chat","shape":"duplex","method":"GET",
-          "transports":["websocket","webtransport"],"parameters":[],"request":"Ack","response":"Ack","problems":[]}''',
-      '''{"name":"Alert","pattern":"alert","shape":"push","method":"GET",
-          "transports":["websocket","webtransport"],"parameters":[],"request":"Ack","response":"Ack","problems":[]}''',
-      '''{"name":"Beep","pattern":"beep","shape":"push","method":"GET",
-          "transports":["websocket","webtransport"],"parameters":[],"request":"Ack","response":"Ack","problems":[]}''',
+      '''{"name":"Watch","pattern":"watch","shape":"duplex","transports":["websocket","webtransport"],"parameters":[],"request":"Ack","response":"Ack","problems":[]}''',
+      '''{"name":"Chat","pattern":"chat","shape":"duplex","transports":["websocket","webtransport"],"parameters":[],"request":"Ack","response":"Ack","problems":[]}''',
+      '''{"name":"Alert","pattern":"alert","shape":"push","transports":["websocket","webtransport"],"parameters":[],"response":"Ack","problems":[]}''',
+      '''{"name":"Beep","pattern":"beep","shape":"push","transports":["websocket","webtransport"],"parameters":[],"response":"Ack","problems":[]}''',
     ];
     Map<String, String> emit(List<String> order) => generateCatalog(
       readCatalog(
@@ -304,10 +302,14 @@ void main() {
     // operations must not carry the helpers of the unary shape.
     String hub(String operations) =>
         catalogOf(object('Ack', ''), services: sessionHubService(operations));
-    String op(String shape, String pattern) =>
-        '''{"name":"Op${pattern.toUpperCase()}","pattern":"$pattern","shape":"$shape","method":"${shape == 'duplex' ? 'GET' : 'POST'}",
-            "transports":${shape == 'duplex' ? '["websocket","webtransport"]' : '["rest","websocket","webtransport"]'},"parameters":[],
-            "request":"Ack","response":"Ack","problems":[]}''';
+    String op(String shape, String pattern) {
+      // `method` exists exactly when `rest` is listed, and a push has no request (OT-CAT-060).
+      final rest = shape != 'duplex' && shape != 'push';
+      return '''{"name":"Op${pattern.toUpperCase()}","pattern":"$pattern","shape":"$shape",${rest ? '"method":"POST",' : ''}
+            "transports":${rest ? '["rest","websocket","webtransport"]' : '["websocket","webtransport"]'},"parameters":[],
+            ${shape == 'push' ? '' : '"request":"Ack",'}"response":"Ack","problems":[]}''';
+    }
+
     final catalogs = {
       'duplex only': hub('[${op('duplex', 'd')}]'),
       'server-stream only': hub('[${op('server-stream', 's')}]'),
@@ -316,9 +318,7 @@ void main() {
       ),
       'unary': hub('[${op('unary', 'u')}]'),
       'client-stream': hub('[${op('client-stream', 'c')}]'),
-      'unary and a push': hub(
-        '[${op('unary', 'u')},${op('push', 'p').replaceAll('"POST"', '"GET"').replaceAll('["rest","websocket","webtransport"]', '["websocket","webtransport"]')}]',
-      ),
+      'unary and a push': hub('[${op('unary', 'u')},${op('push', 'p')}]'),
     };
     for (final MapEntry(key: name, value: text) in catalogs.entries) {
       final client = generateCatalog(
@@ -418,9 +418,8 @@ void main() {
               "transports":["rest","websocket","webtransport"],
               "parameters":[{"name":"id","type":"uuid"}],
               "response":"Ack","problems":[]},
-             {"name":"Ping","pattern":"ping","shape":"push","method":"GET",
-              "transports":["websocket","webtransport"],"parameters":[],
-              "request":"Ack","response":"Ack","problems":[]}]'''),
+             {"name":"Ping","pattern":"ping","shape":"push","transports":["websocket","webtransport"],"parameters":[],
+              "response":"Ack","problems":[]}]'''),
         ),
       ),
       library: 'api',

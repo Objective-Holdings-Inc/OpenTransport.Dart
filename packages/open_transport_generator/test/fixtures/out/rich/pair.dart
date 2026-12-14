@@ -31,6 +31,194 @@ final class Pair<K, V> with PairMappable<K, V> {
   final V second;
 }
 
+/// The strict JSON and MessagePack codecs of [Pair] closed by `string`, `int32`.
+abstract final class PairOfStringAndInt32Codec {
+  static const List<String> _names = ['first', 'second'];
+
+  /// Writes [value] as a JSON object of its 2 members in position order. Returns the reason of the first refusal.
+  static WireReason writeJson(JsonWriter w, Pair<String, int> value) {
+    var reason = w.writeObjectStart();
+    if (reason != WireReason.none) {
+      return reason;
+    }
+    reason = w.writeMemberName('first');
+    if (reason != WireReason.none) {
+      return reason;
+    }
+    reason = w.writeString(value.first);
+    if (reason != WireReason.none) {
+      return reason;
+    }
+    reason = w.writeMemberName('second');
+    if (reason != WireReason.none) {
+      return reason;
+    }
+    reason = w.writeInt32(value.second);
+    if (reason != WireReason.none) {
+      return reason;
+    }
+    w.writeObjectEnd();
+    return WireReason.none;
+  }
+
+  /// Reads a `Pair` from JSON; null after a refusal, with the reason on the reader.
+  static Pair<String, int>? readJson(JsonReader r) {
+    if (!r.beginObject()) {
+      return null;
+    }
+    if (!r.readMemberName(_names, 0)) {
+      return null;
+    }
+    final m0 = r.readString();
+    if (m0 == null) {
+      return null;
+    }
+    if (!r.readMemberName(_names, 1)) {
+      return null;
+    }
+    final m1 = r.readInt32();
+    if (m1 == null) {
+      return null;
+    }
+    if (!r.endObject(_names)) {
+      return null;
+    }
+    return Pair<String, int>(first: m0, second: m1);
+  }
+
+  /// Writes [value] as a MessagePack array of its 2 members in position order. Returns the reason of the first refusal.
+  static WireReason writeMessagePack(
+    MessagePackWriter w,
+    Pair<String, int> value,
+  ) {
+    var reason = w.writeArrayHeader(2);
+    if (reason != WireReason.none) {
+      return reason;
+    }
+    reason = w.writeString(value.first);
+    if (reason != WireReason.none) {
+      return reason;
+    }
+    reason = w.writeInt32(value.second);
+    if (reason != WireReason.none) {
+      return reason;
+    }
+    w.endContainer();
+    return WireReason.none;
+  }
+
+  /// Reads a `Pair` from MessagePack; null after a refusal, with the reason on the reader.
+  static Pair<String, int>? readMessagePack(MessagePackReader r) {
+    if (!r.beginObject(2)) {
+      return null;
+    }
+    final m0 = r.readString();
+    if (m0 == null) {
+      return null;
+    }
+    final m1 = r.readInt32();
+    if (m1 == null) {
+      return null;
+    }
+    r.endContainer();
+    return Pair<String, int>(first: m0, second: m1);
+  }
+}
+
+/// The strict JSON and MessagePack codecs of [Pair] closed by `string`, `uuid`.
+abstract final class PairOfStringAndUuidCodec {
+  static const List<String> _names = ['first', 'second'];
+
+  /// Writes [value] as a JSON object of its 2 members in position order. Returns the reason of the first refusal.
+  static WireReason writeJson(JsonWriter w, Pair<String, UuidValue> value) {
+    var reason = w.writeObjectStart();
+    if (reason != WireReason.none) {
+      return reason;
+    }
+    reason = w.writeMemberName('first');
+    if (reason != WireReason.none) {
+      return reason;
+    }
+    reason = w.writeString(value.first);
+    if (reason != WireReason.none) {
+      return reason;
+    }
+    reason = w.writeMemberName('second');
+    if (reason != WireReason.none) {
+      return reason;
+    }
+    reason = w.writeUuid(value.second);
+    if (reason != WireReason.none) {
+      return reason;
+    }
+    w.writeObjectEnd();
+    return WireReason.none;
+  }
+
+  /// Reads a `Pair` from JSON; null after a refusal, with the reason on the reader.
+  static Pair<String, UuidValue>? readJson(JsonReader r) {
+    if (!r.beginObject()) {
+      return null;
+    }
+    if (!r.readMemberName(_names, 0)) {
+      return null;
+    }
+    final m0 = r.readString();
+    if (m0 == null) {
+      return null;
+    }
+    if (!r.readMemberName(_names, 1)) {
+      return null;
+    }
+    final m1 = r.readUuid();
+    if (m1 == null) {
+      return null;
+    }
+    if (!r.endObject(_names)) {
+      return null;
+    }
+    return Pair<String, UuidValue>(first: m0, second: m1);
+  }
+
+  /// Writes [value] as a MessagePack array of its 2 members in position order. Returns the reason of the first refusal.
+  static WireReason writeMessagePack(
+    MessagePackWriter w,
+    Pair<String, UuidValue> value,
+  ) {
+    var reason = w.writeArrayHeader(2);
+    if (reason != WireReason.none) {
+      return reason;
+    }
+    reason = w.writeString(value.first);
+    if (reason != WireReason.none) {
+      return reason;
+    }
+    reason = w.writeUuid(value.second);
+    if (reason != WireReason.none) {
+      return reason;
+    }
+    w.endContainer();
+    return WireReason.none;
+  }
+
+  /// Reads a `Pair` from MessagePack; null after a refusal, with the reason on the reader.
+  static Pair<String, UuidValue>? readMessagePack(MessagePackReader r) {
+    if (!r.beginObject(2)) {
+      return null;
+    }
+    final m0 = r.readString();
+    if (m0 == null) {
+      return null;
+    }
+    final m1 = r.readUuid();
+    if (m1 == null) {
+      return null;
+    }
+    r.endContainer();
+    return Pair<String, UuidValue>(first: m0, second: m1);
+  }
+}
+
 /// The strict JSON and MessagePack codecs of [Pair] closed by `string`, `nullable<int32>`.
 abstract final class PairOfStringAndNullableInt32Codec {
   static const List<String> _names = ['first', 'second'];
@@ -138,99 +326,5 @@ abstract final class PairOfStringAndNullableInt32Codec {
     }
     r.endContainer();
     return Pair<String, int?>(first: m0, second: m1);
-  }
-}
-
-/// The strict JSON and MessagePack codecs of [Pair] closed by `string`, `uuid`.
-abstract final class PairOfStringAndUuidCodec {
-  static const List<String> _names = ['first', 'second'];
-
-  /// Writes [value] as a JSON object of its 2 members in position order. Returns the reason of the first refusal.
-  static WireReason writeJson(JsonWriter w, Pair<String, UuidValue> value) {
-    var reason = w.writeObjectStart();
-    if (reason != WireReason.none) {
-      return reason;
-    }
-    reason = w.writeMemberName('first');
-    if (reason != WireReason.none) {
-      return reason;
-    }
-    reason = w.writeString(value.first);
-    if (reason != WireReason.none) {
-      return reason;
-    }
-    reason = w.writeMemberName('second');
-    if (reason != WireReason.none) {
-      return reason;
-    }
-    reason = w.writeUuid(value.second);
-    if (reason != WireReason.none) {
-      return reason;
-    }
-    w.writeObjectEnd();
-    return WireReason.none;
-  }
-
-  /// Reads a `Pair` from JSON; null after a refusal, with the reason on the reader.
-  static Pair<String, UuidValue>? readJson(JsonReader r) {
-    if (!r.beginObject()) {
-      return null;
-    }
-    if (!r.readMemberName(_names, 0)) {
-      return null;
-    }
-    final m0 = r.readString();
-    if (m0 == null) {
-      return null;
-    }
-    if (!r.readMemberName(_names, 1)) {
-      return null;
-    }
-    final m1 = r.readUuid();
-    if (m1 == null) {
-      return null;
-    }
-    if (!r.endObject(_names)) {
-      return null;
-    }
-    return Pair<String, UuidValue>(first: m0, second: m1);
-  }
-
-  /// Writes [value] as a MessagePack array of its 2 members in position order. Returns the reason of the first refusal.
-  static WireReason writeMessagePack(
-    MessagePackWriter w,
-    Pair<String, UuidValue> value,
-  ) {
-    var reason = w.writeArrayHeader(2);
-    if (reason != WireReason.none) {
-      return reason;
-    }
-    reason = w.writeString(value.first);
-    if (reason != WireReason.none) {
-      return reason;
-    }
-    reason = w.writeUuid(value.second);
-    if (reason != WireReason.none) {
-      return reason;
-    }
-    w.endContainer();
-    return WireReason.none;
-  }
-
-  /// Reads a `Pair` from MessagePack; null after a refusal, with the reason on the reader.
-  static Pair<String, UuidValue>? readMessagePack(MessagePackReader r) {
-    if (!r.beginObject(2)) {
-      return null;
-    }
-    final m0 = r.readString();
-    if (m0 == null) {
-      return null;
-    }
-    final m1 = r.readUuid();
-    if (m1 == null) {
-      return null;
-    }
-    r.endContainer();
-    return Pair<String, UuidValue>(first: m0, second: m1);
   }
 }

@@ -23,7 +23,21 @@ void main() {
       _runCase(raw! as Map<String, Object?>, catalog);
       ran++;
     }
-    expect(ran, 81, reason: 'expected 81 session.json cases, ran $ran');
+    // The count is the one the manifest plans for the file (so a spec that adds a case fails here until it is run).
+    final manifest =
+        jsonDecode(await source.read('manifest.json')) as Map<String, Object?>;
+    final entries = (manifest['session']! as List<Object?>)
+        .cast<Map<String, Object?>>();
+    final planned =
+        entries.singleWhere(
+              (entry) => entry['file'] == 'session.json',
+            )['cases']!
+            as int;
+    expect(
+      ran,
+      planned,
+      reason: 'the manifest plans $planned session.json cases, ran $ran',
+    );
   });
 
   test('OT-SES-100 non-shortest length is refused', () {

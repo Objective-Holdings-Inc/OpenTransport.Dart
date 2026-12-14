@@ -101,12 +101,16 @@ const Set<String> implemented = {
   'anonymous-on-push',
   'anonymous-on-record',
   'anonymous-with-roles',
+  'reserved-parameter-name',
+  'nullable-operation-type',
+  'problems-order',
+  'roles-order',
+  'parent-chain-too-deep',
 };
 
-/// The refusal cases of `refusals.json` that the generator does not compare, each with the reason.
-const Map<String, String> notCompared = {
-  'generic-instantiation-limit': 'CatalogCheck also reports every template that exceeds the limit and the finite-value pass; the generator reports the first overflow it meets and does not run the finite-value pass after it, and the run asserts that each limit finding it reports is one of the spec\'s',
-};
+/// The refusal cases of `refusals.json` that the generator does not compare, each with the reason. None: every case of the
+/// pinned spec is compared, `generic-instantiation-limit` included.
+const Map<String, String> notCompared = {};
 
 /// The cases of the spec for a value that ends in a line feed or holds a non-ASCII digit where a pattern is matched.
 const Set<String> patternVectors = {
@@ -170,6 +174,7 @@ void main() {
     expect(sessionOnly, {
       'server-stream:Follow',
       'unary:Latest',
+      'unary:Rewind',
       'client-stream:Submit',
       'duplex:Watch',
     });
@@ -517,20 +522,75 @@ void main() {
     }
   });
 
+  // OT-CAT-022 (issue 122): a type expression of more than 130 syntactic levels is refused before it is built, so that the
+  // recursive parser never uses the stack for a hostile text.
+  group('the parse-depth guard of a type expression (OT-CAT-022)', () {
+    String catalogWith(String type) =>
+        '{"format":"1.0","info":{"title":"t","version":"1.0"},"types":[{"name":"T","entry":"object","members":[{"name":"m","type":"$type","position":0}]}],"services":[]}';
+
+    List<String> findingsOf(String type) {
+      try {
+        readCatalog(catalogWith(type));
+      } on CatalogRefusal catch (e) {
+        return [for (final f in e.findings) '${f.code} ${f.path}'];
+      }
+      return const [];
+    }
+
+    test('a text of 100,000 levels is refused at once by the length of a type text (OT-CAT-052), before any parser reads it', () {
+      final text = '${'list<' * 100000}int32${'>' * 100000}';
+      final clock = Stopwatch()..start();
+      expect(findingsOf(text), ['schema /types/0/members/0/type']);
+      expect(clock.elapsed, lessThan(const Duration(seconds: 10)));
+    });
+
+    test('64 lists with a nullable above each, 129 syntactic levels, are accepted: the guard refuses depth, not what a valid type has', () {
+      final type = '${'nullable<list<' * 64}int32${'>>' * 64}';
+      expect(findingsOf(type), isEmpty);
+    });
+
+    test('131 syntactic levels are refused as too deep, and 130 are read before the depth of OT-CAT-053 judges them', () {
+      String levels(int count) =>
+          '${'nullable<' * (count - 1)}int32${'>' * (count - 1)}';
+      expect(findingsOf(levels(131)), [
+        'type-nesting-too-deep /types/0/members/0/type',
+      ]);
+      // 130 levels pass the guard of the text; nullables do not count toward the 64 of OT-CAT-053.
+      expect(
+        findingsOf(levels(130)),
+        isNot(contains('type-nesting-too-deep /types/0/members/0/type')),
+      );
+    });
+  });
+
   // Issue 78: long parent chains. The time bounds are in generator_slow_test.dart.
   group('long parent chains (issue 78)', () {
     String catalogOf(List<String> types) =>
         '{"format":"1.0","info":{"title":"t","version":"1.0"},"types":[${types.join(',')}],"services":[]}';
 
-    test('a chain of 3000 types is read (a guard: its time is bounded in '
-        'generator_slow_test.dart)', () {
-      const length = 3000;
-      final types = [
-        for (var i = 0; i < length; i++)
-          '{"name":"T$i","entry":"object",${i == 0 ? '' : '"parent":"T${i - 1}",'}${i == length - 1 ? '' : '"abstract":true,'}"members":[{"name":"m$i","type":"int32","position":$i}]}',
-      ];
-      final catalog = readCatalog(catalogOf(types));
-      expect(catalog.types, hasLength(length));
+    String chain(int length) => catalogOf([
+      for (var i = 0; i < length; i++)
+        '{"name":"T$i","entry":"object",${i == 0 ? '' : '"parent":"T${i - 1}",'}${i == length - 1 ? '' : '"abstract":true,'}"members":[{"name":"m$i","type":"int32","position":$i}]}',
+    ]);
+
+    test(
+      'a chain of 65 types, 64 ancestors for the last, is read (OT-CAT-021)',
+      () {
+        expect(readCatalog(chain(65)).types, hasLength(65));
+      },
+    );
+
+    test('a chain of 3000 types is refused once, at the first type with 65 ancestors (OT-CAT-021)', () {
+      expect(
+        () => readCatalog(chain(3000)),
+        throwsA(
+          isA<CatalogRefusal>().having(
+            (e) => [for (final f in e.findings) '${f.code} ${f.path}'],
+            'findings',
+            ['parent-chain-too-deep /types/65/parent'],
+          ),
+        ),
+      );
     });
 
     test('parent-cycle is reported at the types on a cycle and at no type that '
@@ -674,21 +734,6 @@ void main() {
         readCatalog(text);
       } on CatalogRefusal catch (e) {
         actual = {for (final f in e.findings) '${f.code} ${f.path}'};
-      }
-      if (id == 'generic-instantiation-limit') {
-        // CatalogCheck also reports the templates that exceed the limit; the generator reports the first overflow.
-        final reported = actual.where(
-          (f) => f.startsWith('generic-instantiation-limit '),
-        );
-        final specFindings = {
-          for (final f
-              in (c['expect']! as List<Object?>).cast<Map<String, Object?>>())
-            '${f['code']} ${f['path']}',
-        };
-        expect(reported, isNotEmpty);
-        expect(specFindings.containsAll(reported), isTrue, reason: '$reported');
-        skippedIds.add(id);
-        continue;
       }
       if (expected.isEmpty && actual.isEmpty) {
         skippedIds.add(id);
