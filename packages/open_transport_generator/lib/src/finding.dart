@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 import 'text_safety.dart';
 
 /// One fault of a catalog: a code of `catalog.md` section 12 and the JSON pointer of the faulty element.

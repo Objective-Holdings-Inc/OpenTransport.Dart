@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 /// Bindings to the Rust core in `native/src/lib.rs`.
 ///
 /// Each call copies its buffers before it returns. The caller keeps and frees

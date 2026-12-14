@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 // Code written by hand in the shape the generator will emit (slice S5): one reader and one writer per
 // type and wire, built only from the object primitives of the readers and writers, with the wire names
 // (JSON) and the member counts (MessagePack) as constants. The tests and the benchmark use it to prove

@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 // The generated code of `rich.catalog.json`: every kind, collection, closed generic, union, enum and flags type
 // round-trips on both wires, the DTOs are immutable and compare by value, and a hand-built value cannot be changed
 // through any route the language offers.

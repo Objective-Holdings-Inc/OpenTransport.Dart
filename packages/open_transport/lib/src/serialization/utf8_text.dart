@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 /// Strict UTF-8 (RFC 3629) for the string kinds, written out so that the same rules hold on the VM
 /// and on dart2wasm and so that no decoder with a replacement character is on the wire path: no
 /// overlong sequence, no encoded surrogate (U+D800 to U+DFFF), nothing above U+10FFFF, no truncated

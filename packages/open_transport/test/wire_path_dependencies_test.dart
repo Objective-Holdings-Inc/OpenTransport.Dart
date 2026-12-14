@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 // AGENTS.md rule 2: no dependency decodes or encodes the wire for us. `package:decimal` is a dependency for the
 // conversion at the edge (lib/decimal.dart) and nothing else; `jsonDecode`, `msgpack_dart` and `pro_mpack` are on
 // no path of this package. The scan reads every library file whole.

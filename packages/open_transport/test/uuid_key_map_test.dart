@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 // OT-WIRE-513 and 514: a map whose keys are uuids. MessagePack keys are fixext 16 code 0x11, JSON keys
 // the canonical lowercase text, entries ascend by the 16 bytes (which is the order of the texts), and
 // a key is a `UuidValue` of `package:uuid`.

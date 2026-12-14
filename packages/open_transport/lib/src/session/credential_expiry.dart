@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 /// The credential cap of OT-SES-224 and the relative `expiresIn` on the wire.
 abstract final class CredentialExpiry {
   /// The session expiry: the token's expiry, else the cap from [acceptedAt], never later than the cap.

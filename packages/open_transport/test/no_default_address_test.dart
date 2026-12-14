@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 /// Issue 31: OpenTransport never chooses a host or a port. The address is injected (`Uri`,
 /// `OT_BASE_ADDRESS`, `OpenTransport:BaseAddress`; see `BaseAddress`). This test reads every Dart,
 /// Markdown, YAML and JSON file of the packages (library code, tools, generated fixtures and goldens,

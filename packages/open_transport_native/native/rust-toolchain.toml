@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Objective Holdings Inc.
+# SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+# Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 [toolchain]
 # Pinned for reproducible builds (native_toolchain_rust rejects bare `stable`).
 channel = "1.98.1"

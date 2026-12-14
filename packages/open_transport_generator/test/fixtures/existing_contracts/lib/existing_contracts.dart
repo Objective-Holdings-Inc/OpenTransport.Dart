@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 /// The DTOs of the duplex hub of the generator tests, written by hand: no `dart_mappable`, no generator. A class here is
 /// what an application keeps in a package of its own; the generated codecs and the client are written against it
 /// (`types_library: package:existing_contracts/existing_contracts.dart`).

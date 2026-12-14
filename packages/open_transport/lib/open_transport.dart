@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 /// Strict, hard-coded OpenTransport serialization for Dart native and dart2wasm.
 ///
 /// This library holds the strict value codecs: the IEEE 754 value types (integers of 64 and 128

@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 /// How an exact decimal operation rounds when it has to drop digits: the one rounding of
 /// `divide`, `quantize` and `round`.
 enum DecimalRounding {

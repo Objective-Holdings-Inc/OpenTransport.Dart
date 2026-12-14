@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 /// The reserved words of Dart (`catalog.md` OT-CAT-093) and the lowercase names of core types that a field of that
 /// name would hide inside a class body (`final int int;` does not compile; the catalog does not list them yet). A wire member or enum member of one of these names
 /// cannot be generated (the generator never renames: `catalog.md` section 10).

@@ -127,6 +127,7 @@ dart run tool/rust_notices.dart --check               # native/THIRD-PARTY-NOTIC
 cd ../..
 dart test Scripts/test                                # the release version script
 dart Scripts/set_version.dart check                   # the published packages are consistent
+bash Scripts/check-license-ready-selftest.sh           # the license-ready guard of the release workflows
 dart compile js -o build/js_compile_check.js Scripts/js_compile_check.dart   # the libraries compile with dart2js
 dotnet Scripts/BannedTerms.cs --self-test
 dotnet Scripts/BannedTerms.cs --packages

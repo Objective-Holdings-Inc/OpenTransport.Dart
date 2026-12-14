@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 /// One `ProblemError`: a JSON Pointer into the request and a message for the user (OT-SES-400).
 final class ProblemError {
   /// Builds an error. [path] is the JSON Pointer; the empty string is the whole value.

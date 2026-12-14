@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 // Every input is a finding or a file, never a crash: huge numbers, long and deep expressions, names of core types as type
 // parameters, positional arguments, nesting beyond the wire's depth limit, and output that would be unreasonably large
 // (review round 1: security N1, N2, N3, N4, B3).

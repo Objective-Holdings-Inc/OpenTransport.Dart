@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 // The public alias of a long member type is `<Type><Member>` and must never be a name the generated file uses, a name of
 // the catalog or a type parameter of its class: the inputs of review round 3 (NB-A), each of which once shadowed a name.
 @TestOn('vm')

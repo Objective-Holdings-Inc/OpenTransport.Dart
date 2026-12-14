@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 // OT-WIRE-410 to 415: LocalDate, LocalTime and OffsetDateTime are our own value types over integer
 // calendar arithmetic. `DateTime` is used here only as an independent oracle, never by the types.
 /// The VM and dart2wasm are the supported targets (design lock D4); dart2js is unsupported for 1.0.

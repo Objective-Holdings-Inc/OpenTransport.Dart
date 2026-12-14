@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 // The catalog's arrays are unordered (`catalog.md` section 4): `types` and `members` (of an object, a union, an enum). The
 // (the `cases` of a union are ordered by tag, `case-order`). The generated files must be byte-identical, in content, in names (the public member aliases) and in the
 // order of the file listing, whatever order a producer wrote them in (review round 4, NB-C). `closedUses` and

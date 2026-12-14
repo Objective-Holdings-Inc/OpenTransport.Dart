@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 // Catalog free text (title, description, obsolete) is data: it never leaves its comment, a character that hides code from
 // a reader is refused, and nothing a catalog says reaches the terminal raw (review round 1: quality B1, security B1, B2).
 @TestOn('vm')
@@ -149,7 +152,8 @@ void main() {
           final header = f.value
               .split('\n')
               .takeWhile((l) => l.startsWith('//'));
-          expect(header.length, 5, reason: '${f.key}: ${t.codeUnits}');
+          // Five lines of banner and title, then the empty comment line and the three lines of the license header.
+          expect(header.length, 9, reason: '${f.key}: ${t.codeUnits}');
           expect(
             parseString(content: f.value, throwIfDiagnostics: false).errors,
             isEmpty,
@@ -392,7 +396,7 @@ void main() {
   });
 
   group('the title', () {
-    test('a title on one line is in a header of exactly five comment lines, in every file', () {
+    test('a title on one line is in a header of exactly nine comment lines, in every file', () {
       final files = generate(
         catalogOf(
           object('Box', member('a', 'int32', 0)),
@@ -404,7 +408,8 @@ void main() {
             .split('\n')
             .takeWhile((l) => l.startsWith('//'))
             .toList();
-        expect(header.length, 5, reason: f.key);
+        // Five lines of banner and title, then the empty comment line and the three lines of the license header.
+        expect(header.length, 9, reason: f.key);
         expect(
           parseString(content: f.value, throwIfDiagnostics: false).errors,
           isEmpty,

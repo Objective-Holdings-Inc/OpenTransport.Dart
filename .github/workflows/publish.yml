@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Objective Holdings Inc.
+# SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+# Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 name: publish
 # Publishes the four published packages to pub.dev, at the version of the tag this run is on (vX.Y.Z or
 # vX.Y.Z-beta.N). Started by release.yml on the tag it creates; started by hand on a tag to retry a publish
@@ -39,6 +42,9 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      # Nothing is built or published while the license still has a placeholder or the draft marker.
+      - name: License is ready to ship
+        run: bash Scripts/check-license-ready.sh
       # A guard against a mistake, not against an attacker: a tag made by hand on a commit that was never cut
       # is refused here, but a changed copy of this file would not run this step. What stops that is the
       # approval of the environment pub-publish (docs/release.md, the approver checklist).

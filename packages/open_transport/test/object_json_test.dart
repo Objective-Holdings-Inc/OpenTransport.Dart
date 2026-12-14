@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 // The JSON object, union and `json` tree primitives (OT-WIRE-525, 526, 530, 531, 540, 541), driven
 // by code written by hand in the shape the generator will emit. Every refusal asserts its exact reason;
 // the vectors of `objects.json` prove the same rules through the catalog interpreter.

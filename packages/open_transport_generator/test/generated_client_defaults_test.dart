@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 // The generated DTOs of `client-defaults.catalog.json`: a `clientDefault` is a constructor constant (OT-CAT-110),
 // not a wire default. Omitting the argument writes the same bytes as passing the constant; a frame that omits the
 // member is still refused (OT-WIRE-551, 552).

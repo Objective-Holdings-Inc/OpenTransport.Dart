@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 /// The catalog version grammar of OT-SES-111 and the major comparison of OT-SES-210.
 abstract final class CatalogVersion {
   /// Whether [version] matches `^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`.

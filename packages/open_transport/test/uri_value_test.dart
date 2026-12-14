@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 // OT-WIRE-420 to 422: a `uri` is the text of an absolute URI with an authority, read and written as it is. The
 // shared vectors (`wire.json`, `uri.*`) prove the codecs; this file proves what they leave to the Dart type:
 // that the text is kept beside a normalizing `Uri`, that equality is the equality of the text, the order of the

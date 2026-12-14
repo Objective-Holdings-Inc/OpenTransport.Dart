@@ -143,7 +143,14 @@ of [The first publish is by hand](#the-first-publish-is-by-hand) make the rest.
 
 The approval click on `pub-publish` is the only gate between a run and the registry. The workflow's own checks
 (the tag form, the branch ancestry) live in a file that a person with write access can change on a branch, tag
-and start, so they guard against mistakes, not against that person. Before approving, check all of these:
+and start, so they guard against mistakes, not against that person.
+
+`Scripts/check-license-ready.sh` also runs before anything is built (`publish.yml`) or tagged (the `plan` job of
+`release.yml`, in publish mode): it refuses while `LICENSE.md`, `CLA.md`, `CONTRIBUTING.md`, `README.md` or a package's
+`LICENSE`, `README.md` or `pubspec.yaml` still has a placeholder marker or "DRAFT, not yet in force".
+`Scripts/check-license-ready-selftest.sh` tests it. A run that got past it is not a reason to skip the list.
+
+Before approving, check all of these:
 
 1. The run is of `.github/workflows/publish.yml`, and you know where it came from: a `release.yml` run you or a
    push of yours started, or a retry you started. If you did not start it and do not recognize it, reject it.
@@ -194,7 +201,8 @@ refuses a clone whose `origin/main` moved.
    git config user.email noreply@objective.holdings
    ```
 
-6. `Scripts/package_release.sh 0.2.0-beta.1`
+6. `bash Scripts/check-license-ready.sh` (it must print "license files carry no placeholder and no draft marker"; do not go on
+   if it fails), then `Scripts/package_release.sh 0.2.0-beta.1`
 7. `(cd packages/open_transport && dart pub publish)`
 8. `(cd packages/open_transport_generator && dart pub publish)`
 9. `(cd packages/open_transport_web && dart pub publish)`

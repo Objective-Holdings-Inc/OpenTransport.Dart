@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 /// The rights on an account: a flags type of the catalog, written by hand. The generated codecs need exactly two things
 /// of it: `int get bits` (the wire integer) and `AccountRights.fromBits(int)` (the value of a wire integer, which throws
 /// for a bit outside the declared bits). `edit` is a declared member of two bits, so the wire value 4 (one of them) is

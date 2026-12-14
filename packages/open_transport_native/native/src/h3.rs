@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 //! The minimal HTTP/3 (RFC 9114), QPACK (RFC 9204) and WebTransport over HTTP/3 wire pieces a
 //! client needs: variable-length integers, frames, a static-table-only QPACK encoder for the
 //! extended CONNECT and a decoder for the response status.

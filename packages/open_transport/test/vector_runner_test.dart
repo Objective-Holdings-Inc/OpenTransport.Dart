@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 // The shared conformance vectors (design lock D2, D4): every case of every vector file is run
 // against the codecs, on the Dart VM and on dart2wasm. A case this package cannot run is counted as
 // out-of-scope (or marked pending-owner by the file) and printed, never passed.

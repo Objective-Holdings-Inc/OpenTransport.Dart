@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 // The scenarios `hub-session-only-unary`, `hub-session-only-server-stream` and `hub-session-only-client-stream` of
 // `conformance/scenarios/hubs.json` (OT-CAT-061) through the generated client of hub `local` of the spec's scenario
 // catalog, against a scripted peer on the in-memory session: the client sends `OPEN` with the composed path and no

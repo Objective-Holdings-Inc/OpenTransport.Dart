@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 // Every refusal path of the generator's catalog reader that is not a case of `refusals.json` (those are in
 // `catalog_reader_test.dart`): the lossless integers, the Dart words, the derived names, the extra generic uses.
 @TestOn('vm')

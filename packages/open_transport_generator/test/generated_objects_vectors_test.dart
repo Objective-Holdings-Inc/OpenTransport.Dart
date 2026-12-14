@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 // The generated codecs of `objects.catalog.json` run every case of `objects.json` on both wires, on the Dart VM and
 // on dart2wasm, and agree with the catalog-driven interpreter of `open_transport` (the oracle): the same bytes for
 // a golden, the same reason for a refusal, on the vectors and on mutations of them.

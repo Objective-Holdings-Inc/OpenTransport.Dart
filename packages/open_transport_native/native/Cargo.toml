@@ -1,8 +1,11 @@
+# Copyright (c) 2026 Objective Holdings Inc.
+# SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+# Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 [package]
 name = "open_transport_native"
 version = "0.1.0"
 edition = "2021"
-license = "MIT"
+license-file = "../LICENSE"
 description = "WebTransport over HTTP/3 client core for the open_transport Dart package"
 publish = false
 

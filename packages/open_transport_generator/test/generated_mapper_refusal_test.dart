@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 // dart_mappable generates a mapper per DTO that could encode and decode it in its own form: a second wire form and a
 // fail-open reader (review round 1, security B4, quality N1). Every generated class carries a hook that refuses
 // every encode and decode, so none of the mapper entry points can write or build a DTO, while `copyWith`, `==`,

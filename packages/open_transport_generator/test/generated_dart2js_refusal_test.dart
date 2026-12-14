@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 /// dart2js is unsupported for 1.0 (design lock D4). Where the `int` is a double, the readers and writers of
 /// `open_transport` throw instead of returning a wrong value (`ensureExactIntegers`). Generated code only calls
 /// them, so every generated codec throws at its first use with the runtime's error. This file checks that guard in

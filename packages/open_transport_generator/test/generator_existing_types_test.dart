@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 // The existing-types mode (`types_library`, issue 56): the generator writes the codecs, the clients and the barrel and
 // refers to the classes of a library that already exists; it never writes a type declaration and never a `dart_mappable`
 // part. The committed output of the fixture is the golden, written against the hand-written package `existing_contracts`.

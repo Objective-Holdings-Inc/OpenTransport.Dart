@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 // The analyzer is the check of the mode `types_library` (issue 56): the generated codecs and clients name every type,
 // member, constructor argument, enum value and union case of the catalog, so a library that does not match fails
 // `dart analyze`. Each library below is `existing_contracts` with one mismatch (`lib/broken/`); the control analyses

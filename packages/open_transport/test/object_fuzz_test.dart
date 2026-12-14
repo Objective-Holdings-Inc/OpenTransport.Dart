@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 // OT-WIRE-001 for objects, unions and `json` trees on JSON and on MessagePack: every accepted input
 // writes back to exactly the same bytes, and a read never throws. Every single-byte replacement,
 // deletion and truncation of a golden goes into the readers; whatever they accept must round trip byte

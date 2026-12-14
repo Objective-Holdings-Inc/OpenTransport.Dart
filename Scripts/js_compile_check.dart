@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 // The entry point of the dart2js compile gate: `dart compile js -o <output> Scripts/js_compile_check.dart`.
 //
 // dart2js is not a supported run target (AGENTS.md, rule 4): on JavaScript `ensureExactIntegers()` makes every reader

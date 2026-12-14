@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 /// The edge between `package:decimal` and the decimal128 slot (OpenTransport.Dart issues 33 and 77).
 ///
 /// The decimal128 slot is a [Decimal128] everywhere a value meets the wire, in a generated DTO

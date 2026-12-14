@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 // The command line as a process, end to end: a config and a catalog in a folder inside the worktree, the CLI (which runs
 // build_runner), the generated code compiled and used by a program, analysed with the repository's rules, and a second
 // run that changes nothing, compared byte for byte.

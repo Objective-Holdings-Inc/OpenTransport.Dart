@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 // Generic classes and the DTOs they hold: a closed generic use never takes a collection as a type argument (the catalog
 // refuses it, `generic-argument-is-collection`), so a type argument is a scalar or a DTO, and a DTO freezes its own
 // collections. Every collection member, own or inherited from a generic parent, is immutable on every route: built by

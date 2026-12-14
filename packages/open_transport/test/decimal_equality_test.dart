@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 // Equality, hashing and ordering of the three decimal widths are by value, as in C#: every member of
 // a cohort is equal and hashes alike, and `sameDatum` is the identity of the bits.
 /// The VM and dart2wasm are the supported targets (design lock D4); dart2js is unsupported for 1.0.

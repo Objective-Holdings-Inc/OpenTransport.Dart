@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 // The catalog reader: the fixtures of the spec are accepted, the lossless integers are exact, and every refusal
 // case of `refusals.json` that falls within the generator's checks is reported with the same code at the same
 // pointer.

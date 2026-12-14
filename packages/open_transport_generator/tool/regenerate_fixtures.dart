@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 /// Regenerates the committed generated fixtures under `test/fixtures/out`: `objects`, `rich`,
 /// `client_defaults`, `duplex_hub` and `session_scenarios` (the catalog of `conformance/scenarios`)
 /// from the catalogs of the spec checkout (`OPENTRANSPORT_SPEC`, else the sibling `OpenTransport`),

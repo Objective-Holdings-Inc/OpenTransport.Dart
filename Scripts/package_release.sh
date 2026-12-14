@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Copyright (c) 2026 Objective Holdings Inc.
+# SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+# Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 # Prepares a release in this checkout and checks it. Publishes nothing and pushes nothing.
 #
 #   Scripts/package_release.sh <version>

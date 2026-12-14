@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Objective Holdings Inc.
+// SPDX-License-Identifier: LicenseRef-Objective-Holdings-SAL-1.0
+// Source-available, not open source. Use is subject to LICENSE.md in the repository root.
 // `CatalogCheck` (tools/CatalogCheck of the spec repository) is the conformance validator of the catalog format; the
 // generator is not a second one. This test runs it on every catalog the generator tests generate from. It builds the
 // tool from a `git archive` of the spec checkout into the worktree's git-ignored `.scratch` folder (never inside the
