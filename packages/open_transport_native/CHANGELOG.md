@@ -23,6 +23,7 @@
   credit before OpenTransport.NET#205.
 
 - `refusal` of the stream (`DuplexStream`, issue 98 review): the code of a frame the binding refused itself (too large, a stream that ends in the middle of a frame); `peerReset` is the peer's reset only (it also reported those refusals).
+- `loseConnection` (the `LostConnection` of `open_transport`, OT-SES-264): closes the native session with code 0 and no reason, which the peer reads as `going-away` and which writes no session close code, and reports `going-away`.
 - The tests that wait for the garbage collector no longer stop the VM service of the test process (`collect_garbage.dart`): the
   service belongs to the process, in which `dart test` runs every test file, so a file that stopped it took it from another
   file that waited on a collection and that test failed (issue 104).

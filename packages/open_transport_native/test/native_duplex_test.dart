@@ -333,6 +333,24 @@ void main() {
     expect(session.closeCode, SessionCloseCode.done);
   });
 
+  test('loseConnection closes the native session with code 0 and no reason, so no session close code is written (OT-SES-264)', () async {
+    final session = await _open(fake);
+    final pending = session.control.read();
+    expect(session, isA<LostConnection>());
+    final lost = session as LostConnection..loseConnection();
+    expect(session.closeCode, SessionCloseCode.goingAway);
+    expect(fake.closes, hasLength(1));
+    expect(fake.closes.single.$2, 0);
+    expect(fake.closes.single.$3, isEmpty);
+    await session.whenClosed;
+    expect(await pending, isNull);
+    // A second call, and a close after it, close nothing again.
+    lost.loseConnection();
+    await session.close(SessionCloseCode.done);
+    expect(fake.closes, hasLength(1));
+    expect(session.closeCode, SessionCloseCode.goingAway);
+  });
+
   test('a frame split across chunks is one read', () async {
     final session = await _open(fake);
     final read = session.control.read();

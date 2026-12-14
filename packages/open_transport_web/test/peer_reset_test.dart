@@ -224,6 +224,92 @@ void main() {
     expect(other.closeCode, SessionCloseCode.done);
   });
 
+  test('a write that fails because the peer stopped the stream records the peer reset, as a read does (OT-SES-201)', () async {
+    final session = await openFake(fake);
+    final stream = await session.openStream();
+    StreamResetCode? seen;
+    unawaited(stream.whenPeerReset.then((code) => seen = code));
+    fake.created.last.writeError = const BrowserStreamResetException(2);
+    await expectLater(
+      stream.write(Uint8List.fromList(const [0x12, 0x00])),
+      throwsStateError,
+    );
+    await _flush();
+    expect(stream.peerReset, StreamResetCode.frameError);
+    expect(seen, StreamResetCode.frameError);
+    expect(stream.refusal, isNull);
+  });
+
+  test('a write that fails after this side reset the stream is no peer reset (the reset the writer stored is ours)', () async {
+    final session = await openFake(fake);
+    final stream = await session.openStream();
+    await stream.reset(StreamResetCode.cancel);
+    fake.created.last.writeError = BrowserStreamResetException(
+      StreamResetCode.cancel.wire,
+    );
+    await expectLater(
+      stream.write(Uint8List.fromList(const [0x12, 0x00])),
+      throwsStateError,
+    );
+    expect(stream.peerReset, isNull);
+  });
+
+  test('a control write that fails because the server stopped the control stream closes the session protocol-violation (OT-SES-201)', () async {
+    final session = await openFake(fake);
+    final client = SessionClient(
+      transport: session,
+      options: SessionClientOptions(
+        catalogVersion: '2.1',
+        enableAutoRefresh: false,
+      ),
+      tokens: _tokens(),
+    );
+    addTearDown(client.dispose);
+    await _handshake(fake, client);
+    fake.created.first.writeError = const BrowserStreamResetException(2);
+    await expectLater(
+      client.refreshAuthentication(),
+      throwsA(isA<SessionCancelled>()),
+    );
+    expect(client.closeCode, SessionCloseCode.protocolViolation);
+    expect(fake.closes.single.$1, SessionCloseCode.protocolViolation.wire);
+  });
+
+  test('a control write that fails for another reason is a lost connection: going-away, no close code (OT-SES-264)', () async {
+    final session = await openFake(fake);
+    final client = SessionClient(
+      transport: session,
+      options: SessionClientOptions(
+        catalogVersion: '2.1',
+        enableAutoRefresh: false,
+      ),
+      tokens: _tokens(),
+    );
+    addTearDown(client.dispose);
+    await _handshake(fake, client);
+    fake.created.first.writeError = StateError('the writer failed');
+    await expectLater(
+      client.refreshAuthentication(),
+      throwsA(isA<SessionCancelled>()),
+    );
+    expect(client.closeCode, SessionCloseCode.goingAway);
+    expect(fake.closes.single, (0, ''), reason: 'a close with no code');
+  });
+
+  test(
+    'a write that fails for another reason is that failure, and no peer reset',
+    () async {
+      final session = await openFake(fake);
+      final stream = await session.openStream();
+      fake.created.last.writeError = ArgumentError('the writer failed');
+      await expectLater(
+        stream.write(Uint8List.fromList(const [0x12, 0x00])),
+        throwsArgumentError,
+      );
+      expect(stream.peerReset, isNull);
+    },
+  );
+
   test('a stream that a peer resets has no refusal (issue 98)', () async {
     final session = await openFake(fake);
     final stream = await session.openStream();
@@ -238,4 +324,43 @@ void main() {
 Future<void> _flush() async {
   await Future<void>.delayed(Duration.zero);
   await Future<void>.delayed(Duration.zero);
+}
+
+AccessTokenProvider _tokens() {
+  var asked = 0;
+  return (_) async => asked++ == 0 ? 'member' : 'member-renewed';
+}
+
+/// Runs the handshake of [client] against the control stream of [fake]: the server's `HELLO` and `AUTHENTICATED` are
+/// already in its inbound queue.
+Future<void> _handshake(FakeBrowser fake, SessionClient client) async {
+  final control = fake.created.first;
+  control.inbound
+    ..add(
+      BrowserReadResult.data(
+        FrameBytes.encodePayload(
+          FrameType.hello,
+          SessionCodecKind.messagePack,
+          (take) => ProtocolCodec.writeHello(
+            SessionCodecKind.messagePack,
+            const Hello('2.1'),
+            take,
+          ),
+        ),
+      ),
+    )
+    ..add(
+      BrowserReadResult.data(
+        FrameBytes.encodePayload(
+          FrameType.authenticated,
+          SessionCodecKind.messagePack,
+          (take) => ProtocolCodec.writeAuthenticated(
+            SessionCodecKind.messagePack,
+            const Authenticated(300000000),
+            take,
+          ),
+        ),
+      ),
+    );
+  await client.handshake();
 }

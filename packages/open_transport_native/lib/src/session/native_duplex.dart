@@ -237,7 +237,8 @@ String _utf8(Uint8List? bytes) {
   }
 }
 
-final class _NativeSession implements DuplexSession, Finalizable {
+final class _NativeSession
+    implements DuplexSession, LostConnection, Finalizable {
   _NativeSession({
     required this._transport,
     required this._lifetime,
@@ -323,6 +324,20 @@ final class _NativeSession implements DuplexSession, Finalizable {
   /// Sets [code] when none is set, completes [whenClosed], and releases the session.
   void beginClose(SessionCloseCode code) {
     final send = _closeCode ?? code;
+    _close(code, send.wire, send.reason);
+  }
+
+  /// Ends the session as a lost connection (OT-SES-264): the native session is closed with code 0 and no reason, which
+  /// the peer reads as `going-away` and which writes no session close code, and this side reports `going-away`.
+  @override
+  void loseConnection() {
+    if (_closeCode != null) {
+      return;
+    }
+    _close(SessionCloseCode.goingAway, 0, '');
+  }
+
+  void _close(SessionCloseCode code, int wire, String reason) {
     _observe(code);
     if (_sent) {
       return;
@@ -335,8 +350,8 @@ final class _NativeSession implements DuplexSession, Finalizable {
     }
     final status = _transport.close(
       _handle,
-      send.wire,
-      Uint8List.fromList(utf8.encode(send.reason)),
+      wire,
+      Uint8List.fromList(utf8.encode(reason)),
     );
     if (status != NativeStatus.ok) {
       throw StateError('native close did not release the session');

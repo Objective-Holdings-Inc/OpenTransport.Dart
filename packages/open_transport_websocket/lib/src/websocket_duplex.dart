@@ -30,7 +30,7 @@ DuplexSession bindWebSocketSession({
   SessionClock clock = const SystemSessionClock(),
 }) => _WebSocketDuplex(port, codec, clock);
 
-final class _WebSocketDuplex implements DuplexSession {
+final class _WebSocketDuplex implements DuplexSession, LostConnection {
   _WebSocketDuplex(this._port, this.codec, this._clock) {
     _control = _MuxStream(this, 0);
     _streams[0] = _control;
@@ -203,6 +203,15 @@ final class _WebSocketDuplex implements DuplexSession {
       return;
     }
     // Not a session close: there is no code to send (OT-SES-940, OT-SES-242).
+    loseConnection();
+  }
+
+  @override
+  void loseConnection() {
+    if (_closeCode != null) {
+      return;
+    }
+    // A close with no status code, so no session close code is written (OT-SES-264, OT-SES-242).
     _closeCode = SessionCloseCode.goingAway;
     _end();
     unawaited(_port.close(null, ''));
@@ -229,6 +238,15 @@ final class _WebSocketDuplex implements DuplexSession {
       return;
     }
     final stream = _streams[read.streamId];
+    if (stream == null &&
+        frame.type == FrameType.reset &&
+        read.streamId != 0 &&
+        read.streamId < _nextId) {
+      // OT-SES-922: a `RESET` for an id that this side opened and holds no stream for (the stream is over, or was reset and
+      // answered) is dropped: not answered, no code changes, the session goes on. A `RESET` for an id that was never
+      // opened, and a frame that is no `RESET` for an id that is over, are the violations below (OT-SES-910).
+      return;
+    }
     if (stream == null ||
         (read.streamId == 0 && frame.type == FrameType.reset)) {
       unawaited(close(SessionCloseCode.protocolViolation));

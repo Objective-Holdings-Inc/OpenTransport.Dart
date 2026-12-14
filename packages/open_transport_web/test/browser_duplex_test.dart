@@ -77,6 +77,21 @@ void main() {
     expect(session.closeCode, SessionCloseCode.done);
   });
 
+  test('loseConnection closes the browser transport with code 0 and no reason, so no session close code is written (OT-SES-264)', () async {
+    final session = await openFake(fake);
+    final pending = session.control.read();
+    expect(session, isA<LostConnection>());
+    final lost = session as LostConnection..loseConnection();
+    expect(session.closeCode, SessionCloseCode.goingAway);
+    expect(fake.closes, [(0, '')]);
+    await session.whenClosed;
+    expect(await pending, isNull);
+    lost.loseConnection();
+    await session.close(SessionCloseCode.done);
+    expect(fake.closes, hasLength(1));
+    expect(session.closeCode, SessionCloseCode.goingAway);
+  });
+
   test('peer close bytes map the way the reference binding does', () {
     expect(
       mapBrowserClose(const BrowserCloseInfo(closeCode: 0, reason: '')),
@@ -148,7 +163,7 @@ void main() {
 
   test('dropping the session closes the browser transport', () async {
     final dropped = await _connectThenDrop();
-    await _awaitGc();
+    await _collectUntil(() => dropped.closes.isNotEmpty);
     expect(dropped.closes, [(0, '')]);
   });
 
@@ -333,26 +348,22 @@ Future<FakeBrowser> _connectThenDrop() async {
   return isolated;
 }
 
-Future<void> _awaitGc() async {
-  final done = Completer<void>();
-  final probe = Finalizer<Object>((_) {
-    if (!done.isCompleted) {
-      done.complete();
-    }
-  });
-  _armGcProbe(probe);
+/// Forces garbage collections until [done] holds (here: the finalizer of the dropped session closed the browser
+/// transport), or fails after 10 s. It waits for the effect itself: a finalizer of another object that ran first says
+/// nothing about the finalizer of the session, which the collector runs in no promised order.
+Future<void> _collectUntil(bool Function() done) async {
+  final stop = DateTime.now().add(const Duration(seconds: 10));
   final garbage = <List<int>>[];
-  for (var i = 0; i < 80 && !done.isCompleted; i++) {
-    garbage.add(List<int>.filled(256 * 1024, i));
+  while (!done()) {
+    if (DateTime.now().isAfter(stop)) {
+      fail('the garbage collector did not run the finalizer within 10 s');
+    }
+    garbage.add(List<int>.filled(256 * 1024, garbage.length));
+    if (garbage.length >= 80) {
+      garbage.clear();
+    }
     await Future<void>.delayed(Duration.zero);
   }
-  garbage.clear();
-  await done.future.timeout(const Duration(seconds: 10));
-}
-
-@pragma('vm:never-inline')
-void _armGcProbe(Finalizer<Object> probe) {
-  probe.attach(Object(), Object());
 }
 
 Uint8List _endFrame() => Uint8List.fromList(const [0x12, 0x00]);

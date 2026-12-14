@@ -14,10 +14,12 @@ import 'hello.dart';
 import 'open.dart';
 import 'operation_descriptor.dart';
 import 'problem.dart';
+import 'problem_members.dart';
 import 'protocol_shapes.dart';
 import 'push.dart';
 import 'refresh.dart';
 import 'refreshed.dart';
+import 'reserved_problem_types.dart';
 import 'session_codec_kind.dart';
 import 'slot_kind.dart';
 import 'slot_value.dart';
@@ -283,150 +285,19 @@ abstract final class ProtocolCodec {
     return WireReason.none;
   }
 
-  /// Reads a [Problem].
+  /// Reads a [Problem]. A problem whose `type` is one of the two that a client builds itself (OT-SES-412) is refused as
+  /// a status outside OT-SES-401 is ([WireReason.range]): a server never sends either, so a peer that does is wrong, and
+  /// no client hands its application a local problem that a peer wrote. The comparison is byte for byte on `type`.
   static ProtocolValue<Problem> readProblem(
     SessionCodecKind codec,
     Uint8List payload,
   ) {
-    if (codec == SessionCodecKind.messagePack) {
-      final reader = MessagePackReader(payload);
-      if (!reader.beginObject(ProtocolShapes.problem.length)) {
-        return ProtocolValue.refuse(reader.reason);
-      }
-      String? detail;
-      if (!reader.consumeNull()) {
-        detail = reader.readString();
-        if (detail == null) {
-          return ProtocolValue.refuse(reader.reason);
-        }
-      }
-      final errorCount = reader.readArrayHeader();
-      if (errorCount == null) {
-        return ProtocolValue.refuse(reader.reason);
-      }
-      final errors = <ProblemError>[];
-      for (var i = 0; i < errorCount; i++) {
-        if (!reader.beginObject(ProtocolShapes.problemError.length)) {
-          return ProtocolValue.refuse(reader.reason);
-        }
-        final message = reader.readString();
-        final path = reader.readString();
-        reader.endContainer();
-        if (message == null || path == null) {
-          return ProtocolValue.refuse(reader.reason);
-        }
-        errors.add(ProblemError(message: message, path: path));
-      }
-      reader.endContainer();
-      final status = reader.readInt32();
-      final title = reader.readString();
-      final type = reader.readString();
-      reader.endContainer();
-      if (status == null || title == null || type == null) {
-        return ProtocolValue.refuse(reader.reason);
-      }
-      final finish = reader.finish();
-      if (finish != WireReason.none) {
-        return ProtocolValue.refuse(finish);
-      }
-      return ProtocolValue.ok(
-        Problem(
-          detail: detail,
-          errors: errors,
-          status: status,
-          title: title,
-          type: type,
-        ),
-      );
+    final read = readProblemMembers(codec, payload);
+    final problem = read.value;
+    if (problem != null && isReservedProblemType(problem.type)) {
+      return const ProtocolValue.refuse(WireReason.range);
     }
-    final json = JsonReader(payload);
-    if (!json.beginObject()) {
-      return ProtocolValue.refuse(json.reason);
-    }
-    if (!json.readMemberName(ProtocolShapes.problem, 0)) {
-      return ProtocolValue.refuse(json.reason);
-    }
-    String? detail;
-    if (!json.consumeNull()) {
-      detail = json.readString();
-      if (detail == null) {
-        return ProtocolValue.refuse(json.reason);
-      }
-    }
-    if (!json.readMemberName(ProtocolShapes.problem, 1)) {
-      return ProtocolValue.refuse(json.reason);
-    }
-    final hasItems = json.readArrayStart();
-    if (hasItems == null) {
-      return ProtocolValue.refuse(json.reason);
-    }
-    final errors = <ProblemError>[];
-    var more = hasItems;
-    while (more) {
-      if (!json.beginObject()) {
-        return ProtocolValue.refuse(json.reason);
-      }
-      if (!json.readMemberName(ProtocolShapes.problemError, 0)) {
-        return ProtocolValue.refuse(json.reason);
-      }
-      final message = json.readString();
-      if (message == null) {
-        return ProtocolValue.refuse(json.reason);
-      }
-      if (!json.readMemberName(ProtocolShapes.problemError, 1)) {
-        return ProtocolValue.refuse(json.reason);
-      }
-      final path = json.readString();
-      if (path == null) {
-        return ProtocolValue.refuse(json.reason);
-      }
-      if (!json.endObject(ProtocolShapes.problemError)) {
-        return ProtocolValue.refuse(json.reason);
-      }
-      errors.add(ProblemError(message: message, path: path));
-      final next = json.readArrayNext();
-      if (next == null) {
-        return ProtocolValue.refuse(json.reason);
-      }
-      more = next;
-    }
-    if (!json.readMemberName(ProtocolShapes.problem, 2)) {
-      return ProtocolValue.refuse(json.reason);
-    }
-    final status = json.readInt32();
-    if (status == null) {
-      return ProtocolValue.refuse(json.reason);
-    }
-    if (!json.readMemberName(ProtocolShapes.problem, 3)) {
-      return ProtocolValue.refuse(json.reason);
-    }
-    final title = json.readString();
-    if (title == null) {
-      return ProtocolValue.refuse(json.reason);
-    }
-    if (!json.readMemberName(ProtocolShapes.problem, 4)) {
-      return ProtocolValue.refuse(json.reason);
-    }
-    final type = json.readString();
-    if (type == null) {
-      return ProtocolValue.refuse(json.reason);
-    }
-    if (!json.endObject(ProtocolShapes.problem)) {
-      return ProtocolValue.refuse(json.reason);
-    }
-    final finish = json.finish();
-    if (finish != WireReason.none) {
-      return ProtocolValue.refuse(finish);
-    }
-    return ProtocolValue.ok(
-      Problem(
-        detail: detail,
-        errors: errors,
-        status: status,
-        title: title,
-        type: type,
-      ),
-    );
+    return read;
   }
 
   /// Writes an [Open].

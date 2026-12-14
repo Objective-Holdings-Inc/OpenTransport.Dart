@@ -256,7 +256,7 @@ void main() {
       );
       final lifetime = client.lifetime;
       final refreshed = <Duration>[];
-      final failed = <Problem>[];
+      final failed = <Problem?>[];
       client
         ..onAuthenticationRefreshed(refreshed.add)
         ..onAuthenticationRefreshFailed(failed.add);
@@ -270,7 +270,7 @@ void main() {
           ),
         ),
       );
-      expect(failed.single.title, 'unauthenticated');
+      expect(failed.single?.title, 'unauthenticated');
       expect(refreshed, isEmpty);
       expect(client.lifetime, lifetime);
       expect(duplex.closeCode, isNull);
@@ -297,7 +297,7 @@ void main() {
       );
       final lifetime = client.lifetime;
       final refreshed = <Duration>[];
-      final failed = <Problem>[];
+      final failed = <Problem?>[];
       client
         ..onAuthenticationRefreshed(refreshed.add)
         ..onAuthenticationRefreshFailed(failed.add);

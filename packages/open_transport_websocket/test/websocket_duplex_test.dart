@@ -890,7 +890,7 @@ void main() {
     late SessionClient client;
     late Duration lifetime;
     final refreshed = <Duration>[];
-    final failed = <Problem>[];
+    final failed = <Problem?>[];
 
     setUp(() async {
       var counter = 0;
@@ -952,7 +952,7 @@ void main() {
         final error = await outcome;
         expect(error, isA<AuthenticationRefreshFailed>());
         expect((error! as AuthenticationRefreshFailed).problem?.status, 401);
-        expect(failed.single.title, 'unauthenticated');
+        expect(failed.single?.title, 'unauthenticated');
         expect(refreshed, isEmpty);
         expect(client.lifetime, lifetime);
         expect(duplex.closeCode, isNull);
@@ -966,5 +966,111 @@ void main() {
         expect((await _read(stream)).payload, _desk);
       },
     );
+  });
+
+  group('OT-SES-922: a RESET is answered at most once, and an answer is never answered', () {
+    test('a RESET for a stream that was reset and answered is dropped: it is not answered and the session goes on', () async {
+      await _handshake(port, duplex);
+      final stream = await duplex.openStream();
+      await stream.write(_openBytes());
+      await port.next();
+      await stream.reset(StreamResetCode.cancel);
+      expect((await port.next()).frame!.type, FrameType.reset);
+      // The answer of the peer, and then a RESET for the id that is over.
+      port
+        ..deliverFrame(1, SessionFrame.reset(StreamResetCode.cancel))
+        ..deliverFrame(1, SessionFrame.reset(StreamResetCode.cancel));
+      await _pump();
+      expect(duplex.closeCode, isNull);
+      expect(port.takeNow(), isNull, reason: 'an answer is never answered');
+    });
+
+    test('a RESET for a stream that is over is dropped', () async {
+      await _handshake(port, duplex);
+      final stream = await duplex.openStream();
+      await stream.write(_openBytes());
+      await port.next();
+      await stream.write(FrameBytes.encode(SessionFrame.end));
+      await port.next();
+      port
+        ..deliverFrame(1, SessionFrame.end)
+        ..deliverFrame(1, SessionFrame.reset(StreamResetCode.cancel));
+      await _pump();
+      expect(duplex.closeCode, isNull);
+      expect(port.takeNow(), isNull);
+    });
+
+    test('a second RESET of the peer is dropped: the first is answered once, and the code that the stream recorded does not change', () async {
+      await _handshake(port, duplex);
+      final stream = await duplex.openStream();
+      await stream.write(_openBytes());
+      await port.next();
+      port.deliverFrame(1, SessionFrame.reset(StreamResetCode.overloaded));
+      await _pump();
+      final answer = await port.next();
+      expect(answer.frame!.type, FrameType.reset);
+      port.deliverFrame(1, SessionFrame.reset(StreamResetCode.tooLarge));
+      await _pump();
+      expect(duplex.closeCode, isNull);
+      expect(port.takeNow(), isNull, reason: 'no second answer');
+      expect(stream.peerReset, StreamResetCode.overloaded);
+    });
+
+    test('a RESET for an id that was never opened closes the session protocol-violation', () async {
+      await _handshake(port, duplex);
+      final stream = await duplex.openStream();
+      await stream.write(_openBytes());
+      await port.next();
+      // Id 1 is the last the client opened: 2 was never opened.
+      port.deliverFrame(2, SessionFrame.reset(StreamResetCode.cancel));
+      await duplex.whenClosed;
+      expect(duplex.closeCode, SessionCloseCode.protocolViolation);
+    });
+
+    test('a frame that is no RESET for an id that is over still closes the session (OT-SES-910)', () async {
+      await _handshake(port, duplex);
+      final stream = await duplex.openStream();
+      await stream.write(_openBytes());
+      await port.next();
+      await stream.reset(StreamResetCode.cancel);
+      await port.next();
+      port
+        ..deliverFrame(1, SessionFrame.reset(StreamResetCode.cancel))
+        ..deliverFrame(1, SessionFrame.end);
+      await duplex.whenClosed;
+      expect(duplex.closeCode, SessionCloseCode.protocolViolation);
+    });
+  });
+
+  group('OT-SES-264: the session can lose its connection', () {
+    test('loseConnection closes the socket with no status code, reports going-away, ends the streams and writes nothing more', () async {
+      await _handshake(port, duplex);
+      final stream = await duplex.openStream();
+      await stream.write(_openBytes());
+      await port.next();
+      final pending = stream.read();
+      expect(duplex, isA<LostConnection>());
+      (duplex as LostConnection).loseConnection();
+      expect(duplex.closeCode, SessionCloseCode.goingAway);
+      await duplex.whenClosed;
+      expect(await pending, isNull);
+      await _pump();
+      expect(port.closes, [(null, '')], reason: 'a close with no status code');
+      expect(port.takeNow(), isNull);
+      await expectLater(duplex.openStream(), throwsStateError);
+      // A second call, and a close after it, do nothing.
+      (duplex as LostConnection).loseConnection();
+      await duplex.close(SessionCloseCode.done);
+      expect(port.closes, hasLength(1));
+      expect(duplex.closeCode, SessionCloseCode.goingAway);
+    });
+
+    test('a connection that was closed already is not lost again', () async {
+      await _handshake(port, duplex);
+      await duplex.close(SessionCloseCode.done);
+      (duplex as LostConnection).loseConnection();
+      expect(duplex.closeCode, SessionCloseCode.done);
+      expect(port.closes, [(1000, 'done')]);
+    });
   });
 }

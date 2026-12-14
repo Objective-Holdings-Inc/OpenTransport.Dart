@@ -12,6 +12,19 @@ final class BrowserCloseInfo {
   final String reason;
 }
 
+/// A write that failed because the peer stopped or reset the stream (`STOP_SENDING`) with the application code [code]: the
+/// binding records it as the peer's reset, as it does for a read that meets it (OT-SES-201).
+final class BrowserStreamResetException implements Exception {
+  /// A reset with [code].
+  const BrowserStreamResetException(this.code);
+
+  /// The application code of the peer.
+  final int code;
+
+  @override
+  String toString() => 'BrowserStreamResetException: code $code';
+}
+
 /// One chunk, a clean FIN, or a peer reset on a bidirectional stream.
 final class BrowserReadResult {
   /// [bytes] from the readable side.
@@ -36,6 +49,11 @@ final class BrowserReadResult {
 /// One bidirectional WebTransport stream the adapter drives.
 abstract interface class BrowserBidiStream {
   /// Writes [bytes] on the writable side. One write is in flight per stream.
+  ///
+  /// A write that fails because the peer stopped or reset the stream (`STOP_SENDING`, a `WebTransportError` that names a
+  /// stream code) is thrown as [BrowserStreamResetException] with that code, so the binding can record the peer's reset
+  /// (OT-SES-201). Every other failure, a failure of the session included, is thrown as itself. A reset that this side made
+  /// is not the peer's: the exception is thrown for it too, and the binding does not record it.
   Future<void> write(Uint8List bytes);
 
   /// Reads the next chunk, a FIN, or a peer reset.

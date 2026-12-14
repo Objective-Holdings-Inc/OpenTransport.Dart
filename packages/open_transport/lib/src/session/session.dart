@@ -14,6 +14,7 @@ export 'frame_codec.dart';
 export 'frame_reason.dart';
 export 'frame_type.dart';
 export 'hello.dart';
+export 'lost_connection.dart';
 export 'memory_duplex.dart';
 export 'open.dart';
 export 'operation_descriptor.dart';

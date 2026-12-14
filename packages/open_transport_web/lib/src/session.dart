@@ -167,7 +167,7 @@ void _hashes(List<Uint8List> hashes) {
   }
 }
 
-final class _BrowserSession implements DuplexSession {
+final class _BrowserSession implements DuplexSession, LostConnection {
   _BrowserSession({
     required this._transport,
     required this._lifetime,
@@ -255,6 +255,22 @@ final class _BrowserSession implements DuplexSession {
   /// same).
   Future<void> beginClose(SessionCloseCode code) {
     final send = _closeCode ?? code;
+    return _close(code, send.wire, send.reason);
+  }
+
+  /// Ends the session as a lost connection (OT-SES-264): the browser transport is closed with code 0 and no reason, which
+  /// the peer reads as `going-away` and which writes no session close code, and this side reports `going-away`.
+  @override
+  void loseConnection() {
+    if (_closeCode != null) {
+      return;
+    }
+    // The teardown of the streams has no caller to tell: a failure of it is the zone's, loud, as that of a close that the
+    // session starts by itself (issue 118).
+    unawaited(_close(SessionCloseCode.goingAway, 0, ''));
+  }
+
+  Future<void> _close(SessionCloseCode code, int wire, String reason) {
     _observe(code);
     if (_sent) {
       return Future<void>.value();
@@ -266,7 +282,7 @@ final class _BrowserSession implements DuplexSession {
       for (final weak in _opened)
         weak.target?.tearDown() ?? Future<void>.value(),
     ];
-    _transport.close(closeCode: send.wire, reason: send.reason);
+    _transport.close(closeCode: wire, reason: reason);
     return _waitForAll(teardowns);
   }
 
@@ -344,7 +360,8 @@ final class _BrowserStream implements DuplexStream {
   Future<StreamResetCode> get whenPeerReset => _peerResetSignal.future;
 
   void _notePeerReset(StreamResetCode code) {
-    _peerReset = code;
+    // The first reset of the peer is the one that `peerReset` and `whenPeerReset` both report.
+    _peerReset ??= code;
     if (!_peerResetSignal.isCompleted) {
       _peerResetSignal.complete(code);
     }
@@ -621,7 +638,7 @@ final class _BrowserStream implements DuplexStream {
         }
       }
     }
-    final pending = _stream.write(frame);
+    final pending = _writeNoting(frame);
     if (abandon == null) {
       await pending;
       return;
@@ -636,6 +653,21 @@ final class _BrowserStream implements DuplexStream {
       return;
     }
     await pending;
+  }
+
+  /// Writes [frame]; a write that fails because the peer stopped the stream records the peer's reset, as a read that meets
+  /// it does (OT-SES-201), so the session layer can tell it from a failure of this side's transport.
+  Future<void> _writeNoting(Uint8List frame) async {
+    try {
+      await _stream.write(frame);
+    } on BrowserStreamResetException catch (reset) {
+      // After this side reset the stream, the writer rejects with the reset it stored, which is ours: it is no reset of the
+      // peer, and `peerReset` stays the peer's only.
+      if (!_torn && _refusal == null) {
+        _notePeerReset(StreamResetCode.fromByte(reset.code));
+      }
+      throw StateError('The peer reset the stream.');
+    }
   }
 
   @override

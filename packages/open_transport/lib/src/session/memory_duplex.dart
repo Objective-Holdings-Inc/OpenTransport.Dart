@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import 'duplex.dart';
+import 'lost_connection.dart';
 import 'session_cancelled.dart';
 import 'session_close_code.dart';
 import 'session_codec_kind.dart';
@@ -65,7 +66,7 @@ final class MemoryDuplexPair {
   static const int streamFrameCapacity = 32;
 }
 
-final class _MemorySession implements DuplexSession {
+final class _MemorySession implements DuplexSession, LostConnection {
   _MemorySession(
     this.transport,
     this.codec,
@@ -86,6 +87,8 @@ final class _MemorySession implements DuplexSession {
   final _BoundedQueue<DuplexStream> _incoming;
   final _BoundedQueue<DuplexStream> _peerIncoming;
   final _closed = Completer<void>();
+  // The operation streams of this side, so a lost connection can end their reads (a transport that is gone ends them).
+  final List<WeakReference<DuplexStream>> _streams = [];
   final _datagramController = StreamController<Uint8List>.broadcast();
   SessionCloseCode? _closeCode;
   _MemorySession? peer;
@@ -105,6 +108,8 @@ final class _MemorySession implements DuplexSession {
     final remote = _MemoryStream();
     local.pair(remote);
     remote.pair(local);
+    _track(local);
+    peer?._track(remote);
     await _peerIncoming.add(remote);
     return local;
   }
@@ -145,6 +150,32 @@ final class _MemorySession implements DuplexSession {
   void cancelPending() {
     _incoming.close();
     control.cancelRead();
+  }
+
+  @override
+  void loseConnection() {
+    if (_closeCode != null) {
+      return;
+    }
+    // No close code is written: the peer's transport sees the connection end, which it reports as going-away, and the reads of
+    // the streams on both sides end, as they do when a connection is gone.
+    _observePeerClose(SessionCloseCode.goingAway);
+    peer?._observePeerClose(SessionCloseCode.goingAway);
+    _endReads();
+    peer?._endReads();
+  }
+
+  /// Remembers [stream], weakly: a stream that nothing holds any more is no stream whose read is pending.
+  void _track(DuplexStream stream) {
+    _streams
+      ..removeWhere((weak) => weak.target == null)
+      ..add(WeakReference(stream));
+  }
+
+  void _endReads() {
+    for (final weak in _streams) {
+      weak.target?.cancelRead();
+    }
   }
 
   void _observePeerClose(SessionCloseCode code) {

@@ -143,8 +143,15 @@ final class FakeStream implements BrowserBidiStream {
     }
   }
 
+  /// When set, [write] fails with it (the peer stopped the stream, or any other failure of the writer).
+  Object? writeError;
+
   @override
   Future<void> write(Uint8List bytes) {
+    final failure = writeError;
+    if (failure != null) {
+      return Future<void>.error(failure);
+    }
     writes.add(Uint8List.fromList(bytes));
     if (!holdWrite) {
       return Future<void>.value();

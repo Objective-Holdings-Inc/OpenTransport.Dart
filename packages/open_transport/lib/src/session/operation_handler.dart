@@ -10,7 +10,10 @@ import 'frame_type.dart';
 import 'open.dart';
 import 'operation_descriptor.dart';
 import 'problem.dart';
+import 'problem_codes.dart';
+import 'problem_members.dart';
 import 'protocol_codec.dart';
+import 'reserved_problem_types.dart';
 import 'session_cancelled.dart';
 import 'session_clock.dart';
 import 'session_codec_kind.dart';
@@ -126,6 +129,11 @@ final class OperationCall {
   });
 
   /// Writes a terminal `PROBLEM` and finishes this direction.
+  ///
+  /// A [problem] whose `type` is one of the two that a client reserves for the problems it builds itself (OT-SES-412) is
+  /// answered with 500 `internal-error` instead (OT-SES-410), here, in [endWithProblem] and in a `PROBLEM` frame written to
+  /// [stream]: a client refuses a reserved `type` whatever the rest of the problem says, and the server's application is not
+  /// trusted to know that.
   Future<void> writeProblem(Problem problem) => _write.run(() async {
     _throwIfNotWritable();
     await _writeTerminal(problem, abandon: cancellation);
@@ -255,6 +263,49 @@ final class OperationCall {
     _sealed = true;
   }
 
+  /// What a handler writes to [stream] is one frame (the contract of [DuplexStream.write]). A `PROBLEM` frame with a reserved
+  /// `type` (OT-SES-412) is the frame of 500 `internal-error` instead (OT-SES-410); a `PROBLEM` that is not exactly one whole
+  /// frame, and a frame that is followed by more bytes, cannot be judged and are refused with an [ArgumentError], so that no
+  /// write can carry a reserved `type` past this check. Any other frame, also one that cannot be read here, is left as
+  /// written.
+  Uint8List _judged(Uint8List frame) {
+    if (frame.isEmpty) {
+      return frame;
+    }
+    final read = FrameCodec.tryRead(
+      frame,
+      transport,
+      SessionLimits.messagePayload,
+    );
+    final whole = read.reason == FrameReason.none && read.frame != null;
+    if (frame[0] == FrameType.problem.wire) {
+      if (!whole || read.consumed != frame.length) {
+        throw ArgumentError.value(
+          frame,
+          'frame',
+          'a PROBLEM is written whole, as one frame of its own',
+        );
+      }
+      final problem = readProblemMembers(codec, read.frame!.payload).value;
+      if (problem != null && isReservedProblemType(problem.type)) {
+        return FrameBytes.encodePayload(
+          FrameType.problem,
+          codec,
+          (take) => ProtocolCodec.writeProblem(
+            codec,
+            ProblemCodes.internalError,
+            take,
+          ),
+        );
+      }
+      return frame;
+    }
+    if (whole && read.consumed < frame.length) {
+      throw ArgumentError.value(frame, 'frame', 'a write is one frame');
+    }
+    return frame;
+  }
+
   Future<void> _writeFrame(Uint8List frame) => _write.run(() async {
     _throwIfNotWritable();
     await _inner.write(frame, abandon: cancellation);
@@ -264,7 +315,13 @@ final class OperationCall {
     final bytes = FrameBytes.encodePayload(
       FrameType.problem,
       codec,
-      (take) => ProtocolCodec.writeProblem(codec, problem, take),
+      (take) => ProtocolCodec.writeProblem(
+        codec,
+        isReservedProblemType(problem.type)
+            ? ProblemCodes.internalError
+            : problem,
+        take,
+      ),
     );
     await _inner.write(bytes, terminal: true, abandon: abandon);
     await _inner.finish();
@@ -335,13 +392,14 @@ final class _GatedStream implements DuplexStream {
     bool terminal = false,
     Future<void>? abandon,
   }) {
+    final judged = _owner._judged(frame);
     if (terminal) {
       return _owner._write.run(() async {
         _owner._throwIfNotWritable();
-        await _inner.write(frame, terminal: true, abandon: abandon);
+        await _inner.write(judged, terminal: true, abandon: abandon);
       });
     }
-    return _owner._writeFrame(frame);
+    return _owner._writeFrame(judged);
   }
 
   @override

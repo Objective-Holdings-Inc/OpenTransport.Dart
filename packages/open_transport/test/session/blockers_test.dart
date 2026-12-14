@@ -195,7 +195,7 @@ void main() {
       );
       addTearDown(client.dispose);
       final refreshed = <Duration>[];
-      final failed = <Problem>[];
+      final failed = <Problem?>[];
       client
         ..onAuthenticationRefreshed(refreshed.add)
         ..onAuthenticationRefreshFailed(failed.add);
@@ -315,7 +315,7 @@ void main() {
         tokens: (_) async => 'token-${counter++}',
       );
       addTearDown(client.dispose);
-      final failed = <Problem>[];
+      final failed = <Problem?>[];
       client.onAuthenticationRefreshFailed(failed.add);
       unawaited(client.handshake());
       await duplex.server.control.read();

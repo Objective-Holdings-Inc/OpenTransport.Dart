@@ -119,8 +119,9 @@ void main() {
           );
           expect(rig.refreshed, [const Duration(seconds: 300)]);
           expect(rig.clientClock.pendingTimers, 0);
-          // The answer was read while the flag stood: the client did not close as a protocol violation.
-          expect(rig.client.closeCode, isNull);
+          // The answer was read while the flag stood: the client did not close as a protocol violation. A write of the
+          // control stream that fails ends the session as a lost connection (OT-SES-264): `going-away`, no code written.
+          expect(rig.client.closeCode, SessionCloseCode.goingAway);
         },
       );
 
@@ -168,7 +169,7 @@ final class _Rig {
   /// The control stream of the client, where a test sets faults.
   final _FaultyControl control;
   final List<Duration> refreshed = [];
-  final List<Problem> failed = [];
+  final List<Problem?> failed = [];
   late final Duration _lifetimeBefore;
 
   static Future<_Rig> ready(

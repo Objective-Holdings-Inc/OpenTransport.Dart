@@ -103,7 +103,16 @@ final class _JsStream implements BrowserBidiStream {
 
   @override
   Future<void> write(Uint8List bytes) async {
-    await _writer.write(bytes.toJS).toDart;
+    try {
+      await _writer.write(bytes.toJS).toDart;
+    } on Object catch (error) {
+      // A `WebTransportError` that names a stream code is the peer's `STOP_SENDING`; any other failure is that failure.
+      final code = _streamErrorCode(error);
+      if (code != null) {
+        throw BrowserStreamResetException(code);
+      }
+      rethrow;
+    }
   }
 
   @override

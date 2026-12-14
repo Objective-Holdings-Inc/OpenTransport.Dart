@@ -11,6 +11,7 @@ import 'package:open_transport/session.dart';
 import 'package:test/test.dart';
 import 'package:uuid/uuid_value.dart';
 
+import '../../open_transport/test/session/support/forwarding_session.dart';
 import '../../open_transport/test/session/support/harness.dart';
 import '../../open_transport/test/session/support/recording_session.dart';
 import 'fixtures/out/desk/desk.dart';
@@ -201,6 +202,26 @@ void main() {
       throwsA(isA<StateError>().having((e) => e.message, 'message', 'range')),
     );
   });
+
+  for (final code in ['token-provider-failed', 'connection-lost']) {
+    test(
+      'a PROBLEM whose type is the reserved $code is range (OT-SES-412)',
+      () async {
+        // A server never sends a reserved type, and the session server of this library answers it with 500 `internal-error`
+        // (OT-SES-410): a hostile server is played by rewriting the `PROBLEM` that arrives.
+        final items = await _start(
+          fault: 'problem',
+          wrap: (client) => _ReservedRewrite(client, code),
+        );
+        expect(
+          () => items.get(itemId),
+          throwsA(
+            isA<StateError>().having((e) => e.message, 'message', 'range'),
+          ),
+        );
+      },
+    );
+  }
 
   group(
     'a consumer that does not read bounds what the session layer reads',
@@ -444,8 +465,11 @@ Future<void> _settle(int Function() progress) async {
   }
 }
 
-Future<ItemsHubClient> _start({String? fault}) async {
-  final session = await _session(fault: fault);
+Future<ItemsHubClient> _start({
+  String? fault,
+  DuplexSession Function(DuplexSession client)? wrap,
+}) async {
+  final session = await _session(fault: fault, wrap: wrap);
   return ItemsHubClient(session);
 }
 
@@ -454,8 +478,14 @@ Future<BoardsHubClient> _startBoards({bool emitChange = false}) async {
   return BoardsHubClient(session);
 }
 
-Future<SessionClient> _session({bool emitChange = false, String? fault}) =>
-    _sessionWith(_DeskOpsHandler(emitChange: emitChange, fault: fault));
+Future<SessionClient> _session({
+  bool emitChange = false,
+  String? fault,
+  DuplexSession Function(DuplexSession client)? wrap,
+}) => _sessionWith(
+  _DeskOpsHandler(emitChange: emitChange, fault: fault),
+  wrap: wrap,
+);
 
 Future<SessionClient> _sessionWith(
   _DeskOpsHandler handler, {
@@ -599,6 +629,10 @@ final class _DeskOpsHandler implements OperationHandler {
               ItemCodec.writeMessagePack,
             ),
           );
+        }
+        if (fault == 'problem') {
+          await operation.writeProblem(ProblemCodes.forbidden);
+          return;
         }
         if (fault == 'bad-status') {
           await operation.writeProblem(
@@ -861,5 +895,44 @@ T _decode<T extends Object>(
         throw StateError('messagepack did not decode');
       }
       return value;
+  }
+}
+
+/// A client transport on which every `PROBLEM` that the server wrote reads as a problem of the reserved type [code]
+/// (OT-SES-412): a server that sends what no server sends.
+final class _ReservedRewrite extends ForwardingDuplexSession {
+  _ReservedRewrite(super.inner, this.code);
+
+  final String code;
+
+  @override
+  Future<DuplexStream> openStream() async =>
+      _ReservedRewriteStream(await super.openStream(), this);
+}
+
+final class _ReservedRewriteStream extends ForwardingDuplexStream {
+  _ReservedRewriteStream(super.inner, this._session);
+
+  final _ReservedRewrite _session;
+
+  @override
+  Future<Uint8List?> read() async {
+    final raw = await super.read();
+    if (raw == null || raw.isEmpty || raw[0] != FrameType.problem.wire) {
+      return raw;
+    }
+    return FrameBytes.encodePayload(
+      FrameType.problem,
+      _session.codec,
+      (take) => ProtocolCodec.writeProblem(
+        _session.codec,
+        Problem(
+          status: 503,
+          title: _session.code,
+          type: 'https://opentransport.dev/problems/${_session.code}',
+        ),
+        take,
+      ),
+    );
   }
 }
