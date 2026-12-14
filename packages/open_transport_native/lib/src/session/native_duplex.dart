@@ -389,6 +389,9 @@ final class _NativeStream implements DuplexStream, Finalizable {
   var _pumping = false;
   var _nativeRead = false;
   var _ended = false;
+  var _sendEnded = false;
+  var _terminal = false;
+  var _draining = false;
   var _tokenReleased = false;
   Future<void>? _freeing;
 
@@ -438,7 +441,7 @@ final class _NativeStream implements DuplexStream, Finalizable {
   }
 
   void _schedule() {
-    if (_pumping) {
+    if (_pumping || _draining) {
       return;
     }
     final waiter = _waiter;
@@ -505,6 +508,7 @@ final class _NativeStream implements DuplexStream, Finalizable {
         return false;
       case NativeStatus.end:
         _ended = true;
+        _freeWhenOver();
         return false;
       case NativeStatus.cancelled:
         if (identical(_waiter, waiter) && !waiter.isCompleted) {
@@ -604,6 +608,7 @@ final class _NativeStream implements DuplexStream, Finalizable {
       final frame = Uint8List.sublistView(view, 0, read.consumed);
       final copy = Uint8List.fromList(frame);
       _buffer.discard(read.consumed);
+      _noteTerminal(read.frame!.type);
       return copy;
     }
     if (read.reason == FrameReason.underRead) {
@@ -715,6 +720,90 @@ final class _NativeStream implements DuplexStream, Finalizable {
   @override
   Future<void> finish() async {
     _session._transport.finish(_handle);
+    _sendEnded = true;
+    _freeWhenOver();
+  }
+
+  /// A stream whose two directions ended is over (OT-SES-333), and the native core keeps its handle until the stream is
+  /// freed, so a session that carries many calls held one handle for each until the collector ran the finalizer. The
+  /// peer's direction ended with its terminal frame and its FIN and nothing is left to read, and our own was finished (or
+  /// stopped by a `PROBLEM`, OT-SES-332): nothing is left to write either. The FIN counts, not the terminal frame alone:
+  /// until it has come a refusal of a frame can still reset the stream with its code, which a stream whose two directions
+  /// ended no longer needs. A FIN with no terminal frame is no end (OT-SES-331): the call layer refuses it with a reset,
+  /// and that reset frees the stream. A reset that is under way owns the free. A write still running is let finish
+  /// first. The core finishes, and does not reset, a direction the application finished. The control stream lives as
+  /// long as the session (OT-SES-201).
+  void _freeWhenOver() {
+    if (_control ||
+        !_sendEnded ||
+        !_terminal ||
+        !_ended ||
+        !_buffer.isEmpty ||
+        _tokenReleased ||
+        _freeing != null) {
+      return;
+    }
+    final tail = _tail;
+    if (tail != null && !tail.isCompleted) {
+      unawaited(tail.future.then((_) => _freeWhenOver()));
+      return;
+    }
+    releaseToken();
+    _session._transport.streamFree(_handle);
+  }
+
+  /// The terminal frame of a call is the last thing the call layer reads, and the FIN of the peer follows it
+  /// (OT-SES-333). Nobody reads on after it, so the FIN is read here, in the background: it ends the peer's direction, and
+  /// the stream is freed once ours has ended. Bytes after the frame are left for a read to judge. A peer that never sends
+  /// the FIN keeps the handle until the session closes or the collector runs: the read holds the stream weakly, so a
+  /// session that is dropped is collected with it. A `PROBLEM` stops our own sending (OT-SES-332).
+  void _noteTerminal(FrameType type) {
+    if (_control || (type != FrameType.end && type != FrameType.problem)) {
+      return;
+    }
+    _terminal = true;
+    if (type == FrameType.problem) {
+      _sendEnded = true;
+    }
+    if (_ended || _draining || !_buffer.isEmpty) {
+      return;
+    }
+    _draining = true;
+    unawaited(_readEnd(WeakReference(this), _session._transport, _handle));
+  }
+
+  static Future<void> _readEnd(
+    WeakReference<_NativeStream> weak,
+    NativeTransport transport,
+    int handle,
+  ) async {
+    NativeReply? reply;
+    try {
+      reply = await transport.read(handle);
+    } finally {
+      final stream = weak.target;
+      if (stream != null) {
+        stream._draining = false;
+        if (reply != null) {
+          stream._endRead(reply);
+        }
+        stream._schedule();
+      }
+    }
+  }
+
+  void _endRead(NativeReply reply) {
+    switch (reply.status) {
+      case NativeStatus.end:
+        _ended = true;
+        _freeWhenOver();
+      case NativeStatus.ok:
+        _add(reply.data ?? Uint8List(0));
+      case NativeStatus.reset:
+        _notePeerReset(StreamResetCode.fromByte(reply.handle));
+      default:
+        break;
+    }
   }
 
   /// Resets and frees the stream once. A later call returns the first call's outcome, whatever its

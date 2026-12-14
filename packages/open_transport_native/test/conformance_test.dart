@@ -19,6 +19,9 @@ import 'support/collect_garbage.dart';
 /// Idle floor is 30 s (OT-SES-021). Lasting longer shows the keep-alive PINGs.
 const _keepAliveSurvival = Duration(seconds: 35);
 
+/// More calls than the 98 operation streams one session may have open at once (OT-SES-951).
+const _calls = 300;
+
 const _noteId = '5f0c8a1e-2b3d-4c5e-8f9a-0b1c2d3e4f50';
 
 const _gate =
@@ -63,6 +66,39 @@ void main() {
     },
     skip: _skipped(),
     timeout: const Timeout(Duration(minutes: 3)),
+  );
+
+  test(
+    'one session carries more calls than the operation cap, and a finished call leaves the handle table (OT-SES-951)',
+    () async {
+      final host = await _Host.start();
+      try {
+        final core = FfiNativeTransport.instance;
+        final baseline = core.handleCount();
+        final transport = await host.connect();
+        final client = SessionClient(
+          transport: transport,
+          options: SessionClientOptions(catalogVersion: '1.0'),
+          tokens: _tokens(),
+        );
+        await client.handshake();
+
+        for (var call = 0; call < _calls; call++) {
+          await _unary(transport);
+        }
+
+        // The session and its control stream: no finished call is left in the table, and the collector has not run. The
+        // FIN of the last call is read in the background, so the table settles as soon as it has arrived.
+        await _until(() => core.handleCount() == baseline + 2);
+        expect(core.handleCount(), baseline + 2, reason: '${host.errors}');
+        await client.dispose();
+        await transport.close(SessionCloseCode.done);
+      } finally {
+        await host.stop();
+      }
+    },
+    skip: _skipped(),
+    timeout: const Timeout(Duration(minutes: 2)),
   );
 
   test(
@@ -377,4 +413,12 @@ final class _Lines {
   }
 
   Future<void> close() => _subscription.cancel();
+}
+
+/// Waits, at most 10 s, for [condition] to hold.
+Future<void> _until(bool Function() condition) async {
+  final end = DateTime.now().add(const Duration(seconds: 10));
+  while (!condition() && DateTime.now().isBefore(end)) {
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+  }
 }

@@ -307,6 +307,204 @@ void main() {
     expect(fake.freed, [21]);
   });
 
+  group('a stream whose two directions ended is freed, once, and only then (OT-SES-333, OT-SES-951)', () {
+    test(
+      'the terminal frame and the FIN of the peer, then our finish',
+      () async {
+        final session = await _open(fake);
+        final stream = await _openStream(session, fake, 21);
+        await _writeEnd(stream, fake);
+        await _readFrame(stream, fake, _endFrame());
+        expect(fake.freed, isEmpty);
+
+        // Nobody reads on after the terminal frame, so the stream reads the FIN itself.
+        await _flush();
+        fake.completeRead(const NativeReply(NativeStatus.end, 0, null));
+        await _flush();
+        expect(fake.freed, isEmpty);
+
+        await stream.finish();
+        expect(fake.freed, [21]);
+        expect(fake.live.keys, unorderedEquals([7, 9]));
+
+        // A read after the end is the end, and a reset of a stream that is gone makes no native call.
+        expect(await stream.read(), isNull);
+        await stream.reset(StreamResetCode.cancel);
+        expect(fake.resetArgs, isEmpty);
+        expect(fake.freed, [21]);
+      },
+    );
+
+    test(
+      'our finish, then the terminal frame and the FIN of the peer',
+      () async {
+        final session = await _open(fake);
+        final stream = await _openStream(session, fake, 21);
+        await _writeEnd(stream, fake);
+        await stream.finish();
+        await _readFrame(stream, fake, _endFrame());
+        expect(fake.freed, isEmpty);
+        await _flush();
+        fake.completeRead(const NativeReply(NativeStatus.end, 0, null));
+        await _flush();
+        expect(fake.freed, [21]);
+      },
+    );
+
+    test('a FIN without a terminal frame is no end: the refusal resets the stream, and that frees it (OT-SES-331)', () async {
+      final session = await _open(fake);
+      final stream = await _openStream(session, fake, 21);
+      await stream.finish();
+      final ended = stream.read();
+      await _flush();
+      fake.completeRead(const NativeReply(NativeStatus.end, 0, null));
+      expect(await ended, isNull);
+      expect(fake.freed, isEmpty);
+
+      final refusing = stream.reset(StreamResetCode.frameError);
+      await _flush();
+      expect(fake.resetArgs, [(21, StreamResetCode.frameError.wire)]);
+      fake.completeReset(const NativeReply(NativeStatus.ok, 0, null));
+      await refusing;
+      expect(fake.freed, [21]);
+    });
+
+    test('a PROBLEM stops our sending: its FIN ends both directions', () async {
+      final session = await _open(fake);
+      final stream = await _openStream(session, fake, 21);
+      await _readFrame(stream, fake, Uint8List.fromList(const [0x13, 0x00]));
+      await _flush();
+      fake.completeRead(const NativeReply(NativeStatus.end, 0, null));
+      await _flush();
+      expect(fake.freed, [21]);
+    });
+
+    test('a refusal of the terminal frame before the FIN still reaches the core with its code', () async {
+      final session = await _open(fake);
+      final stream = await _openStream(session, fake, 21);
+      await stream.finish();
+      await _readFrame(stream, fake, _endFrame());
+      await _flush();
+      final refusing = stream.reset(StreamResetCode.frameError);
+      await _flush();
+      expect(fake.resetArgs, [(21, StreamResetCode.frameError.wire)]);
+      fake
+        ..completeRead(const NativeReply(NativeStatus.cancelled, 0, null))
+        ..completeReset(const NativeReply(NativeStatus.ok, 0, null));
+      await refusing;
+      expect(fake.freed, [21]);
+    });
+
+    test(
+      'bytes after the terminal frame keep the stream and are judged by a read',
+      () async {
+        final session = await _open(fake);
+        final stream = await _openStream(session, fake, 21);
+        await stream.finish();
+        final both = Uint8List.fromList([..._endFrame(), ..._endFrame()]);
+        await _readFrame(stream, fake, _endFrame(), delivered: both);
+        await _flush();
+        expect(fake.freed, isEmpty);
+        expect(await stream.read(), _endFrame());
+      },
+    );
+
+    test('a partial frame and the FIN: the violation is reset with frame-error, on a handle that is still live', () async {
+      final session = await _open(fake);
+      final stream = await _openStream(session, fake, 21);
+      await stream.finish();
+      final reading = stream.read();
+      await _flush();
+      fake.completeRead(
+        NativeReply(NativeStatus.ok, 0, Uint8List.fromList(const [0x01])),
+      );
+      await _flush();
+      fake.completeRead(const NativeReply(NativeStatus.end, 0, null));
+      await _flush();
+      expect(fake.resetArgs, [(21, StreamResetCode.frameError.wire)]);
+      fake.completeReset(const NativeReply(NativeStatus.ok, 0, null));
+      expect(await reading, isNull);
+      expect(fake.freed, isEmpty);
+    });
+
+    test('a reset that the background read of the FIN meets is the reset of the peer', () async {
+      final session = await _open(fake);
+      final stream = await _openStream(session, fake, 21);
+      StreamResetCode? seen;
+      unawaited(stream.whenPeerReset.then((code) => seen = code));
+      await _readFrame(stream, fake, _endFrame());
+      await _flush();
+      fake.completeRead(const NativeReply(NativeStatus.reset, 2, null));
+      await _flush();
+      expect(seen, StreamResetCode.frameError);
+      expect(stream.peerReset, StreamResetCode.frameError);
+      expect(fake.freed, isEmpty);
+    });
+
+    test('a reset that is under way owns the free: the FIN does not free the stream beneath it', () async {
+      final session = await _open(fake);
+      final stream = await _openStream(session, fake, 21);
+      await _readFrame(stream, fake, Uint8List.fromList(const [0x13, 0x00]));
+      await _flush();
+      final refusing = stream.reset(StreamResetCode.frameError);
+      await _flush();
+      fake.completeRead(const NativeReply(NativeStatus.end, 0, null));
+      await _flush();
+      expect(fake.resetArgs, [(21, StreamResetCode.frameError.wire)]);
+      expect(fake.freed, isEmpty);
+      fake.completeReset(const NativeReply(NativeStatus.ok, 0, null));
+      await refusing;
+      expect(fake.freed, [21]);
+    });
+
+    test(
+      'a write that is still running is let finish before the stream is freed',
+      () async {
+        final session = await _open(fake);
+        final stream = await _openStream(session, fake, 21);
+        final writing = stream.write(_endFrame());
+        await _readFrame(stream, fake, _endFrame());
+        await _flush();
+        fake.completeRead(const NativeReply(NativeStatus.end, 0, null));
+        await stream.finish();
+        await _flush();
+        expect(fake.freed, isEmpty);
+        fake.completeWrite(const NativeReply(NativeStatus.ok, 0, null));
+        await writing;
+        await _flush();
+        expect(fake.freed, [21]);
+      },
+    );
+
+    test('the control stream is never freed by what its calls do', () async {
+      final session = await _open(fake);
+      await session.control.finish();
+      final frame = session.control.read();
+      await _flush();
+      fake.completeRead(NativeReply(NativeStatus.ok, 0, _endFrame()));
+      await frame;
+      await _flush();
+      expect(fake.freed, isEmpty);
+    });
+
+    test('a session carries more calls than the operation cap when each call frees its stream', () async {
+      final session = await _open(fake);
+      const calls = 300;
+      for (var call = 0; call < calls; call++) {
+        final stream = await _openStream(session, fake, 100 + call);
+        await _writeEnd(stream, fake);
+        await stream.finish();
+        await _readFrame(stream, fake, _endFrame());
+        await _flush();
+        fake.completeRead(const NativeReply(NativeStatus.end, 0, null));
+        await _flush();
+      }
+
+      expect(fake.freed, [for (var call = 0; call < calls; call++) 100 + call]);
+      expect(fake.live.keys, unorderedEquals([7, 9]));
+    });
+  });
+
   test('a connect that finishes after the timeout is closed', () async {
     fake.holdConnect = true;
     final attempt = _open(
@@ -457,6 +655,12 @@ void main() {
       expect(lifetime.released, isEmpty);
     });
 
+    test('a session with a background read of a FIN that never comes can be collected', () async {
+      final weak = await _droppedAfterTerminal(fake, lifetime);
+      await collectGarbageUntil(() => weak.target == null);
+      expect(weak.target, isNull);
+    });
+
     test('a peer close after the session was collected is ignored', () async {
       final weak = await _dropped(fake, lifetime);
       await collectGarbageUntil(() => weak.target == null);
@@ -521,6 +725,39 @@ Future<DuplexStream> _openStream(
   await _flush();
   fake.completeOpen(NativeReply(NativeStatus.ok, handle, null));
   return opening;
+}
+
+/// Writes the `END` of a request and completes the native write.
+Future<void> _writeEnd(DuplexStream stream, FakeNative fake) async {
+  final writing = stream.write(_endFrame());
+  fake.completeWrite(const NativeReply(NativeStatus.ok, 0, null));
+  await writing;
+}
+
+/// Reads one frame the core delivers ([delivered] holds [expected] first and may hold more).
+Future<void> _readFrame(
+  DuplexStream stream,
+  FakeNative fake,
+  Uint8List expected, {
+  Uint8List? delivered,
+}) async {
+  final reading = stream.read();
+  await _flush();
+  fake.completeRead(NativeReply(NativeStatus.ok, 0, delivered ?? expected));
+  expect(await reading, expected);
+}
+
+/// Opens a session, reads the terminal frame of a call (the stream then waits for the FIN in the background) and returns only
+/// a weak reference to the session.
+Future<WeakReference<DuplexSession>> _droppedAfterTerminal(
+  FakeNative fake,
+  NativeLifetime lifetime,
+) async {
+  final session = await _open(fake, lifetime: lifetime);
+  final stream = await _openStream(session, fake, 21);
+  await _readFrame(stream, fake, _endFrame());
+  await _flush();
+  return WeakReference(session);
 }
 
 /// Opens a session and returns only a weak reference to it. Nothing here keeps it reachable.

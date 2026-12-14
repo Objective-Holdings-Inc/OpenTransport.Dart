@@ -568,7 +568,7 @@ impl ServerCertVerifier for PinnedVerifier {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::{
         check_timeouts, refuse_datagrams, with_localhost_fallback, CloseEvent, PinnedVerifier,
         Target, IDLE_MAX_MS, IDLE_MIN_MS, PROTOCOL_VIOLATION, PROTOCOL_VIOLATION_REASON,
@@ -687,14 +687,14 @@ mod tests {
         );
     }
 
-    struct QuicPair {
-        client: quinn::Connection,
-        server: quinn::Connection,
+    pub(crate) struct QuicPair {
+        pub(crate) client: quinn::Connection,
+        pub(crate) server: quinn::Connection,
         _client_endpoint: quinn::Endpoint,
         _server_endpoint: quinn::Endpoint,
     }
 
-    async fn quic_pair() -> QuicPair {
+    pub(crate) async fn quic_pair() -> QuicPair {
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let generated = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
         let cert_der = rustls::pki_types::CertificateDer::from(generated.cert);

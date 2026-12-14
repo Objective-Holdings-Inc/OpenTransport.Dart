@@ -49,7 +49,7 @@ mod session;
 use std::collections::HashMap;
 use std::ffi::c_char;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use session::{ConnectError, ConnectOptions, Session};
@@ -104,6 +104,9 @@ const OT_REJECTED: i32 = -2;
 const READ_CHUNK: usize = 64 * 1024;
 
 struct Stream {
+    /// Set by `ot_finish` before its task is spawned: the application finished its direction, so a release that wins the
+    /// race against that task finishes the direction too, and does not reset it (which would drop what is unacknowledged).
+    finished: AtomicBool,
     send: tokio::sync::Mutex<Option<quinn::SendStream>>,
     recv: tokio::sync::Mutex<Option<quinn::RecvStream>>,
     read_gen: AtomicU64,
@@ -115,6 +118,7 @@ struct Stream {
 impl Stream {
     fn new(send: quinn::SendStream, recv: quinn::RecvStream) -> Self {
         Self {
+            finished: AtomicBool::new(false),
             send: tokio::sync::Mutex::new(Some(send)),
             recv: tokio::sync::Mutex::new(Some(recv)),
             read_gen: AtomicU64::new(0),
@@ -448,7 +452,11 @@ async fn end_stream(stream: Arc<Stream>) {
             return;
         };
         if let Some(mut send) = stream.send.lock().await.take() {
-            let _ = send.reset(code);
+            if stream.finished.load(Ordering::SeqCst) {
+                let _ = send.finish();
+            } else {
+                let _ = send.reset(code);
+            }
         }
         if let Some(mut recv) = stream.recv.lock().await.take() {
             let _ = recv.stop(code);
@@ -751,6 +759,7 @@ pub extern "C" fn ot_read(port: i64, request: i64, stream_handle: i64) {
 pub extern "C" fn ot_finish(stream_handle: i64) {
     guarded(QUIET, || {
         if let Some(stream) = stream(stream_handle) {
+            stream.finished.store(true, Ordering::SeqCst);
             state().runtime.spawn(async move {
                 if let Some(mut send) = stream.send.lock().await.take() {
                     let _ = send.finish();
@@ -823,8 +832,9 @@ fn reset_success_handle(_code: i64) -> i64 {
     0
 }
 
-/// Releases a stream. The default path resets both directions with application code cancel.
-/// The `kestrel_fin` feature finishes and drains instead.
+/// Releases a stream. The default path resets both directions with application code cancel, except a send direction
+/// that the application finished with `ot_finish`: that one is finished, not reset, so what it still has queued is
+/// delivered. The `kestrel_fin` feature finishes and drains instead.
 #[no_mangle]
 pub extern "C" fn ot_stream_free(stream_handle: i64) {
     guarded(QUIET, || release(stream_handle, 0, &[]));
@@ -1083,6 +1093,55 @@ mod tests {
         assert!(failed_post_releases(OT_OK, 1));
         assert!(!failed_post_releases(OT_RESET, 1));
         assert!(!failed_post_releases(OT_OK, 0));
+    }
+
+    /// A stream with the bytes of a request written, on a pair of connected endpoints; the peer's halves are returned.
+    async fn written_stream() -> (
+        Arc<Stream>,
+        quinn::SendStream,
+        quinn::RecvStream,
+        session::tests::QuicPair,
+    ) {
+        let pair = session::tests::quic_pair().await;
+        let (mut send, recv) = pair.client.open_bi().await.unwrap();
+        send.write_all(b"request").await.unwrap();
+        let (peer_send, peer_recv) = pair.server.accept_bi().await.unwrap();
+        (
+            Arc::new(Stream::new(send, recv)),
+            peer_send,
+            peer_recv,
+            pair,
+        )
+    }
+
+    #[cfg(not(feature = "kestrel_fin"))]
+    #[tokio::test]
+    async fn a_release_that_wins_the_race_against_the_finish_task_finishes_the_send_half() {
+        // `ot_finish` set the flag and spawned its task; the release took the send half first. The peer must read what was
+        // written and then the end of the stream, not a reset.
+        let (stream, _peer_send, mut peer_recv, _pair) = written_stream().await;
+        stream.finished.store(true, Ordering::SeqCst);
+        end_stream(stream).await;
+        let received = peer_recv.read_to_end(64).await;
+        assert_eq!(
+            received.expect("a finished stream is not reset"),
+            b"request"
+        );
+    }
+
+    #[cfg(not(feature = "kestrel_fin"))]
+    #[tokio::test]
+    async fn a_release_of_a_send_half_that_was_not_finished_resets_it() {
+        let (stream, _peer_send, mut peer_recv, _pair) = written_stream().await;
+        end_stream(stream).await;
+        let received = peer_recv.read_to_end(64).await;
+        assert!(
+            matches!(
+                received,
+                Err(quinn::ReadToEndError::Read(quinn::ReadError::Reset(_)))
+            ),
+            "{received:?}"
+        );
     }
 
     #[test]

@@ -2,6 +2,25 @@
 
 ## 0.1.0
 
+- A stream whose two directions ended frees its native handle (OT-SES-333, OT-SES-951), where it was freed only by a `reset`
+  or, much later, by the finalizer after a collection: a session that carries many calls held one handle for each until the
+  collector ran. The peer's direction ends with its terminal frame and its FIN, with nothing left buffered, and ours with
+  `finish` (a `PROBLEM` also stops our own sending, OT-SES-332). Until the FIN has come a refusal of a frame still resets the
+  stream with its code; a FIN with no terminal frame is no end (OT-SES-331), so the call layer's reset frees that stream, and
+  a reset that is under way owns the free. The call layer stops reading at the terminal frame, so the stream reads the FIN
+  itself in the background once it has delivered a terminal frame: it never holds the call, the read holds the stream weakly
+  (a dropped session is still collected), and a peer that never sends the FIN keeps the handle until the session closes or
+  the collector runs, as before. A write still running is let finish before the stream is freed, and the control stream is
+  never freed this way. The core now finishes, and no longer resets, a send direction the application finished (`ot_finish`
+  sets a flag before its task is spawned), so a free that wins the race against that task does not drop what is
+  unacknowledged. New tests: a fake core (the order of the FIN and the finish, a PROBLEM, a refusal before the FIN, a FIN
+  with no terminal frame, a reset under way, bytes after the terminal frame, a partial frame and the FIN, a write still
+  running, a dropped session, the control stream, 300 calls on one session); two Rust tests on a pair of QUIC endpoints (a
+  release that wins the race finishes the send half, one that does not resets it); and under `OT_NATIVE_CONFORMANCE=1`, 300
+  unary calls against the Notes host leave only the session and its control stream in the handle table, with no collection.
+  The slot of a finished call was balanced in the Dart server already; the .NET server released neither its streams nor their
+  credit before OpenTransport.NET#205.
+
 - The tests that wait for the garbage collector no longer stop the VM service of the test process (`collect_garbage.dart`): the
   service belongs to the process, in which `dart test` runs every test file, so a file that stopped it took it from another
   file that waited on a collection and that test failed (issue 104).
