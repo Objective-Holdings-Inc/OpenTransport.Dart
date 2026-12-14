@@ -11,13 +11,14 @@ import 'package:vm_service/vm_service_io.dart';
 /// is never reached still fails the assertion. A collection clears every weak reference to an
 /// unreachable object and runs native finalizers.
 ///
-/// The service is started on a port the OS chooses when it is not running, and stopped again only then:
-/// a service a test runner or a debugger enabled stays on.
+/// The service is started on a port the OS chooses when it is not running, and is never stopped here: it
+/// belongs to the whole test process, in which `dart test` runs every test file as an isolate, so a file
+/// that stopped it would take it from another file that waits on a collection (issue 104). Starting a
+/// service that already runs changes nothing, and it ends with the test process.
 Future<bool> collectGarbageUntil(
   bool Function() done, {
   int attempts = 5,
 }) async {
-  final wasRunning = (await Service.getInfo()).serverUri != null;
   final info = await Service.controlWebServer(
     enable: true,
     silenceOutput: true,
@@ -41,9 +42,5 @@ Future<bool> collectGarbageUntil(
     return false;
   } finally {
     await service.dispose();
-    if (!wasRunning) {
-      // The default of `enable` is false: this stops the service this call started.
-      await Service.controlWebServer();
-    }
   }
 }

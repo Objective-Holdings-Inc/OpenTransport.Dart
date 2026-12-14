@@ -2,6 +2,9 @@
 
 ## 0.1.0
 
+- The tests that wait for the garbage collector no longer stop the VM service of the test process (`collect_garbage.dart`): the
+  service belongs to the process, in which `dart test` runs every test file, so a file that stopped it took it from another
+  file that waited on a collection and that test failed (issue 104).
 - `whenPeerReset` of the stream (`DuplexStream`, issue 98): completes with the code when a read or a write of the stream meets the peer's reset or stop; a finish and this side's own reset never complete it.
 - Leftovers of the issue 71 reviews (issue 74). `reset` documents and tests that a later call returns the first
   call's outcome whatever its code (only the first code goes on the wire) and that a failed first reset fails every
