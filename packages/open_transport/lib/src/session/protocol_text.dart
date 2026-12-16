@@ -8,7 +8,7 @@ import 'session_limits.dart';
 abstract final class ProtocolText {
   /// Whether [token] is 1 to 8,192 well-formed UTF-8 bytes (OT-SES-111).
   static bool isTokenWellFormed(String token) {
-    if (token.isEmpty) {
+    if (token.isEmpty || token.length > SessionLimits.tokenUtf8Bytes) {
       return false;
     }
     final length = utf8LengthOf(token);

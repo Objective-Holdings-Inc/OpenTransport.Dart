@@ -778,6 +778,23 @@ void main() {
     });
   });
 
+  // OT-SES-242: the four scenarios `client-reads-a-close-with-no-reason-as-going-away` (the application error code 0 and an empty
+  // reason, or no capsule), `client-reads-a-done-close`, `client-reads-a-close-whose-reason-is-not-its-name` (going-away with the
+  // reason `done`) and `client-reads-a-code-outside-the-table` (10).
+  test('OT-SES-242 a close with code 0 and no reason is going-away, and a done close is done', () {
+    expect(mapPeerClose(_capsule(0, '')), SessionCloseCode.goingAway);
+    expect(mapPeerClose(_capsule(0, 'done')), SessionCloseCode.done);
+  });
+
+  test('OT-SES-242 a code of the table with a reason that is not its name, and a code outside the table, are protocol-violation', () {
+    expect(
+      mapPeerClose(_capsule(SessionCloseCode.goingAway.wire, 'done')),
+      SessionCloseCode.protocolViolation,
+    );
+    expect(mapPeerClose(_capsule(10, 'x')), SessionCloseCode.protocolViolation);
+    expect(mapPeerClose(_capsule(10, '')), SessionCloseCode.protocolViolation);
+  });
+
   test('peer close bytes map the way the reference binding does', () {
     expect(
       mapPeerClose(Uint8List.fromList(const [0])),
@@ -902,6 +919,15 @@ Future<void> _flush() async {
 }
 
 Uint8List _endFrame() => Uint8List.fromList(const [0x12, 0x00]);
+
+Uint8List _capsule(int code, String reason) {
+  final text = utf8.encode(reason);
+  final bytes = ByteData(5 + text.length)
+    ..setUint8(0, 1)
+    ..setUint32(1, code);
+  final out = bytes.buffer.asUint8List()..setRange(5, 5 + text.length, text);
+  return out;
+}
 
 Uint8List _doneCapsule() =>
     Uint8List.fromList(const [1, 0, 0, 0, 0, 0x64, 0x6F, 0x6E, 0x65]);

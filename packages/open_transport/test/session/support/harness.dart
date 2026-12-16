@@ -138,6 +138,10 @@ final class SessionHarness {
     OperationHandler? handler,
     bool withoutHandler = false,
     int sessionBufferBytes = SessionLimits.sessionBufferedBytes,
+    int maxSessions = 1,
+    Duration? terminalWriteDeadline,
+    Duration? rejudgeDeadline,
+    Duration? maximumCredentialLifetime,
     OperationCatalog? catalog,
     Duration idleTimeout = const Duration(
       seconds: SessionLimits.idleTimeoutSeconds,
@@ -158,6 +162,10 @@ final class SessionHarness {
       handler: handler,
       withoutHandler: withoutHandler,
       sessionBufferBytes: sessionBufferBytes,
+      maxSessions: maxSessions,
+      terminalWriteDeadline: terminalWriteDeadline,
+      rejudgeDeadline: rejudgeDeadline,
+      maximumCredentialLifetime: maximumCredentialLifetime,
       catalog: catalog,
       idleTimeout: idleTimeout,
       keepAliveInterval: keepAliveInterval,
@@ -183,6 +191,10 @@ final class SessionHarness {
     OperationHandler? handler,
     bool withoutHandler = false,
     int sessionBufferBytes = SessionLimits.sessionBufferedBytes,
+    int maxSessions = 1,
+    Duration? terminalWriteDeadline,
+    Duration? rejudgeDeadline,
+    Duration? maximumCredentialLifetime,
     OperationCatalog? catalog,
     Duration idleTimeout = const Duration(
       seconds: SessionLimits.idleTimeoutSeconds,
@@ -195,7 +207,17 @@ final class SessionHarness {
     final duplex = MemoryDuplexPair(transport: transport, codec: codec);
     final script = handler is ScriptableHandler ? handler : ScriptableHandler();
     final options = SessionOptions(
+      maxSessions: maxSessions,
       clock: time,
+      terminalWriteDeadline:
+          terminalWriteDeadline ??
+          const Duration(seconds: SessionLimits.terminalWriteDeadlineSeconds),
+      rejudgeDeadline:
+          rejudgeDeadline ??
+          const Duration(seconds: SessionLimits.rejudgeDeadlineSeconds),
+      maximumCredentialLifetime:
+          maximumCredentialLifetime ??
+          const Duration(hours: SessionLimits.maximumCredentialLifetimeHours),
       refreshPolicy: policy ?? DefaultRefreshPolicy.instance,
       holdAuthentication: holdAuthentication,
       onCredentialRefreshed: onCredentialRefreshed,
@@ -251,8 +273,8 @@ final class SessionHarness {
       FrameType.authenticated,
       reason: 'expected AUTHENTICATED',
     );
-    // The server is ready once its write of `AUTHENTICATED` has completed, which can be after the
-    // client has read the frame: one yield of the event loop runs every microtask of that write.
+    // OT-SES-223: the server is ready from the moment it hands `AUTHENTICATED` to the transport;
+    // one yield of the event loop lets the handshake task enter its control loop.
     await pump();
     expect(server.isReady, isTrue, reason: 'server is not ready');
     return authenticated!;

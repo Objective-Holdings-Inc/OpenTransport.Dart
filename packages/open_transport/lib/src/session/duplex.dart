@@ -14,7 +14,8 @@ abstract interface class DuplexStream {
   ///
   /// [terminal] may use the one slot a transport reserves for a terminal frame, so a
   /// `PROBLEM` is not stuck behind a peer that has stopped reading (OT-SES-351, section 14).
-  /// When [abandon] completes, a write that is waiting for space ends without enqueueing.
+  /// When [abandon] completes, a write that is waiting for space ends without enqueueing
+  /// or taking the frame and throws `SessionCancelled`.
   Future<void> write(
     Uint8List frame, {
     bool terminal = false,
@@ -30,6 +31,9 @@ abstract interface class DuplexStream {
   void cancelRead();
 
   /// Finishes this direction (WebTransport FIN).
+  ///
+  /// Server-capable bindings do not block on peer flow-control credit in [finish], so completing a
+  /// bounded terminal write does not stall after the terminal frame has been accepted (OT-SES-944).
   Future<void> finish();
 
   /// Resets the stream with [code]. After [finish] the reset stops the peer's sending alone (`STOP_SENDING` on WebTransport, a

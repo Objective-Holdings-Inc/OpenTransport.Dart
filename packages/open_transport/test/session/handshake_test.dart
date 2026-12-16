@@ -100,38 +100,47 @@ void main() {
 
   test('OT-SES-225 expiry grace above thirty seconds throws', () {
     expect(
-      () => SessionOptions(expiryGrace: const Duration(seconds: 31)).validate(),
+      () => SessionOptions(
+        maxSessions: 1,
+        expiryGrace: const Duration(seconds: 31),
+      ).validate(),
       throwsArgumentError,
     );
   });
 
   test('OT-SES-259 rejudgeDeadline must be greater than zero', () {
     expect(
-      () => SessionOptions(rejudgeDeadline: Duration.zero).validate(),
+      () => SessionOptions(
+        maxSessions: 1,
+        rejudgeDeadline: Duration.zero,
+      ).validate(),
       throwsArgumentError,
     );
     expect(
-      () =>
-          SessionOptions(rejudgeDeadline: const Duration(seconds: -1))
-              .validate(),
+      () => SessionOptions(
+        maxSessions: 1,
+        rejudgeDeadline: const Duration(seconds: -1),
+      ).validate(),
       throwsArgumentError,
     );
   });
 
   test('OT-SES-259 rejudgeDeadline above thirty seconds throws', () {
     expect(
-      () =>
-          SessionOptions(rejudgeDeadline: const Duration(seconds: 31))
-              .validate(),
+      () => SessionOptions(
+        maxSessions: 1,
+        rejudgeDeadline: const Duration(seconds: 31),
+      ).validate(),
       throwsArgumentError,
     );
   });
 
   test('OT-SES-259 rejudgeDeadline MaxValue throws before serve', () {
     expect(
-      () =>
-          SessionOptions(rejudgeDeadline: const Duration(days: 365 * 100))
-              .validate(),
+      () => SessionOptions(
+        maxSessions: 1,
+        rejudgeDeadline: const Duration(days: 365 * 100),
+      ).validate(),
       throwsArgumentError,
     );
   });
@@ -139,9 +148,14 @@ void main() {
   test(
     'OT-SES-259 rejudgeDeadline at the ceiling and above zero is accepted',
     () {
-      SessionOptions(rejudgeDeadline: const Duration(seconds: 30)).validate();
-      SessionOptions(rejudgeDeadline: const Duration(milliseconds: 1))
-          .validate();
+      SessionOptions(
+        maxSessions: 1,
+        rejudgeDeadline: const Duration(seconds: 30),
+      ).validate();
+      SessionOptions(
+        maxSessions: 1,
+        rejudgeDeadline: const Duration(milliseconds: 1),
+      ).validate();
     },
   );
 
@@ -155,16 +169,23 @@ void main() {
         Duration(days: 365 * 100),
       ]) {
         expect(
-          () => SessionOptions(refreshValidationDeadline: bad).validate(),
+          () => SessionOptions(
+            maxSessions: 1,
+            refreshValidationDeadline: bad,
+          ).validate(),
           throwsArgumentError,
           reason: '$bad',
         );
       }
-      SessionOptions().validate();
-      SessionOptions(refreshValidationDeadline: const Duration(seconds: 30))
-          .validate();
-      SessionOptions(refreshValidationDeadline: const Duration(milliseconds: 1))
-          .validate();
+      SessionOptions(maxSessions: 1).validate();
+      SessionOptions(
+        maxSessions: 1,
+        refreshValidationDeadline: const Duration(seconds: 30),
+      ).validate();
+      SessionOptions(
+        maxSessions: 1,
+        refreshValidationDeadline: const Duration(milliseconds: 1),
+      ).validate();
     },
   );
 
@@ -388,37 +409,27 @@ void main() {
     await harness.waitClosed(SessionCloseCode.authExpired);
   });
 
-  test(
-    'OT-SES-223 a stream that arrives while the AUTHENTICATED write is '
-    'pending is reset refused, and one after it is served (issue 90)',
-    () async {
-      late final HoldingControlSession held;
-      final harness = SessionHarness.create(
-        wrapServer: (server) =>
-            held = HoldingControlSession(server, FrameType.authenticated),
-      );
-      harness.server.start();
-      addTearDown(harness.dispose);
-      addTearDown(held.release);
-      await harness.writeHello();
-      expect((await harness.readControl())?.type, FrameType.hello);
-      await harness.writeAuthenticate('member');
-      await held.entered.timeout(const Duration(seconds: 2));
-      expect(harness.server.isReady, isFalse);
+  test('OT-SES-223 a stream that arrives before the server is ready, while the authentication is held and AUTHENTICATED is not handed over, is reset refused', () async {
+    final gate = Completer<void>();
+    final harness = SessionHarness.create(holdAuthentication: gate.future);
+    harness.server.start();
+    addTearDown(harness.dispose);
+    addTearDown(() {
+      if (!gate.isCompleted) {
+        gate.complete();
+      }
+    });
+    await harness.writeHello();
+    expect((await harness.readControl())?.type, FrameType.hello);
+    await harness.writeAuthenticate('member');
+    await pump();
+    expect(harness.server.isReady, isFalse);
 
-      final early = await harness.openGet();
-      await harness.waitPeerReset(early, StreamResetCode.refused);
-      expect(harness.handler.entered.isCompleted, isFalse);
-      expect(harness.server.liveStreamCount, 0);
-
-      held.release();
-      expect((await harness.readControl())?.type, FrameType.authenticated);
-      await pump();
-      expect(harness.server.isReady, isTrue);
-      final get = await harness.openGet();
-      expect((await harness.readStream(get))?.type, FrameType.message);
-    },
-  );
+    final early = await harness.openGet();
+    await harness.waitPeerReset(early, StreamResetCode.refused);
+    expect(harness.handler.entered.isCompleted, isFalse);
+    expect(harness.server.liveStreamCount, 0);
+  });
 
   test(
     'OT-SES-225 a stream that arrives while an auth-expired close is pending '

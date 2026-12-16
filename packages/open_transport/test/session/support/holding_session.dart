@@ -9,14 +9,20 @@ import 'forwarding_session.dart';
 /// [release], as a peer that gives the control stream no flow-control credit: every other frame, read
 /// and call goes to the wrapped session.
 final class HoldingControlSession extends ForwardingDuplexSession {
-  /// Wraps the session the server would use and holds the writes of `_held` frames.
-  HoldingControlSession(super.inner, this._held);
+  /// Wraps the session the server would use and holds the writes of `_held` frames. With [deliverAtOnce] the frame goes to
+  /// the peer at once and only the report that its write is complete is held, as a transport does that accepts a frame and
+  /// reports the write complete long after the peer has read it (OT-SES-223).
+  HoldingControlSession(super.inner, this._held, {this.deliverAtOnce = false});
 
   final FrameType _held;
+
+  /// Whether the frame goes to the peer at once and only the report of the write is held.
+  final bool deliverAtOnce;
   late final _HoldingStream _control = _HoldingStream(
     inner.control,
     _held,
     inner.whenClosed,
+    deliverAtOnce,
   );
 
   @override
@@ -34,10 +40,11 @@ final class HoldingControlSession extends ForwardingDuplexSession {
 }
 
 final class _HoldingStream extends ForwardingDuplexStream {
-  _HoldingStream(super.inner, this._held, this._closed);
+  _HoldingStream(super.inner, this._held, this._closed, this._deliverAtOnce);
 
   final FrameType _held;
   final Future<void> _closed;
+  final bool _deliverAtOnce;
   final Completer<void> _entered = Completer<void>();
   final Completer<void> _gate = Completer<void>();
 
@@ -49,6 +56,9 @@ final class _HoldingStream extends ForwardingDuplexStream {
   }) async {
     if (frame[0] == _held.wire && !_entered.isCompleted) {
       _entered.complete();
+      if (_deliverAtOnce) {
+        await super.write(frame, terminal: terminal, abandon: abandon);
+      }
       // As a transport does: the write ends when the peer lets it, or the caller abandons it, or the
       // session closes under it, which fails it.
       final ended = await Future.any<Object>([
@@ -61,6 +71,9 @@ final class _HoldingStream extends ForwardingDuplexStream {
       }
       if (ended is _Closed) {
         throw StateError('The session is closed.');
+      }
+      if (_deliverAtOnce) {
+        return;
       }
     }
     return super.write(frame, terminal: terminal, abandon: abandon);

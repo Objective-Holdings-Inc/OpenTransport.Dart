@@ -290,9 +290,13 @@ final class _BoundedQueue<T> {
       if (abandon != null) {
         pending.add(abandon.then<Object?>((_) => const _WriteAbandoned()));
       }
-      final winner = await Future.any<Object?>(pending);
-      if (winner is _WriteAbandoned) {
+      final Object? winner;
+      try {
+        winner = await Future.any<Object?>(pending);
+      } finally {
         _space.remove(wait);
+      }
+      if (winner is _WriteAbandoned) {
         throw const SessionCancelled();
       }
     }

@@ -36,6 +36,9 @@ abstract final class SessionLimits {
   /// The deadline of a terminal frame that the session writes itself, in seconds (OT-SES-944).
   static const int terminalWriteDeadlineSeconds = 5;
 
+  /// Ceiling of `terminalWriteDeadline`, in seconds (OT-SES-944, section 12).
+  static const int terminalWriteDeadlineCeilingSeconds = 30;
+
   /// Operation streams open at once per session (OT-SES-951).
   static const int operationStreams = 98;
 
@@ -64,6 +67,10 @@ abstract final class SessionLimits {
 
   /// Default credential lifetime from the moment the server accepted the token, in hours.
   static const int maximumCredentialLifetimeHours = 1;
+
+  /// The floor of `maximumCredentialLifetime`, in seconds: the floor of the refresh schedule (OT-SES-224). The ceiling is
+  /// [expiresInCeilingMicroseconds], 24 hours.
+  static const int maximumCredentialLifetimeFloorSeconds = 30;
 
   /// Default grace after the credential's expiry, in seconds.
   static const int expiryGraceSeconds = 5;
@@ -97,6 +104,14 @@ abstract final class SessionLimits {
 
   /// The window of the `REFRESH` flood count, in seconds.
   static const int refreshFloodWindowSeconds = 60;
+
+  /// The floor of the automatic refresh, in seconds (OT-SES-265): the first `REFRESH` of a client is sent no sooner than this
+  /// after it read `AUTHENTICATED`, and each later one no sooner than this after the previous `REFRESH` that was answered with
+  /// `REFRESHED`.
+  static const int refreshFloorSeconds = 10;
+
+  /// The ceiling of `expiresIn` on the wire, in microseconds: 24 hours (OT-SES-111, OT-SES-224).
+  static const int expiresInCeilingMicroseconds = 86400000000;
 
   /// Default client `refreshBeforeExpiration`, in minutes (OT-SES-258).
   static const int refreshBeforeExpirationMinutes = 5;

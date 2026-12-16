@@ -17,12 +17,15 @@ void main() {
   const credit = MemoryDuplexPair.streamFrameCapacity;
 
   test('the option is at least one byte and at most 16 MiB, and defaults to 16 MiB (OT-SES-930)', () {
-    expect(SessionOptions().sessionBufferBytes, 16 * 1024 * 1024);
-    expect(SessionOptions(sessionBufferBytes: 1).validate, returnsNormally);
-    expect(SessionOptions().validate, returnsNormally);
+    expect(SessionOptions(maxSessions: 1).sessionBufferBytes, 16 * 1024 * 1024);
+    expect(
+      SessionOptions(maxSessions: 1, sessionBufferBytes: 1).validate,
+      returnsNormally,
+    );
+    expect(SessionOptions(maxSessions: 1).validate, returnsNormally);
     for (final bad in [0, -1, 16 * 1024 * 1024 + 1]) {
       expect(
-        SessionOptions(sessionBufferBytes: bad).validate,
+        SessionOptions(maxSessions: 1, sessionBufferBytes: bad).validate,
         throwsA(
           isA<ArgumentError>().having(
             (e) => e.name,

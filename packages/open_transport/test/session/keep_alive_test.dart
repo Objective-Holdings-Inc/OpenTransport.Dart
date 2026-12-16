@@ -10,7 +10,7 @@ import 'support/harness.dart';
 
 void main() {
   test('OT-SES-021 defaults are 30 s idle and 10 s keep-alive', () {
-    final server = SessionOptions()..validate();
+    final server = SessionOptions(maxSessions: 1)..validate();
     expect(
       server.idleTimeout,
       const Duration(seconds: SessionLimits.idleTimeoutSeconds),
@@ -72,6 +72,7 @@ void main() {
       () => SessionServer(
         transport: MemoryDuplexPair().server,
         options: SessionOptions(
+          maxSessions: 1,
           idleTimeout: const Duration(milliseconds: 29999),
         ),
         validator: FixtureValidator(),
@@ -88,6 +89,7 @@ void main() {
         () => SessionServer(
           transport: MemoryDuplexPair().server,
           options: SessionOptions(
+            maxSessions: 1,
             keepAliveInterval: const Duration(milliseconds: 10001),
           ),
           validator: FixtureValidator(),
@@ -123,7 +125,7 @@ Matcher _throwsNamed(String name) =>
     throwsA(isA<ArgumentError>().having((e) => e.name, 'name', name));
 
 void _acceptIdle(Duration idleTimeout) {
-  SessionOptions(idleTimeout: idleTimeout).validate();
+  SessionOptions(maxSessions: 1, idleTimeout: idleTimeout).validate();
   SessionClientOptions(
     catalogVersion: '2.1',
     idleTimeout: idleTimeout,
@@ -131,7 +133,10 @@ void _acceptIdle(Duration idleTimeout) {
 }
 
 void _acceptKeepAlive(Duration keepAliveInterval) {
-  SessionOptions(keepAliveInterval: keepAliveInterval).validate();
+  SessionOptions(
+    maxSessions: 1,
+    keepAliveInterval: keepAliveInterval,
+  ).validate();
   SessionClientOptions(
     catalogVersion: '2.1',
     keepAliveInterval: keepAliveInterval,
@@ -140,14 +145,17 @@ void _acceptKeepAlive(Duration keepAliveInterval) {
 
 void _refuseIdle(Duration idleTimeout) {
   expect(
-    () => SessionOptions(idleTimeout: idleTimeout).validate(),
+    () => SessionOptions(maxSessions: 1, idleTimeout: idleTimeout).validate(),
     _throwsNamed('idleTimeout'),
   );
 }
 
 void _refuseKeepAlive(Duration keepAliveInterval) {
   expect(
-    () => SessionOptions(keepAliveInterval: keepAliveInterval).validate(),
+    () => SessionOptions(
+      maxSessions: 1,
+      keepAliveInterval: keepAliveInterval,
+    ).validate(),
     _throwsNamed('keepAliveInterval'),
   );
 }

@@ -75,6 +75,8 @@ final class SessionServer {
   final Map<String, Completer<bool>> _channelWaits = {};
   bool _channelWaitsEnded = false;
   final Completer<void> _abort = Completer<void>();
+  final Set<void Function()> _onAbort = <void Function()>{};
+  bool _aborted = false;
   StreamSubscription<Uint8List>? _datagrams;
   Completer<void>? _idle;
   SessionPrincipal? _principal;
@@ -128,14 +130,15 @@ final class SessionServer {
         await _close(SessionCloseCode.done);
       }
     } finally {
-      await _datagrams?.cancel();
       _stopping = true;
       _endChannelWaits();
-      // The session is over, however it ended: whatever waits on the abort (a channel writer) wakes.
+      // The session is over, however it ended: mark stopping and abort before awaiting datagram cancel so no
+      // pending terminal write or stream problem can race a peer close into resetting internal-error (OT-SES-241).
       _completeAbort();
       _handshakeTimer?.cancel();
       _expiryTimer?.cancel();
       _transport.cancelPending();
+      await _datagrams?.cancel();
       try {
         await accept;
       } on SessionCancelled {
@@ -338,8 +341,13 @@ final class SessionServer {
     }
     box.deadlineStart = _options.clock.utcNow;
     box.deadlineTimer = _options.clock.schedule(
-      const Duration(seconds: SessionLimits.terminalWriteDeadlineSeconds),
-      () => unawaited(_expireChannel(box)),
+      _options.terminalWriteDeadline,
+      () {
+        if (!_isSessionEnding && !box.deadlineExpired.isCompleted) {
+          box.deadlineExpired.complete();
+        }
+        unawaited(_expireChannel(box));
+      },
     );
   }
 
@@ -347,21 +355,29 @@ final class SessionServer {
   /// `PROBLEM` in flight is bounded by its own write (`endWithProblem`).
   Future<void> _expireChannel(_ChannelBox box) async {
     final call = box.call;
-    if (box.stopped || box.problemInFlight || call == null) {
+    if (box.stopped ||
+        box.problemInFlight ||
+        call == null ||
+        call.isCancelled ||
+        call.isEnded ||
+        _isSessionEnding) {
       return;
     }
-    final stream = box.stream;
+    final release = box.releaseOperation;
     _freeChannel(box.key!, box);
     box.release();
-    call.cancel();
-    try {
-      // The raw stream: the call is cancelled, so its own gate no longer resets (OT-SES-259).
-      await stream?.reset(StreamResetCode.internalError);
-    } on StateError {
-      // The transport closed the stream.
-    } on SessionCancelled {
-      // The session is closing.
-    }
+    release?.call();
+    // Route through `OperationCall.endWithProblem` with `Duration.zero` so `_abandoned` (`isEnded`) and
+    // `cancel()` are set synchronously before awaiting `_inner.reset(internalError)`: a `_rejudgeLive`
+    // pass visiting a snapshot entry taken before expiry exits immediately without writing `PROBLEM 403`
+    // after reset or double-resetting `internal-error` (OT-SES-501).
+    await call.endWithProblem(
+      ProblemCodes.internalError,
+      clock: _options.clock,
+      deadline: Duration.zero,
+      sessionIsEnding: () => _isSessionEnding,
+      handlerDone: Future<void>.value(),
+    );
   }
 
   /// Ends every wait of `whenClientChannelReady` with `false`, and refuses later ones: the session closes, drains or stops.
@@ -385,12 +401,11 @@ final class SessionServer {
       while (!box.stopped &&
           call.stream.peerReset == null &&
           !call.isCancelled &&
-          !_closing &&
-          !_stopping) {
+          !_isSessionEnding) {
         if (box.pending.isNotEmpty) {
           final note = box.pending.removeFirst();
           try {
-            await call.stream.write(note.frame);
+            await call.stream.write(note.frame, abandon: call.cancellation);
           } finally {
             // The frame is written, or the write ended: it is no longer held.
             _buffer.release(note.charge);
@@ -410,16 +425,23 @@ final class SessionServer {
           await call.endWithProblem(
             ProblemCodes.clientTooSlow,
             clock: _options.clock,
-            deadline: box.deadlineLeft(_options.clock.utcNow),
-            sessionEnded: _abort.future,
-            sessionIsEnding: () => _stopping || _closing,
+            deadline: box.deadlineExpired.isCompleted
+                ? Duration.zero
+                : box.deadlineLeft(
+                    _options.clock.utcNow,
+                    _options.terminalWriteDeadline,
+                  ),
+            sessionIsEnding: () => _isSessionEnding,
             handlerDone: Future<void>.value(),
+            onSessionEnd: _addAbortListener,
+            expired: box.deadlineExpired.future,
           );
           return;
         }
         if (box.hubEnded) {
           _freeChannel(box.key!, box);
           await call.writeEnd();
+          box.deadlineTimer?.cancel();
           return;
         }
         await box.wait();
@@ -628,6 +650,7 @@ final class SessionServer {
       final microseconds = CredentialExpiry.expiresInMicroseconds(
         expiry,
         sendAt,
+        _options.maximumCredentialLifetime,
       );
       if (microseconds <= 0) {
         await _refuseAuthenticate();
@@ -648,10 +671,11 @@ final class SessionServer {
           take,
         ),
       );
-      await _writeControl(authenticated);
-      // OT-SES-223: streams are served only once `AUTHENTICATED` has been sent, not while its write
-      // waits for the peer.
+      // OT-SES-223: the server is ready from the moment it hands `AUTHENTICATED` to the transport, and not when the transport
+      // reports the write complete, which it may do long after the peer has read the frame: a stream that arrives while the
+      // write is pending is served.
       _ready = !_closing && !_stopping;
+      await _writeControl(authenticated);
     } on SessionCancelled {
       if (_closing || _stopping) {
         return;
@@ -768,6 +792,7 @@ final class SessionServer {
     final microseconds = CredentialExpiry.expiresInMicroseconds(
       nextExpiry,
       sendAt,
+      _options.maximumCredentialLifetime,
     );
     if (microseconds <= 0) {
       await _writeProblem(ProblemCodes.unauthenticated);
@@ -826,9 +851,9 @@ final class SessionServer {
           ProblemCodes.forbidden,
           clock: _options.clock,
           deadline: _options.rejudgeDeadline,
-          sessionEnded: _abort.future,
-          sessionIsEnding: () => _stopping || _closing,
+          sessionIsEnding: () => _isSessionEnding,
           handlerDone: stream.handlerDone.future,
+          onSessionEnd: _addAbortListener,
         );
       } on SessionCancelled {
         // The handler already finished the stream.
@@ -889,6 +914,26 @@ final class SessionServer {
     _LiveStream? live;
     String? channel;
     _ChannelBox? box;
+    var operationReleased = false;
+    void releaseOperation() {
+      if (operationReleased) {
+        return;
+      }
+      operationReleased = true;
+      if (live != null) {
+        _live.remove(live);
+      }
+      if (_openOperations > 0) {
+        _openOperations--;
+      }
+      if (_openOperations == 0) {
+        final idle = _idle;
+        if (idle != null && !idle.isCompleted) {
+          idle.complete();
+        }
+      }
+    }
+
     try {
       // Section 12: `OPEN` within 10 s of the stream opening, else reset `timeout`, which releases
       // the slot of the concurrent cap.
@@ -1021,13 +1066,26 @@ final class SessionServer {
           return;
         }
       }
-      final call = OperationCall(
+      late final OperationCall call;
+      call = OperationCall(
         operation: descriptor,
         open: open.value!,
         principal: principal,
         stream: stream,
         codec: _transport.codec,
         transport: _transport.transport,
+        clock: _options.clock,
+        terminalWriteDeadline: _options.terminalWriteDeadline,
+        onSessionEnd: _addAbortListener,
+        sessionIsEnding: () => _isSessionEnding,
+        onTerminalDeadlineReset: () {
+          if (channel != null && box != null) {
+            _freeChannel(channel, box);
+          }
+          box?.release();
+          releaseOperation();
+          call.cancel();
+        },
       );
       live = _LiveStream(descriptor, call);
       _live.add(live);
@@ -1044,7 +1102,7 @@ final class SessionServer {
         // The channel takes calls from the moment its END was read (OT-SES-613).
         box
           ..call = call
-          ..stream = stream
+          ..releaseOperation = releaseOperation
           ..ready = true;
         if (box.hubEnded) {
           _armChannelDeadline(box);
@@ -1078,8 +1136,7 @@ final class SessionServer {
           // A call that the server itself cancelled (a re-judge, the end of a channel) is ended by the rule that cancelled it.
           if (stream.peerReset == null &&
               !call.isCancelled &&
-              !_closing &&
-              !_stopping) {
+              !_isSessionEnding) {
             if (box != null) {
               _freeChannel(box.key!, box);
               box.release();
@@ -1087,12 +1144,10 @@ final class SessionServer {
             await call.endWithProblem(
               ProblemCodes.internalError,
               clock: _options.clock,
-              deadline: const Duration(
-                seconds: SessionLimits.terminalWriteDeadlineSeconds,
-              ),
-              sessionEnded: _abort.future,
-              sessionIsEnding: () => _stopping || _closing,
+              deadline: _options.terminalWriteDeadline,
+              sessionIsEnding: () => _isSessionEnding,
               handlerDone: Future<void>.value(),
+              onSessionEnd: _addAbortListener,
             );
           }
         } finally {
@@ -1135,15 +1190,7 @@ final class SessionServer {
         live.call.requestTeardown(live.call.seal);
         _live.remove(live);
       }
-      if (_openOperations > 0) {
-        _openOperations--;
-      }
-      if (_openOperations == 0) {
-        final idle = _idle;
-        if (idle != null && !idle.isCompleted) {
-          idle.complete();
-        }
-      }
+      releaseOperation();
     }
   }
 
@@ -1215,15 +1262,58 @@ final class SessionServer {
     Problem problem, {
     bool clientEnded = false,
   }) async {
+    if (_isSessionEnding) {
+      return;
+    }
     final bytes = FrameBytes.encodePayload(
       FrameType.problem,
       _transport.codec,
       (take) => ProtocolCodec.writeProblem(_transport.codec, problem, take),
     );
-    await stream.write(bytes);
-    await stream.finish();
-    if (!clientEnded) {
-      await stream.reset(StreamResetCode.cancel);
+    final stop = Completer<void>();
+    var expired = false;
+    var finished = false;
+    var wrote = false;
+    SessionTimer? timer;
+    void cancelWait({required bool timedOut}) {
+      if (finished || stop.isCompleted) {
+        return;
+      }
+      expired = timedOut;
+      timer?.cancel();
+      stop.complete();
+    }
+
+    final detachAbort = _addAbortListener(() => cancelWait(timedOut: false));
+    try {
+      if (stop.isCompleted || _isSessionEnding) {
+        return;
+      }
+      timer = _options.clock.schedule(_options.terminalWriteDeadline, () {
+        cancelWait(timedOut: !_isSessionEnding);
+      });
+      await stream.write(bytes, terminal: true, abandon: stop.future);
+      await stream.finish();
+      wrote = true;
+      timer.cancel();
+      if (!clientEnded && !_isSessionEnding) {
+        await stream.reset(StreamResetCode.cancel);
+      }
+    } on SessionCancelled {
+      if (!wrote && expired && !_isSessionEnding) {
+        try {
+          await stream.reset(StreamResetCode.internalError);
+        } on StateError {
+          // The transport closed the stream first.
+        } on SessionCancelled {
+          // The session is closing.
+        }
+      }
+      rethrow;
+    } finally {
+      finished = true;
+      detachAbort();
+      timer?.cancel();
     }
   }
 
@@ -1449,9 +1539,31 @@ final class SessionServer {
     _stopping = true;
   }
 
+  static void _noop() {}
+
+  bool get _isSessionEnding =>
+      _closing || _stopping || _transport.closeCode != null;
+
+  void Function() _addAbortListener(void Function() listener) {
+    if (_aborted || _isSessionEnding) {
+      listener();
+      return _noop;
+    }
+    _onAbort.add(listener);
+    return () => _onAbort.remove(listener);
+  }
+
   void _completeAbort() {
-    for (final box in _channels.values) {
+    _aborted = true;
+    for (final box in List<_ChannelBox>.of(_channels.values)) {
+      box.deadlineTimer?.cancel();
+      box.call?.cancel();
       box.pulse();
+    }
+    final listeners = List<void Function()>.of(_onAbort);
+    _onAbort.clear();
+    for (final listener in listeners) {
+      listener();
     }
     if (!_abort.isCompleted) {
       _abort.complete();
@@ -1471,9 +1583,9 @@ final class _ChannelBox {
   /// Whether the hub's calls are taken: the `END` was read and nothing has ended the channel or is ending it.
   bool get takesCalls => ready && !stopped && !hubEnded && !terminal;
 
-  /// The call that serves the channel, once the client's `END` was read, and its raw stream.
+  /// The call that serves the channel, once the client's `END` was read.
   OperationCall? call;
-  DuplexStream? stream;
+  void Function()? releaseOperation;
 
   /// The client's `END` was read: the channel takes calls.
   bool ready = false;
@@ -1491,6 +1603,7 @@ final class _ChannelBox {
   bool problemInFlight = false;
 
   /// The deadline of OT-SES-944 for the end of the channel, and the moment it started.
+  final Completer<void> deadlineExpired = Completer<void>();
   SessionTimer? deadlineTimer;
   DateTime? deadlineStart;
 
@@ -1510,20 +1623,24 @@ final class _ChannelBox {
     signal.complete();
   }
 
-  /// What is left of the deadline at [now].
-  Duration deadlineLeft(DateTime now) {
+  /// What is left of the deadline at [now], clamped to `[Duration.zero, deadline]`.
+  Duration deadlineLeft(DateTime now, Duration deadline) {
     final start = deadlineStart;
-    final left =
-        const Duration(seconds: SessionLimits.terminalWriteDeadlineSeconds) -
-        (start == null ? Duration.zero : now.difference(start));
-    return left > Duration.zero ? left : Duration.zero;
+    if (start == null || !now.isAfter(start)) {
+      return deadline;
+    }
+    final elapsed = now.difference(start);
+    if (elapsed < Duration.zero || elapsed >= deadline) {
+      return Duration.zero;
+    }
+    return deadline - elapsed;
   }
 
   /// The channel stopped taking calls: nothing more is written, and the queue and the deadline are dropped.
   void release() {
     stopped = true;
     call = null;
-    stream = null;
+    releaseOperation = null;
     deadlineTimer?.cancel();
     for (final note in pending) {
       _buffer.release(note.charge);

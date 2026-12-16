@@ -782,15 +782,21 @@ void main() {
       },
     );
 
+    // OT-SES-242: the four scenarios `client-reads-a-close-with-no-reason-as-going-away` (a close frame with the code 1000 and an
+    // empty reason, and one with no status code), `client-reads-a-done-close`, `client-reads-a-close-whose-reason-is-not-its-name`
+    // (4005 is going-away, its reason is not `done`) and `client-reads-a-code-outside-the-table` (4010). Each ends the streams of
+    // the session at once and a stream opened afterwards fails (OT-SES-241).
     for (final (code, reason, expected) in [
       (null, '', SessionCloseCode.goingAway),
+      (1000, '', SessionCloseCode.goingAway),
       (1000, 'done', SessionCloseCode.done),
       (4003, 'unauthenticated', SessionCloseCode.unauthenticated),
       (4009, 'subject-changed', SessionCloseCode.subjectChanged),
-      (1000, '', SessionCloseCode.protocolViolation),
+      (1000, 'going-away', SessionCloseCode.protocolViolation),
       (1001, 'going-away', SessionCloseCode.protocolViolation),
       (4005, 'done', SessionCloseCode.protocolViolation),
       (4010, '', SessionCloseCode.protocolViolation),
+      (4010, 'x', SessionCloseCode.protocolViolation),
       (1005, '', SessionCloseCode.protocolViolation),
     ]) {
       test('a peer close $code "$reason" is ${expected.reason}', () async {

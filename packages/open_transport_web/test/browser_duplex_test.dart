@@ -92,6 +92,33 @@ void main() {
     expect(session.closeCode, SessionCloseCode.goingAway);
   });
 
+  // OT-SES-242: the four scenarios `client-reads-a-close-with-no-reason-as-going-away` (the application error code 0 and an empty
+  // reason), `client-reads-a-done-close`, `client-reads-a-close-whose-reason-is-not-its-name` (going-away with the reason `done`)
+  // and `client-reads-a-code-outside-the-table` (10).
+  test('OT-SES-242 the four closes a client reads', () {
+    expect(
+      mapBrowserClose(const BrowserCloseInfo(closeCode: 0, reason: '')),
+      SessionCloseCode.goingAway,
+    );
+    expect(
+      mapBrowserClose(const BrowserCloseInfo(closeCode: 0, reason: 'done')),
+      SessionCloseCode.done,
+    );
+    expect(
+      mapBrowserClose(
+        BrowserCloseInfo(
+          closeCode: SessionCloseCode.goingAway.wire,
+          reason: 'done',
+        ),
+      ),
+      SessionCloseCode.protocolViolation,
+    );
+    expect(
+      mapBrowserClose(const BrowserCloseInfo(closeCode: 10, reason: 'x')),
+      SessionCloseCode.protocolViolation,
+    );
+  });
+
   test('peer close bytes map the way the reference binding does', () {
     expect(
       mapBrowserClose(const BrowserCloseInfo(closeCode: 0, reason: '')),

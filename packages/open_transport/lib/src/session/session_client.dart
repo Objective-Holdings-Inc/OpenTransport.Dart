@@ -14,6 +14,7 @@ import 'open.dart';
 import 'problem.dart';
 import 'problem_codes.dart';
 import 'protocol_codec.dart';
+import 'protocol_text.dart';
 import 'refresh.dart';
 import 'refresh_schedule.dart';
 import 'session_cancelled.dart';
@@ -96,6 +97,15 @@ final class SessionClient {
   StreamSubscription<Uint8List>? _datagrams;
   StreamSubscription<DuplexStream>? _accept;
   SessionTimer? _refreshTimer;
+  // OT-SES-265: the floor of the automatic refresh. It is held from the moment `AUTHENTICATED` was read and from every `REFRESH`
+  // that was sent, for ten seconds on the clock of the options, and a refusal ends it (the backoff of OT-SES-258 applies then).
+  // A schedule that comes due while it is held waits for it.
+  SessionTimer? _floorTimer;
+  bool _floorHolds = false;
+  bool _dueBehindFloor = false;
+  int _floorGeneration = 0;
+  // The REFRESH frames this client has sent: an automatic refresh that waited in the gate behind one is obsolete.
+  int _refreshesSent = 0;
   Completer<Duration>? _refreshWait;
   // A REFRESH written and not yet answered (OT-SES-262). The wait ends with the answer or the session, never with
   // the caller: this stays true when a refresh call ends early. A write of the REFRESH that throws stops the client, as dispose does.
@@ -169,16 +179,16 @@ final class SessionClient {
     await _writeControl(hello);
     final tokens = _tokens;
     final token = tokens == null ? null : await tokens(false);
-    _lastToken = token;
-    final authenticate = FrameBytes.encodePayload(
+    final authenticate = _encodeTokenFrame(
       FrameType.authenticate,
-      _transport.codec,
+      token,
       (take) => ProtocolCodec.writeAuthenticate(
         _transport.codec,
         Authenticate(token),
         take,
       ),
     );
+    _lastToken = token;
     await _writeControl(authenticate);
     final serverHello = await _readControl();
     if (serverHello == null || serverHello.type != FrameType.hello) {
@@ -216,6 +226,7 @@ final class SessionClient {
       await _close(SessionCloseCode.protocolViolation);
       return;
     }
+    _holdFloor();
     _applyLifetime(authValue.value!.expiresInMicroseconds);
     unawaited(_controlLoop());
   }
@@ -304,6 +315,8 @@ final class SessionClient {
   Future<void> dispose() async {
     _stopping = true;
     _refreshTimer?.cancel();
+    _refreshTimer = null;
+    _releaseFloor();
     if (!_abort.isCompleted) {
       _abort.complete();
     }
@@ -330,6 +343,9 @@ final class SessionClient {
       _endCause ??= cancelled.cause;
     } finally {
       _controlEnded = true;
+      _refreshTimer?.cancel();
+      _refreshTimer = null;
+      _releaseFloor();
       _endRefreshWait();
     }
   }
@@ -412,6 +428,8 @@ final class SessionClient {
       return;
     }
     final value = problem.value!;
+    // After any refusal the floor is released: a retryable refusal uses backoff (OT-SES-265), and `subject-changed` ends the schedule.
+    _releaseFloor();
     if (value.title == 'stale-credential') {
       _forceNext = true;
     }
@@ -454,19 +472,70 @@ final class SessionClient {
   }
 
   void _schedule(Duration delay) {
-    if (_stopping || _abort.isCompleted) {
+    if (_isEnded || _controlEnded) {
       return;
     }
     _refreshTimer?.cancel();
+    _dueBehindFloor = false;
     final due = delay < Duration.zero ? Duration.zero : delay;
     _refreshTimer = _options.clock.schedule(due, () {
+      if (_isEnded || _controlEnded) {
+        return;
+      }
       unawaited(_autoRefresh());
     });
   }
 
+  /// Holds the floor of OT-SES-265 for ten seconds from now.
+  void _holdFloor() {
+    if (!_options.enableAutoRefresh ||
+        _tokens == null ||
+        _isEnded ||
+        _controlEnded) {
+      return;
+    }
+    _floorTimer?.cancel();
+    final generation = ++_floorGeneration;
+    _floorHolds = true;
+    _floorTimer = _options.clock.schedule(
+      const Duration(seconds: SessionLimits.refreshFloorSeconds),
+      () {
+        if (_isEnded || _controlEnded || generation != _floorGeneration) {
+          return;
+        }
+        _floorHolds = false;
+        if (_dueBehindFloor) {
+          _dueBehindFloor = false;
+          unawaited(_autoRefresh());
+        }
+      },
+    );
+  }
+
+  void _releaseFloor() {
+    _floorGeneration++;
+    _floorTimer?.cancel();
+    _floorTimer = null;
+    _floorHolds = false;
+    _dueBehindFloor = false;
+  }
+
   Future<void> _autoRefresh() async {
+    final requestedAfter = _refreshesSent;
     try {
-      await _refreshGate.run(() => _refresh(automatic: true));
+      await _refreshGate.run(() async {
+        // Judged here, once this refresh owns the gate. A REFRESH that was sent while it waited (the application's own) has been
+        // answered by now, and the answer set the next moment: this one is not owed any more (OT-SES-258).
+        if (_refreshesSent != requestedAfter) {
+          return Duration.zero;
+        }
+        // OT-SES-265: the floor holds from AUTHENTICATED or from the previous REFRESH; the refresh waits for it.
+        if (_floorHolds) {
+          _dueBehindFloor = true;
+          return Duration.zero;
+        }
+        return _refresh(automatic: true);
+      });
     } on SessionCancelled {
       // OT-SES-264: an automatic refresh that met a lost connection reports the failed attempt once, with the problem the
       // client built itself, and the closed session is the report after it.
@@ -485,7 +554,7 @@ final class SessionClient {
   /// that was sent already, has failed that attempt (OT-SES-263): nothing is written, it is counted with the refusals,
   /// reported once as 503 `token-provider-failed` (nothing of the failure is in it), and tried again on the schedule of
   /// OT-SES-258.
-  Future<String> _nextToken({required bool automatic}) async {
+  Future<(String, Uint8List)> _nextToken({required bool automatic}) async {
     final tokens = _tokens!;
     try {
       var token = await tokens(_forceNext);
@@ -501,7 +570,16 @@ final class SessionClient {
           throw const AuthenticationRefreshFailed.duplicateToken();
         }
       }
-      return token;
+      // The frame is made here, inside the guard: a token that is malformed, exceeds 8,192 UTF-8 bytes, or expands past
+      // `SessionLimits.controlPayload` (16,384 bytes) when encoded (e.g. JSON escaping) fails that attempt as any other
+      // failure of the provider (OT-SES-263), without writing to the wire or leaking token bytes.
+      final refresh = _encodeTokenFrame(
+        FrameType.refresh,
+        token,
+        (take) =>
+            ProtocolCodec.writeRefresh(_transport.codec, Refresh(token), take),
+      );
+      return (token, refresh);
     } on Object catch (error, stackTrace) {
       if (!automatic) {
         rethrow;
@@ -512,6 +590,8 @@ final class SessionClient {
         Error.throwWithStackTrace(SessionCancelled(cause: error), stackTrace);
       }
       _refusalCount++;
+      // After a failure the backoff applies and not the floor (OT-SES-265).
+      _releaseFloor();
       _schedule(RefreshSchedule.backoff(_refusalCount));
       _reportRefreshFailed(ProblemCodes.create(503, 'token-provider-failed'));
       throw const _TokenProviderFailed();
@@ -519,23 +599,48 @@ final class SessionClient {
   }
 
   Future<void> _sendRefresh({required bool automatic}) async {
-    final token = await _nextToken(automatic: automatic);
+    final (token, refresh) = await _nextToken(automatic: automatic);
     // The session can end while the provider runs: no REFRESH goes out then.
     if (_isEnded) {
       throw SessionCancelled(cause: _endCause);
     }
     _lastToken = token;
-    final refresh = FrameBytes.encodePayload(
-      FrameType.refresh,
-      _transport.codec,
-      (take) =>
-          ProtocolCodec.writeRefresh(_transport.codec, Refresh(token), take),
-    );
+    // This REFRESH is the one the schedule was waiting for, or it replaces that schedule: its answer sets the next one (a lifetime,
+    // or the backoff of a refusal), and a refusal that ends the schedule (`subject-changed`) leaves none. An automatic refresh that
+    // waited for the floor is not owed any more (OT-SES-258, OT-SES-263).
+    _refreshTimer?.cancel();
+    _dueBehindFloor = false;
+    _refreshesSent++;
+    // OT-SES-265: no automatic REFRESH sooner than ten seconds after this one, unless it is refused.
+    _holdFloor();
     // Set before the write: the answer can be read before the write's future completes.
     _refreshAwaitsAnswer = true;
     // A control stream that cannot be written ends the session as a lost connection (OT-SES-264): `_writeControl` does, and
     // the caller is told the session has ended; the error of the transport is not the answer to a refresh.
     await _writeControl(refresh);
+  }
+
+  static const String _invalidTokenMessage =
+      'the access token provider returned a malformed or oversized token';
+
+  Uint8List _encodeTokenFrame(
+    FrameType type,
+    String? token,
+    WireReason Function(void Function(Uint8List bytes) take) write,
+  ) {
+    if (token != null && !ProtocolText.isTokenWellFormed(token)) {
+      throw StateError(_invalidTokenMessage);
+    }
+    return FrameBytes.encodePayload(
+      type,
+      _transport.codec,
+      (take) => write((bytes) {
+        if (bytes.length > SessionLimits.controlPayload) {
+          throw StateError(_invalidTokenMessage);
+        }
+        take(bytes);
+      }),
+    );
   }
 
   /// Writes one frame of the control stream. A write that fails is a failure of this client's own transport, so it ends
@@ -632,6 +737,8 @@ final class SessionClient {
   /// waiting for it there, and it is not swallowed.
   Future<void> _close(SessionCloseCode code) async {
     _refreshTimer?.cancel();
+    _refreshTimer = null;
+    _releaseFloor();
     if (!_abort.isCompleted) {
       _abort.complete();
     }

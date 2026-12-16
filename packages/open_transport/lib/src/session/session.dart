@@ -42,6 +42,7 @@ export 'session_limits.dart';
 export 'session_options.dart';
 export 'session_principal.dart';
 export 'session_server.dart';
+export 'session_slots.dart';
 export 'session_transport_kind.dart';
 export 'session_varint.dart';
 export 'slot_kind.dart';

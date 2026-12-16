@@ -2,6 +2,7 @@
 
 ## 0.2.0
 
+- A close frame with the code 1000 and an empty reason is the session reported closed `going-away`, as a connection that ends with no close code is (OT-SES-242); it was `protocol-violation`. Only 1000 with the reason `done` is a `done` close (issue 123).
 - `refusal` of the stream (`DuplexStream`, issue 98 review): the code of a frame the binding refused itself (`too-large`, `frame-error` for a frame after the peer's terminal frame, `overloaded`); `peerReset` stays the peer's reset only.
 - `loseConnection` (the `LostConnection` of `open_transport`, OT-SES-264): closes the socket with no status code and reports `going-away`; the silence check of OT-SES-940 does the same. A `RESET` for an id that the client opened and holds no stream for (the stream is over, or was reset and answered) is dropped: not answered, the code of the stream does not change, the session goes on (OT-SES-922); a `RESET` for an id that was never opened still closes the session `protocol-violation`, and so does any other frame for an id that is over.
 - Every frame the connection holds, received or to send, is charged to the 16 MiB session budget at its payload plus 64 bytes

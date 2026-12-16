@@ -1,5 +1,6 @@
 import 'protocol_tokens.dart';
 import 'session_codec_kind.dart';
+import 'session_slots.dart';
 import 'session_transport_kind.dart';
 
 /// A CONNECT or WebSocket upgrade as the session layer sees it (OT-SES-001, 005, 010, 012, 013).
@@ -60,9 +61,14 @@ final class SessionConnectRequest {
 
 /// The answer to a CONNECT or upgrade (OT-SES-005).
 final class SessionConnectResponse {
-  /// Builds a response. [protocol] is the chosen token on a success.
-  SessionConnectResponse(this.status, this.protocol)
+  /// Builds a response. [protocol] is the chosen token on a success, and [slot] the slot that the session holds.
+  SessionConnectResponse(this.status, this.protocol, {this.slot})
     : codec = protocol == null ? null : ProtocolTokens.codecOf(protocol);
+
+  /// The slot of the accepted session, which the caller returns with `SessionSlot.release` when its transport has ended
+  /// (including in a `try`/`finally` if completing the HTTP upgrade or response throws, so the slot is not leaked); null on a
+  /// refusal, which holds none (OT-SES-005).
+  final SessionSlot? slot;
 
   /// The HTTP status. A success has no body; a refusal has no body.
   final int status;
@@ -95,11 +101,16 @@ final class SessionConnectAnswer {
 /// The CONNECT and upgrade checks of spec/session.md section 2 (OT-SES-001, 005, 010, 012, 013).
 abstract final class SessionConnect {
   /// Judges a CONNECT or upgrade against one service [mount].
+  ///
+  /// An accepted request has taken a slot of [slots], in the response: the caller returns it with `SessionSlot.release` when the
+  /// transport of the session has ended, releasing `response.slot` in a `try`/`finally` if completing the HTTP upgrade or response
+  /// throws so the slot is not leaked. A refused request holds none, and a request that passes every check of the request is answered 503
+  /// with no body when the host drains or holds `maxSessions` sessions already (OT-SES-005).
   static SessionConnectResponse accept({
     required SessionConnectRequest request,
     required String mount,
     required List<String> allowedOrigins,
-    bool takingSessions = true,
+    required SessionSlots slots,
   }) {
     final expected = request.transport == SessionTransportKind.webSocket
         ? '/$mount-ws'
@@ -134,13 +145,14 @@ abstract final class SessionConnect {
         request.hasAuthorizationHeader) {
       return SessionConnectResponse(400, null);
     }
-    if (!takingSessions) {
+    final slot = slots.tryTake();
+    if (slot == null) {
       return SessionConnectResponse(503, null);
     }
     final status = request.transport == SessionTransportKind.webSocket
         ? 101
         : 200;
-    return SessionConnectResponse(status, chosen);
+    return SessionConnectResponse(status, chosen, slot: slot);
   }
 
   /// Whether a client accepts the server's chosen token (OT-SES-010): it must be one the client offered.

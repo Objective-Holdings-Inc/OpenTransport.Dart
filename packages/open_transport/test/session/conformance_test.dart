@@ -14,6 +14,7 @@ import '../../tool/spec_locator.dart';
 import 'support/desk_catalog.dart';
 import 'support/fixture_validator.dart';
 import 'support/harness.dart';
+import 'support/holding_session.dart';
 
 final UuidValue _stallBoardId = UuidValue.fromString(
   '5f0c8a1e-2b3d-4c5e-8f9a-0b1c2d3e4f50',
@@ -54,6 +55,34 @@ void main() {
     'handshake-validation-deadline-expires',
     'handshake-validation-deadline-is-the-handshake-budget',
     'handshake-validation-throw-closes',
+    // OT-SES-005, OT-SES-224, OT-SES-944 (issue 117): the options outside their bounds are refused when the server is built; the cap
+    // and the drain of the host are the slots of `SessionSlots` that `SessionConnect.accept` takes (connect_test.dart); a
+    // validation that returns near the end of the handshake budget is judged (OT-SES-227); the server is ready from the
+    // moment it hands AUTHENTICATED to the transport (OT-SES-223). `max-sessions-unset-refused` is the required parameter.
+    'connect-over-the-session-cap-is-503',
+    'connect-while-the-host-drains-is-503',
+    'handshake-validation-returns-near-the-deadline-accepted',
+    'handshake-validation-returns-near-the-deadline-refused',
+    'max-sessions-below-one-refused',
+    'max-sessions-unset-refused',
+    'terminal-write-deadline-zero-refused',
+    'terminal-write-deadline-negative-refused',
+    'terminal-write-deadline-above-30-seconds-refused',
+    'terminal-write-deadline-at-30-seconds-accepted',
+    'maximum-credential-lifetime-below-30-seconds-refused',
+    'maximum-credential-lifetime-above-24-hours-refused',
+    'stream-after-authenticated-is-served-when-the-write-completes-late',
+    // OT-SES-111, walked on the client in client_refresh_floor_test.dart (issue 117): `expiresIn` is greater than zero and at most
+    // 24 hours, and a reader refuses another value.
+    'authenticated-expires-in-at-the-ceiling-is-read',
+    'authenticated-expires-in-above-the-ceiling-closes',
+    'authenticated-expires-in-zero-closes',
+    // OT-SES-242, OT-SES-240 (issue 123): how a client reads the close of its transport, walked where the transport is: the
+    // WebSocket (websocket_duplex_test.dart), WebTransport (native_duplex_test.dart) and the browser (browser_duplex_test.dart).
+    'client-reads-a-close-with-no-reason-as-going-away',
+    'client-reads-a-done-close',
+    'client-reads-a-close-whose-reason-is-not-its-name',
+    'client-reads-a-code-outside-the-table',
     // OT-SES-930, section 12 (issue 101): a server is refused at construction above 16 MiB (session_buffer_test.dart).
     'session-buffer-bytes-above-16-mib-refused',
     // Walked step by step on both transports in anonymous_test.dart.
@@ -69,31 +98,6 @@ void main() {
     'unidirectional-stream-refused',
     'server-opened-stream-refused',
     'server-keep-alive',
-    // The session pull request that follows (PR C of issue 103, the list of issue 117): the option bounds, the `expiresIn`
-    // ceiling, the statuses of a connect that is refused, the late write of AUTHENTICATED and the validation that returns
-    // near its deadline.
-    'connect-over-the-session-cap-is-503',
-    'connect-while-the-host-drains-is-503',
-    'handshake-validation-returns-near-the-deadline-accepted',
-    'handshake-validation-returns-near-the-deadline-refused',
-    'max-sessions-below-one-refused',
-    'max-sessions-unset-refused',
-    'terminal-write-deadline-zero-refused',
-    'terminal-write-deadline-negative-refused',
-    'terminal-write-deadline-above-30-seconds-refused',
-    'terminal-write-deadline-at-30-seconds-accepted',
-    'maximum-credential-lifetime-below-30-seconds-refused',
-    'maximum-credential-lifetime-above-24-hours-refused',
-    'stream-after-authenticated-is-served-when-the-write-completes-late',
-    'authenticated-expires-in-at-the-ceiling-is-read',
-    'authenticated-expires-in-above-the-ceiling-closes',
-    'authenticated-expires-in-zero-closes',
-    // OT-SES-242, OT-SES-240 (issue 123): how a client reads the close of its transport (a close with no reason is
-    // `going-away`, a `done` close, a reason that is not the name of its code, a code outside the table): PR C of issue 103 (issue 117).
-    'client-reads-a-close-with-no-reason-as-going-away',
-    'client-reads-a-done-close',
-    'client-reads-a-close-whose-reason-is-not-its-name',
-    'client-reads-a-code-outside-the-table',
   };
 
   // The anonymous-operation scenarios of the spec (OT-SES-226, OT-SES-316, OT-SES-830, OT-CAT-120) whose subject is a
@@ -151,18 +155,18 @@ void main() {
     'client-automatic-refresh-answered-with-a-local-problem-closes',
     'client-loses-its-control-stream-and-ends-the-session',
     'client-refresh-write-fails-ends-the-session',
+    // OT-SES-111 and OT-SES-265 (issues 117 and 120), walked in client_refresh_floor_test.dart: a lifetime above 24 hours, and the
+    // floor of ten seconds after a lifetime that is shorter (the backoff of a refusal is not the floor).
+    'client-refreshed-above-the-ceiling-closes',
+    'client-refresh-floor-after-a-short-lifetime',
+    'client-refresh-floor-after-a-short-first-lifetime',
+    'client-refresh-backoff-after-a-refusal-is-not-the-floor',
   };
 
   const refreshLaterSlice = {
     'refresh-websocket-fallback',
     'refresh-during-record-stream',
     'refresh-demote-unary-finishes',
-    // OT-SES-111, the ceiling of `expiresIn` (issue 117): PR C of issue 103.
-    'client-refreshed-above-the-ceiling-closes',
-    // OT-SES-265 (issue 123, issue 120): the floor of 10 s for the automatic refresh: PR C of issue 103 (issue 117).
-    'client-refresh-floor-after-a-short-lifetime',
-    'client-refresh-floor-after-a-short-first-lifetime',
-    'client-refresh-backoff-after-a-refusal-is-not-the-floor',
   };
 
   test('OT-SES session.json in-slice ids are known', () {
@@ -370,6 +374,86 @@ void main() {
     );
   });
 
+  // OT-SES-005, OT-SES-944 and OT-SES-224: an option outside its bounds is refused when the server is built, before it serves.
+  // `max-sessions-unset-refused`: `maxSessions` is a required parameter of `SessionOptions`, so a construction without it does
+  // not compile; there is no program to run for that scenario.
+  for (final bad in [0, -1]) {
+    test('max-sessions-below-one-refused ($bad)', () {
+      expect(
+        () => SessionHarness.create(maxSessions: bad),
+        throwsA(
+          isA<ArgumentError>().having((e) => e.name, 'name', 'maxSessions'),
+        ),
+      );
+    });
+  }
+
+  for (final (id, deadline) in [
+    ('terminal-write-deadline-zero-refused', Duration.zero),
+    (
+      'terminal-write-deadline-negative-refused',
+      const Duration(milliseconds: -1),
+    ),
+    (
+      'terminal-write-deadline-above-30-seconds-refused',
+      const Duration(milliseconds: 30001),
+    ),
+  ]) {
+    test(id, () {
+      expect(
+        () => SessionHarness.create(terminalWriteDeadline: deadline),
+        throwsA(
+          isA<ArgumentError>().having(
+            (e) => e.name,
+            'name',
+            'terminalWriteDeadline',
+          ),
+        ),
+      );
+    });
+  }
+
+  // `terminal-write-deadline-at-30-seconds-accepted` is walked in server_deadlines_test.dart: the ceiling is a deadline that works.
+
+  for (final (id, lifetime) in [
+    (
+      'maximum-credential-lifetime-below-30-seconds-refused',
+      const Duration(milliseconds: 29999),
+    ),
+    (
+      'maximum-credential-lifetime-above-24-hours-refused',
+      const Duration(hours: 24, microseconds: 1),
+    ),
+  ]) {
+    test(id, () {
+      expect(
+        () => SessionHarness.create(maximumCredentialLifetime: lifetime),
+        throwsA(
+          isA<ArgumentError>().having(
+            (e) => e.name,
+            'name',
+            'maximumCredentialLifetime',
+          ),
+        ),
+      );
+    });
+  }
+
+  test('maximum-credential-lifetime accepts 30 seconds and 24 hours, the two ends of its range', () {
+    for (final lifetime in [
+      const Duration(seconds: 30),
+      const Duration(hours: 24),
+    ]) {
+      expect(
+        SessionOptions(
+          maxSessions: 1,
+          maximumCredentialLifetime: lifetime,
+        ).validate,
+        returnsNormally,
+      );
+    }
+  });
+
   for (final transport in SessionTransportKind.values) {
     group('OT-SES-227 and OT-SES-261 on ${transport.name}', () {
       test('handshake-validation-deadline-expires', () async {
@@ -416,6 +500,78 @@ void main() {
         await pump();
         expect(harness.server.principal, isNull);
       });
+
+      test('handshake-validation-returns-near-the-deadline-accepted', () async {
+        final validator = StallingValidator('member');
+        final harness = SessionHarness.startReady(
+          transport: transport,
+          validator: validator,
+        );
+        addTearDown(harness.dispose);
+        await harness.writeHello();
+        await harness.writeAuthenticate('member');
+        expect((await harness.readControl())?.type, FrameType.hello);
+        await validator.started.future;
+        harness.time.advance(const Duration(milliseconds: 9900));
+        await pump();
+        expect(harness.server.closeCode, isNull);
+        validator.release();
+        expect((await harness.readControl())?.type, FrameType.authenticated);
+        expect(harness.server.closeCode, isNull);
+        expect(harness.server.principal, isNotNull);
+      });
+
+      test('handshake-validation-returns-near-the-deadline-refused', () async {
+        final validator = StallingValidator('refused');
+        final harness = SessionHarness.startReady(
+          transport: transport,
+          validator: validator,
+        );
+        addTearDown(harness.dispose);
+        await harness.writeHello();
+        await harness.writeAuthenticate('refused');
+        expect((await harness.readControl())?.type, FrameType.hello);
+        await validator.started.future;
+        harness.time.advance(const Duration(milliseconds: 9900));
+        await pump();
+        expect(harness.server.closeCode, isNull);
+        validator.release();
+        final problem = await harness.readControl();
+        expect(problem?.type, FrameType.problem);
+        expect(harness.readProblem(problem!).status, 401);
+        await harness.waitClosed(SessionCloseCode.unauthenticated);
+      });
+
+      test(
+        'stream-after-authenticated-is-served-when-the-write-completes-late',
+        () async {
+          late final HoldingControlSession held;
+          final harness = SessionHarness.create(
+            transport: transport,
+            wrapServer: (server) => held = HoldingControlSession(
+              server,
+              FrameType.authenticated,
+              deliverAtOnce: true,
+            ),
+          );
+          harness.server.start();
+          addTearDown(harness.dispose);
+          addTearDown(held.release);
+          await harness.writeHello();
+          expect((await harness.readControl())?.type, FrameType.hello);
+          await harness.writeAuthenticate('member');
+          expect((await harness.readControl())?.type, FrameType.authenticated);
+          // The transport accepted the frame and reports the write complete only later.
+          await held.entered.timeout(const Duration(seconds: 2));
+          expect(harness.server.isReady, isTrue);
+          final get = await harness.openGet();
+          expect((await harness.readStream(get))?.type, FrameType.message);
+          expect(harness.handler.entered.isCompleted, isTrue);
+          held.release();
+          await pump();
+          expect(harness.server.closeCode, isNull);
+        },
+      );
 
       test('handshake-validation-throw-closes', () async {
         final harness = SessionHarness.startReady(
@@ -830,6 +986,7 @@ void main() {
       () => SessionServer(
         transport: MemoryDuplexPair().server,
         options: SessionOptions(
+          maxSessions: 1,
           refreshValidationDeadline: const Duration(milliseconds: 30001),
         ),
         validator: FixtureValidator(),

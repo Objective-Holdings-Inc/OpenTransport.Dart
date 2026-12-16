@@ -8,12 +8,13 @@ int webSocketCloseCode(SessionCloseCode code) =>
 /// Maps a WebSocket close onto a session close code (OT-SES-240, OT-SES-242, OT-SES-941).
 ///
 /// A close with no status code (a null [code]: a close frame with no payload, or a connection that
-/// ended with no close frame) is not a session close and is `going-away`. 1000 with the reason `done`
-/// is `done`; 4001 to 4009 with the code's name as the reason is that code. Every other code, a code
+/// ended with no close frame) is not a session close and is `going-away`, and so is 1000 with an empty reason: the close
+/// that a stack writes when it is given no code (RFC 6455 section 5.5.1), which is no `done` close (OT-SES-242). 1000 with
+/// the reason `done` is `done`; 4001 to 4009 with the code's name as the reason is that code. Every other code, a code
 /// of the table with another reason, and the codes RFC 6455 keeps off the wire (1005, 1006, 1015) are
 /// `protocol-violation`.
 SessionCloseCode mapWebSocketClose(int? code, String reason) {
-  if (code == null) {
+  if (code == null || (code == 1000 && reason.isEmpty)) {
     return SessionCloseCode.goingAway;
   }
   for (final candidate in SessionCloseCode.values) {

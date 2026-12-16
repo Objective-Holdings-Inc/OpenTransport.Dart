@@ -66,9 +66,9 @@ the connection with a close frame that carries no status code, and reports `goin
 A session close sends 1000 `done`, or 4001 to 4009 with the code's name as the reason (section 4.7). A peer
 close is mapped onto a session close code:
 
-- a close with no status code, or a connection that ends with no close frame, is `going-away`;
+- a close with no status code, a close with code 1000 and an empty reason, or a connection that ends with no close frame, is `going-away` (OT-SES-242);
 - a table code whose reason is that code's name is that code;
-- anything else is `protocol-violation`, including 1001 and a 1000 whose reason is not `done`.
+- anything else is `protocol-violation`, including 1001 and a 1000 with a non-empty reason other than `done`.
 
 ## Browser limits
 

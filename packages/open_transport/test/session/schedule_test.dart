@@ -68,15 +68,22 @@ void main() {
     },
   );
 
-  test('OT-SES-258 a lifetime that overflows the schedule is refused', () {
+  test('OT-SES-111 an expiresIn above 24 hours is refused, and a lifetime that overflows the schedule arithmetic is refused', () {
     expect(RefreshSchedule.canSchedule(0), isFalse);
     expect(RefreshSchedule.canSchedule(-1), isFalse);
+    expect(RefreshSchedule.canSchedule(1), isTrue);
     expect(
-      RefreshSchedule.canSchedule(RefreshSchedule.maxMicroseconds),
+      RefreshSchedule.canSchedule(SessionLimits.expiresInCeilingMicroseconds),
       isTrue,
     );
     expect(
-      RefreshSchedule.canSchedule(RefreshSchedule.maxMicroseconds + 1),
+      RefreshSchedule.canSchedule(
+        SessionLimits.expiresInCeilingMicroseconds + 1,
+      ),
+      isFalse,
+    );
+    expect(
+      RefreshSchedule.canSchedule(RefreshSchedule.maxMicroseconds),
       isFalse,
     );
     expect(

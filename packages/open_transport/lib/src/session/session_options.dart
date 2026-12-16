@@ -7,6 +7,7 @@ import 'session_principal.dart';
 final class SessionOptions {
   /// Builds server options. Call [validate] before use.
   SessionOptions({
+    required this.maxSessions,
     this.clock = const SystemSessionClock(),
     this.maximumCredentialLifetime = const Duration(
       hours: SessionLimits.maximumCredentialLifetimeHours,
@@ -23,6 +24,9 @@ final class SessionOptions {
     this.keepAliveInterval = const Duration(
       seconds: SessionLimits.keepAliveIntervalSeconds,
     ),
+    this.terminalWriteDeadline = const Duration(
+      seconds: SessionLimits.terminalWriteDeadlineSeconds,
+    ),
     this.drainDeadline = const Duration(seconds: 30),
     this.rejudgeDeadline = const Duration(
       seconds: SessionLimits.rejudgeDeadlineSeconds,
@@ -38,11 +42,25 @@ final class SessionOptions {
     this.holdAuthentication,
   });
 
+  /// The number of sessions the host holds at once, all transports together (OT-SES-005). It has no default and no ceiling, because
+  /// the right number is the host's: it is required, and a value below one throws from [validate]. `SessionSlots(options)` holds it: a host takes a slot
+  /// for each accepted `CONNECT` or upgrade and returns it when the transport has ended; a session server holds one session and
+  /// does not count.
+  final int maxSessions;
+
   /// The clock the handshake, expiry and refresh rate limits use.
   final SessionClock clock;
 
-  /// The cap of OT-SES-224, default one hour.
+  /// The cap of OT-SES-224, default one hour: at least 30 seconds, the floor of the refresh schedule, and at most 24 hours. A
+  /// value outside that range throws from [validate]; the library does not cap it silently.
   final Duration maximumCredentialLifetime;
+
+  /// The deadline of OT-SES-944 for a terminal frame the session writes itself and for the terminal frame (`END` or `PROBLEM`) that a
+  /// handler writes, default five seconds, greater than zero and at most thirty. A value outside that range throws from
+  /// [validate]; the library does not cap it silently. It counts from the moment the frame is handed to the stream: when the
+  /// transport has not taken the whole frame by then, the write is abandoned and the stream is reset `internal-error`, so that a
+  /// peer that never reads a stream does not keep its operation slot.
+  final Duration terminalWriteDeadline;
 
   /// The grace of OT-SES-225 after the credential's expiry, default five seconds, at most thirty.
   final Duration expiryGrace;
@@ -138,11 +156,36 @@ final class SessionOptions {
         'expiryGrace is at most 30 seconds (OT-SES-225).',
       );
     }
-    if (maximumCredentialLifetime <= Duration.zero) {
+    if (maxSessions < 1) {
+      throw ArgumentError.value(
+        maxSessions,
+        'maxSessions',
+        'maxSessions is at least 1 and has no default (OT-SES-005).',
+      );
+    }
+    if (maximumCredentialLifetime <
+            const Duration(
+              seconds: SessionLimits.maximumCredentialLifetimeFloorSeconds,
+            ) ||
+        maximumCredentialLifetime >
+            const Duration(
+              microseconds: SessionLimits.expiresInCeilingMicroseconds,
+            )) {
       throw ArgumentError.value(
         maximumCredentialLifetime,
         'maximumCredentialLifetime',
-        'must be greater than zero',
+        'maximumCredentialLifetime is at least 30 seconds and at most 24 hours (OT-SES-224).',
+      );
+    }
+    if (terminalWriteDeadline <= Duration.zero ||
+        terminalWriteDeadline >
+            const Duration(
+              seconds: SessionLimits.terminalWriteDeadlineCeilingSeconds,
+            )) {
+      throw ArgumentError.value(
+        terminalWriteDeadline,
+        'terminalWriteDeadline',
+        'terminalWriteDeadline is greater than zero and at most 30 seconds (OT-SES-944).',
       );
     }
     if (handshakeTimeout <= Duration.zero) {

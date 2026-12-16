@@ -16,6 +16,17 @@ a client refresh scheduler on an injectable clock, and a credential validator th
 for the native binding to apply. Serialization stays in `package:open_transport/open_transport.dart` with no
 configuration points (design lock D10).
 
+Reconnecting (OT-SES-960). The rule reads: "A client that reconnects by itself attempts at once after a session that lasted 60 s or
+more, and after any other attempt waits 5 s, 10 s, 20 s, 40 s and then 60 s, one step more for each such attempt in a row, counted
+from the end of the session or from the failure of the attempt: an attempt that never opens a session (a refused CONNECT or upgrade,
+a 503 or 429, a failure of the transport) counts as one."
+No client of this package reconnects by itself: `SessionClient` serves the one session of the duplex it is given, and a
+connect function (`connectNativeSession`, `connectBrowserSession`, `connectWebSocketSession`) opens one session or fails with the
+error. A session that ends is a new connect that the application asks for, which resets the count, so the rule binds no code
+of this package. An application that reconnects by itself follows the table of the rule: at once after a session that lasted
+60 s (from the `AUTHENTICATED` it read until its end) or more, else 5 s, 10 s, 20 s, 40 s, then 60 s for each attempt in a row,
+a refused `CONNECT` or upgrade, a 503 or 429 and a failure of the transport each counting as one.
+
 The numeric core:
 
 - IEEE 754 value types for the kinds Dart has no native type for: `Uint64`, `Int128`, `Uint128`,

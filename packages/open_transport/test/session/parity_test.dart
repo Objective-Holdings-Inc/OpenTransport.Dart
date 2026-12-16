@@ -17,7 +17,7 @@ void main() {
       options.refreshBeforeExpiration,
       const Duration(minutes: SessionLimits.refreshBeforeExpirationMinutes),
     );
-    final server = SessionOptions();
+    final server = SessionOptions(maxSessions: 1);
     expect(
       server.maximumCredentialLifetime,
       const Duration(hours: SessionLimits.maximumCredentialLifetimeHours),

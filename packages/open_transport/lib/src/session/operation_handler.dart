@@ -38,6 +38,15 @@ abstract interface class OperationHandler {
 /// One accepted operation stream.
 final class OperationCall {
   /// Builds a call the session layer has accepted.
+  ///
+  /// Terminal writes ([writeEnd], [writeProblem], and terminal frames written to [stream]) are bounded by
+  /// `terminalWriteDeadline` on `clock` (OT-SES-944). `terminalWriteDeadline` must be greater than zero and at most
+  /// [SessionLimits.terminalWriteDeadlineCeilingSeconds] seconds (30 seconds). When `onSessionEnd` invokes its registered
+  /// callback or [sessionIsEnding] returns true, pending terminal writes stop without resetting the stream (OT-SES-241);
+  /// `onSessionEnd` returns a detach callback that is invoked unconditionally once the bounded write finishes so no
+  /// listener is retained on a long-lived session. When `terminalWriteDeadline` expires while the session is still open,
+  /// the stream is reset `internal-error` and `onTerminalDeadlineReset` runs so the server releases the call's slot and
+  /// channel state at the reset (OT-SES-951).
   OperationCall({
     required this.operation,
     required this.open,
@@ -45,7 +54,29 @@ final class OperationCall {
     required DuplexStream stream,
     required this.codec,
     required this.transport,
-  }) : _inner = stream;
+    this._clock = const SystemSessionClock(),
+    this._terminalWriteDeadline = const Duration(
+      seconds: SessionLimits.terminalWriteDeadlineSeconds,
+    ),
+    this._onSessionEnd,
+    bool Function()? sessionIsEnding,
+    this._onTerminalDeadlineReset,
+  }) : _inner = stream,
+       _sessionIsEnding = sessionIsEnding ?? _neverEnding {
+    if (_terminalWriteDeadline <= Duration.zero ||
+        _terminalWriteDeadline >
+            const Duration(
+              seconds: SessionLimits.terminalWriteDeadlineCeilingSeconds,
+            )) {
+      throw ArgumentError.value(
+        _terminalWriteDeadline,
+        'terminalWriteDeadline',
+        'terminalWriteDeadline is greater than zero and at most 30 seconds (OT-SES-944).',
+      );
+    }
+  }
+
+  static bool _neverEnding() => false;
 
   /// The catalog descriptor.
   final OperationDescriptor operation;
@@ -67,8 +98,14 @@ final class OperationCall {
   final SessionTransportKind transport;
 
   final DuplexStream _inner;
+  final SessionClock _clock;
+  final Duration _terminalWriteDeadline;
+  final void Function() Function(void Function())? _onSessionEnd;
+  final bool Function() _sessionIsEnding;
+  final void Function()? _onTerminalDeadlineReset;
   final _write = _CallMutex();
   final Completer<void> _cancelled = Completer<void>();
+  final Set<void Function()> _onCancel = <void Function()>{};
   int _rejudgeEntries = 0;
   bool _teardownRequested = false;
   void Function()? _teardownAction;
@@ -94,13 +131,32 @@ final class OperationCall {
   /// Whether the session layer has cancelled this call (a demote of OT-SES-253, or a reset of a client channel).
   bool get isCancelled => _cancelled.isCompleted;
 
+  /// Whether this call has ended with a terminal frame or been abandoned (OT-SES-501).
+  bool get isEnded => _ended || _abandoned;
+
   /// Completes when [isCancelled] becomes true.
   Future<void> get cancellation => _cancelled.future;
+
+  static void _noop() {}
+
+  void Function() _addCancelListener(void Function() listener) {
+    if (isCancelled) {
+      listener();
+      return _noop;
+    }
+    _onCancel.add(listener);
+    return () => _onCancel.remove(listener);
+  }
 
   /// Cancels the handler so it stops writing; does not write a terminal frame.
   void cancel() {
     if (!_cancelled.isCompleted) {
       _cancelled.complete();
+      final listeners = List<void Function()>.of(_onCancel);
+      _onCancel.clear();
+      for (final listener in listeners) {
+        listener();
+      }
     }
   }
 
@@ -118,12 +174,8 @@ final class OperationCall {
   );
 
   /// Writes `END` and finishes this direction.
-  Future<void> writeEnd() => _write.run(() async {
-    _throwIfNotWritable();
-    await _inner.write(
-      FrameBytes.encode(SessionFrame.end),
-      abandon: cancellation,
-    );
+  Future<void> writeEnd() => _runTerminalWrite((abandon) async {
+    await _inner.write(FrameBytes.encode(SessionFrame.end), abandon: abandon);
     await _inner.finish();
     _ended = true;
   });
@@ -134,26 +186,31 @@ final class OperationCall {
   /// answered with 500 `internal-error` instead (OT-SES-410), here, in [endWithProblem] and in a `PROBLEM` frame written to
   /// [stream]: a client refuses a reserved `type` whatever the rest of the problem says, and the server's application is not
   /// trusted to know that.
-  Future<void> writeProblem(Problem problem) => _write.run(() async {
-    _throwIfNotWritable();
-    await _writeTerminal(problem, abandon: cancellation);
-  });
+  Future<void> writeProblem(Problem problem) =>
+      _runTerminalWrite((abandon) => _writeTerminal(problem, abandon: abandon));
 
   /// Cancels the call, then writes one terminal [problem] on the write gate.
   ///
   /// The in-flight write is cancelled first. The gate, [handlerDone], and the
-  /// terminal `PROBLEM` write then share one [deadline] on [clock] (OT-SES-259).
-  /// If that bound expires, the stream is reset `internal-error` and marked
-  /// abandoned, and no `PROBLEM` is written. [sessionIsEnding] abandons the wait
+  /// terminal `PROBLEM` write then share one [deadline] on [clock] (OT-SES-259),
+  /// together with an optional external [expired] future (such as a client
+  /// channel's monotonic deadline timer). When [deadline] is zero or negative,
+  /// the stream is reset `internal-error` immediately without writing a
+  /// `PROBLEM`. If the bound expires, the stream is reset `internal-error` and
+  /// marked abandoned, and no `PROBLEM` is written. [sessionIsEnding],
+  /// [onSessionEnd] (which defaults to the call's own registration callback
+  /// when [sessionEnded] is omitted), or [sessionEnded] abandons the wait
   /// without that reset. [requestTeardown] does not seal the gate while this
   /// entry is in flight.
   Future<void> endWithProblem(
     Problem problem, {
     required SessionClock clock,
     required Duration deadline,
-    required Future<void> sessionEnded,
     required bool Function() sessionIsEnding,
     required Future<void> handlerDone,
+    Future<void>? sessionEnded,
+    void Function() Function(void Function())? onSessionEnd,
+    Future<void>? expired,
   }) async {
     if (_abandoned || _ended) {
       return;
@@ -165,63 +222,130 @@ final class OperationCall {
       if (sessionIsEnding()) {
         return;
       }
+      if (deadline <= Duration.zero) {
+        await _abandonReset();
+        return;
+      }
       final bound = Completer<void>();
-      final timer = clock.schedule(deadline, () {
-        if (!bound.isCompleted) {
-          bound.complete();
+      final ended = Completer<void>();
+      final stop = Completer<void>();
+      var finished = false;
+      SessionTimer? timer;
+      void Function()? detachSession;
+      void completeEnded() {
+        if (finished || ended.isCompleted) {
+          return;
         }
-      });
+        timer?.cancel();
+        ended.complete();
+        if (!stop.isCompleted) {
+          stop.complete();
+        }
+      }
+
+      void completeBound() {
+        if (finished || bound.isCompleted) {
+          return;
+        }
+        if (sessionIsEnding() || ended.isCompleted) {
+          completeEnded();
+          return;
+        }
+        bound.complete();
+        if (!stop.isCompleted) {
+          stop.complete();
+        }
+      }
+
       _Held? held;
       try {
-        final acquired = await _write.acquire(
-          until: bound.future,
-          sessionEnded: sessionEnded,
-        );
-        if (acquired is! _Held || sessionIsEnding()) {
+        final register =
+            onSessionEnd ?? (sessionEnded == null ? _onSessionEnd : null);
+        if (register != null) {
+          detachSession = register(completeEnded);
+        }
+        if (sessionEnded != null) {
+          unawaited(
+            sessionEnded.then<void>(
+              (_) => completeEnded(),
+              onError: (Object _, StackTrace _) {},
+            ),
+          );
+        }
+        if (ended.isCompleted || sessionIsEnding()) {
+          return;
+        }
+        if (expired != null) {
+          unawaited(
+            expired.then<void>(
+              (_) => completeBound(),
+              onError: (Object _, StackTrace _) {},
+            ),
+          );
+        }
+        timer = clock.schedule(deadline, completeBound);
+        final acquired = await _write.acquire(until: stop.future);
+        if (acquired is! _Held || ended.isCompleted || sessionIsEnding()) {
           if (acquired is _Held) {
             acquired.release();
           }
-          if (acquired is _BoundExpired && !sessionIsEnding()) {
+          if (bound.isCompleted && !ended.isCompleted && !sessionIsEnding()) {
             await _abandonReset();
           }
           return;
         }
-        held = acquired;
-        held.release();
-        held = null;
-        final wait = await _waitFor(handlerDone, bound.future, sessionEnded);
-        if (wait == _WaitKind.session || sessionIsEnding()) {
+        acquired.release();
+        if (bound.isCompleted) {
+          await _abandonReset();
           return;
         }
-        if (wait == _WaitKind.bound) {
+        final wait = await _waitFor(handlerDone, bound.future, ended.future);
+        if (wait == _WaitKind.session ||
+            ended.isCompleted ||
+            sessionIsEnding()) {
+          return;
+        }
+        if (wait == _WaitKind.bound || bound.isCompleted) {
           await _abandonReset();
           return;
         }
         if (_ended || _abandoned) {
           return;
         }
+        final writeHeld = await _write.acquire(until: stop.future);
+        if (writeHeld is! _Held || ended.isCompleted || sessionIsEnding()) {
+          if (writeHeld is _Held) {
+            writeHeld.release();
+          }
+          if (bound.isCompleted && !ended.isCompleted && !sessionIsEnding()) {
+            await _abandonReset();
+          }
+          return;
+        }
+        held = writeHeld;
+        if (_ended || _abandoned || _sealed) {
+          return;
+        }
+        if (bound.isCompleted) {
+          await _abandonReset();
+          return;
+        }
         try {
-          await _write.run(() async {
-            if (_ended || _abandoned || _sealed || sessionIsEnding()) {
-              return;
-            }
-            if (bound.isCompleted) {
-              await _abandonReset();
-              return;
-            }
-            await _writeTerminal(
-              problem,
-              abandon: Future.any<void>([bound.future, sessionEnded]),
-            );
-            _ended = true;
-          });
+          await _writeTerminal(problem, abandon: stop.future);
+          _ended = true;
         } on SessionCancelled {
-          if (!sessionIsEnding() && !_abandoned) {
+          if (bound.isCompleted &&
+              !ended.isCompleted &&
+              !sessionIsEnding() &&
+              !_abandoned &&
+              !_ended) {
             await _abandonReset();
           }
         }
       } finally {
-        timer.cancel();
+        finished = true;
+        detachSession?.call();
+        timer?.cancel();
         held?.release();
       }
     } finally {
@@ -306,10 +430,211 @@ final class OperationCall {
     return frame;
   }
 
-  Future<void> _writeFrame(Uint8List frame) => _write.run(() async {
+  Future<void> _writeFrame(Uint8List frame, {Future<void>? abandon}) async {
     _throwIfNotWritable();
-    await _inner.write(frame, abandon: cancellation);
-  });
+    if (abandon == null || identical(abandon, cancellation)) {
+      _Held? held;
+      void Function()? detachCancel;
+      try {
+        final cancelled = Completer<void>();
+        detachCancel = _addCancelListener(() {
+          if (!cancelled.isCompleted) {
+            cancelled.complete();
+          }
+        });
+        if (cancelled.isCompleted) {
+          throw const SessionCancelled();
+        }
+        final acquired = await _write.acquire(until: cancelled.future);
+        if (acquired is! _Held) {
+          throw const SessionCancelled();
+        }
+        held = acquired;
+        _throwIfNotWritable();
+        await _inner.write(frame, abandon: cancelled.future);
+      } finally {
+        detachCancel?.call();
+        held?.release();
+      }
+      return;
+    }
+    final stop = Completer<void>();
+    stop.future.ignore();
+    Object? callerError;
+    StackTrace? callerStack;
+    var finished = false;
+    void completeStop() {
+      if (!finished && !stop.isCompleted) {
+        stop.complete();
+      }
+    }
+
+    void Function()? detachCancel;
+    _Held? held;
+    try {
+      detachCancel = _addCancelListener(completeStop);
+      unawaited(
+        abandon.then<void>(
+          (_) => completeStop(),
+          onError: (Object error, StackTrace stackTrace) {
+            if (finished || stop.isCompleted) {
+              return;
+            }
+            callerError ??= error;
+            callerStack ??= stackTrace;
+            stop.completeError(error, stackTrace);
+          },
+        ),
+      );
+      if (stop.isCompleted) {
+        throw const SessionCancelled();
+      }
+      final acquired = await _write.acquire(until: stop.future);
+      if (acquired is! _Held) {
+        final error = callerError;
+        if (error != null) {
+          Error.throwWithStackTrace(error, callerStack!);
+        }
+        throw const SessionCancelled();
+      }
+      held = acquired;
+      _throwIfNotWritable();
+      final error = callerError;
+      if (error != null) {
+        Error.throwWithStackTrace(error, callerStack!);
+      }
+      if (stop.isCompleted) {
+        throw const SessionCancelled();
+      }
+      await _inner.write(frame, abandon: stop.future);
+    } finally {
+      finished = true;
+      detachCancel?.call();
+      held?.release();
+    }
+  }
+
+  /// Bounds one terminal write by `_terminalWriteDeadline` on `_clock`, starting before `_write` mutex acquisition
+  /// (OT-SES-944). Synchronous state (`_sessionIsEnding`, `isCancelled`) and a single-completion `cause` decide whether a
+  /// cancellation was caused by the deadline; only the deadline resets the stream `internal-error`.
+  Future<void> _runTerminalWrite(
+    Future<void> Function(Future<void> abandon) body, {
+    Future<void>? abandon,
+  }) async {
+    _throwIfNotWritable();
+    if (_sessionIsEnding()) {
+      throw const SessionCancelled();
+    }
+    final stop = Completer<void>();
+    stop.future.ignore();
+    var cause = _StopCause.none;
+    Object? callerError;
+    StackTrace? callerStack;
+    var finished = false;
+    SessionTimer? timer;
+    void completeStop(_StopCause reason) {
+      if (finished || cause != _StopCause.none) {
+        return;
+      }
+      cause = reason;
+      timer?.cancel();
+      if (!stop.isCompleted) {
+        stop.complete();
+      }
+    }
+
+    void Function()? detachCancel;
+    void Function()? detachSession;
+    _Held? held;
+    try {
+      detachCancel = _addCancelListener(
+        () => completeStop(_StopCause.cancelled),
+      );
+      if (abandon != null && !identical(abandon, cancellation)) {
+        unawaited(
+          abandon.then<void>(
+            (_) => completeStop(_StopCause.caller),
+            onError: (Object error, StackTrace stackTrace) {
+              if (finished || cause != _StopCause.none) {
+                return;
+              }
+              cause = _StopCause.caller;
+              callerError = error;
+              callerStack = stackTrace;
+              timer?.cancel();
+              if (!stop.isCompleted) {
+                stop.completeError(error, stackTrace);
+              }
+            },
+          ),
+        );
+      }
+      if (stop.isCompleted) {
+        throw const SessionCancelled();
+      }
+      detachSession = _onSessionEnd?.call(
+        () => completeStop(_StopCause.session),
+      );
+      if (stop.isCompleted || _sessionIsEnding()) {
+        throw const SessionCancelled();
+      }
+      timer = _clock.schedule(_terminalWriteDeadline, () {
+        if (finished) {
+          return;
+        }
+        if (_sessionIsEnding()) {
+          completeStop(_StopCause.session);
+          return;
+        }
+        if (isCancelled) {
+          completeStop(_StopCause.cancelled);
+          return;
+        }
+        completeStop(_StopCause.deadline);
+      });
+      final acquired = await _write.acquire(until: stop.future);
+      if (acquired is! _Held) {
+        if (cause == _StopCause.deadline &&
+            !_sessionIsEnding() &&
+            !isCancelled) {
+          await _abandonReset();
+        }
+        throw const SessionCancelled();
+      }
+      held = acquired;
+      _throwIfNotWritable();
+      if (_sessionIsEnding()) {
+        throw const SessionCancelled();
+      }
+      final error = callerError;
+      if (error != null) {
+        Error.throwWithStackTrace(error, callerStack!);
+      }
+      if (cause != _StopCause.none) {
+        if (cause == _StopCause.deadline) {
+          await _abandonReset();
+        }
+        throw const SessionCancelled();
+      }
+      try {
+        await body(stop.future);
+      } on SessionCancelled {
+        if (cause == _StopCause.deadline &&
+            !_sessionIsEnding() &&
+            !isCancelled &&
+            !_ended) {
+          await _abandonReset();
+        }
+        rethrow;
+      }
+    } finally {
+      finished = true;
+      detachCancel?.call();
+      detachSession?.call();
+      timer?.cancel();
+      held?.release();
+    }
+  }
 
   Future<void> _writeTerminal(Problem problem, {Future<void>? abandon}) async {
     final bytes = FrameBytes.encodePayload(
@@ -341,8 +666,23 @@ final class OperationCall {
   });
 
   Future<void> _abandonReset() async {
+    if (_abandoned || _ended) {
+      return;
+    }
+    // Marked and cancelled synchronously before awaiting reset so in-flight writes abandon with SessionCancelled and no write
+    // or finish can slip in during teardown (OT-SES-501).
     _abandoned = true;
-    await _inner.reset(StreamResetCode.internalError);
+    cancel();
+    try {
+      await _inner.reset(StreamResetCode.internalError);
+    } on StateError {
+      // The transport closed the stream first.
+    } on SessionCancelled {
+      // The session is closing.
+    } finally {
+      cancel();
+      _onTerminalDeadlineReset?.call();
+    }
   }
 
   Future<_WaitKind> _waitFor(
@@ -393,13 +733,18 @@ final class _GatedStream implements DuplexStream {
     Future<void>? abandon,
   }) {
     final judged = _owner._judged(frame);
-    if (terminal) {
-      return _owner._write.run(() async {
-        _owner._throwIfNotWritable();
-        await _inner.write(judged, terminal: true, abandon: abandon);
-      });
+    final isTerminal =
+        terminal ||
+        (judged.isNotEmpty &&
+            (judged[0] == FrameType.end.wire ||
+                judged[0] == FrameType.problem.wire));
+    if (isTerminal) {
+      return _owner._runTerminalWrite(
+        (stop) => _inner.write(judged, terminal: terminal, abandon: stop),
+        abandon: abandon,
+      );
     }
-    return _owner._writeFrame(judged);
+    return _owner._writeFrame(judged, abandon: abandon);
   }
 
   @override
@@ -420,11 +765,14 @@ final class _GatedStream implements DuplexStream {
   void cancelRead() => _inner.cancelRead();
 
   @override
-  Future<void> finish() => _owner._write.run(() async {
+  Future<void> finish() async {
     _owner._throwIfNotWritable();
-    await _inner.finish();
-    _owner._ended = true;
-  });
+    await _owner._write.run(() async {
+      _owner._throwIfNotWritable();
+      await _inner.finish();
+      _owner._ended = true;
+    });
+  }
 
   @override
   Future<void> reset(StreamResetCode code) => _owner._resetFromHandler(code);
@@ -432,38 +780,48 @@ final class _GatedStream implements DuplexStream {
 
 final class _CallMutex {
   Future<void> _tail = Future<void>.value();
+  int _pending = 0;
 
   Future<T> run<T>(Future<T> Function() body) {
     final queued = _enqueue();
     return queued.previous.then((_) => body()).whenComplete(queued.release);
   }
 
-  /// Waits until this caller owns the gate, or [until] or [sessionEnded] completes.
-  Future<_Acquire> acquire({
-    required Future<void> until,
-    required Future<void> sessionEnded,
-  }) async {
+  /// Waits until this caller owns the gate, or [until] completes.
+  Future<_Acquire> acquire({required Future<void> until}) async {
+    if (_pending == 0) {
+      return _Held(_enqueue().release);
+    }
     final queued = _enqueue();
-    final winner = await Future.any<Object?>([
-      sessionEnded.then<Object?>((_) => const _SessionMark()),
-      until.then<Object?>((_) => const _BoundMark()),
-      queued.previous.then<Object?>((_) => const _HeldMark()),
-    ]);
+    final Object? winner;
+    try {
+      winner = await Future.any<Object?>([
+        until.then<Object?>((_) => const _BoundMark()),
+        queued.previous.then<Object?>((_) => const _HeldMark()),
+      ]);
+    } on Object {
+      unawaited(queued.previous.whenComplete(queued.release));
+      rethrow;
+    }
     if (winner is _HeldMark) {
       return _Held(queued.release);
     }
     unawaited(queued.previous.whenComplete(queued.release));
-    if (winner is _SessionMark) {
-      return const _SessionEnded();
-    }
     return const _BoundExpired();
   }
 
   _Queued _enqueue() {
+    _pending++;
     final previous = _tail;
     final gate = Completer<void>();
     _tail = gate.future;
+    var released = false;
     return _Queued(previous, () {
+      if (released) {
+        return;
+      }
+      released = true;
+      _pending--;
       if (!gate.isCompleted) {
         gate.complete();
       }
@@ -492,11 +850,9 @@ final class _BoundExpired extends _Acquire {
   const _BoundExpired();
 }
 
-final class _SessionEnded extends _Acquire {
-  const _SessionEnded();
-}
-
 enum _WaitKind { done, bound, session }
+
+enum _StopCause { none, deadline, cancelled, session, caller }
 
 final class _HeldMark {
   const _HeldMark();

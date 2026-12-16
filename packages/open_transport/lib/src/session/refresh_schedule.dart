@@ -1,3 +1,5 @@
+import 'session_limits.dart';
+
 /// The client refresh schedule of OT-SES-258:
 /// `max(L / 2, min(0.8 L, L - refreshBeforeExpiration))`.
 abstract final class RefreshSchedule {
@@ -7,9 +9,11 @@ abstract final class RefreshSchedule {
   /// shifts have 32 bits), which cannot matter: `ensureExactIntegers()` refuses before a lifetime is read.
   static const int maxMicroseconds = (1 << 59) - 1;
 
-  /// Whether [microseconds] is a lifetime the schedule can take (OT-SES-111, OT-SES-258).
+  /// Whether [microseconds] is an `expiresIn` a reader accepts: greater than zero and at most the 24 hours of OT-SES-111. The
+  /// schedule of OT-SES-258 takes every such lifetime ([delay] takes up to [maxMicroseconds]).
   static bool canSchedule(int microseconds) =>
-      microseconds > 0 && microseconds <= maxMicroseconds;
+      microseconds > 0 &&
+      microseconds <= SessionLimits.expiresInCeilingMicroseconds;
 
   /// The delay from the moment the client read a lifetime [lifetime].
   static Duration delay(Duration lifetime, Duration refreshBeforeExpiration) {
