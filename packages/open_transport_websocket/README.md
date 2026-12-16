@@ -49,7 +49,10 @@ extension. A 101 that names no protocol token, or one the client did not offer, 
 The control stream is id 0. An operation stream takes the next id (1, 2, ...) at its first write, so the
 `OPEN` frames go out in id order (OT-SES-901). A direction ends with its terminal frame, `END` or `PROBLEM`;
 `finish` sends nothing (OT-SES-910). `reset` sends `RESET` and discards the frames of that id until the
-answer comes. A peer `RESET` is answered with `RESET` `cancel` (OT-SES-920).
+answer or the peer's terminal frame comes. A peer `RESET` is answered with `RESET` `cancel` (OT-SES-920). At
+most 1,024 reset stream ids may wait for an answer at once (a fixed cap, no option): the stream and its buffers
+are released on reset, and a `RESET` that would make the 1,025th is not sent; the session closes `overloaded`
+instead (OT-SES-923).
 
 The receive buffers are capped (OT-SES-930). A stream may hold at most the message limit (4 MiB) and is reset
 `overloaded` past it. The control stream may hold at most 16 KiB, and the whole session at most 16 MiB
@@ -61,7 +64,7 @@ The server pings at least every 15 s. The client answers pings with pongs and se
 most one pong waits for the transport: pings that arrive meanwhile are answered once, with the payload of the
 most recent (RFC 6455 section 5.5.3), so a peer that floods pings and stops reading holds one pong. Anything
 received counts as activity: a message, a ping or a pong. A session that has received nothing for 30 s closes
-the connection with a close frame that carries no status code, and reports `going-away`. The `clock` argument times that silence, so a test can advance it.
+the connection with a close frame that carries no status code, and reports `going-away`. The `clock` argument times that silence, so a test can advance it. On the VM, `clock` also times the fixed 2 s close bound, and unstarted queued frames and pongs behind an in-flight write are abandoned once closing begins (OT-SES-942).
 
 A session close sends 1000 `done`, or 4001 to 4009 with the code's name as the reason (section 4.7). A peer
 close is mapped onto a session close code:
@@ -105,3 +108,13 @@ session that stays idle for 35 s with only pings crossing, an anonymous session 
 deadline with no `REFRESHED` and no `PROBLEM` (OT-SES-261). Without `OPENTRANSPORT_NET` it skips and names the
 command. With the variable set, a missing `dotnet`, a bad checkout or a failed build fails the test. A run that
 skipped them is not a pass for this package; CI runs only `dart test -x live`.
+
+## Conformance: a client, not a server
+
+The scenarios of `conformance/scenarios/websocket.json` whose subject is a client, or both sides of a connection, are walked by the
+tests of this package (`websocket_duplex_test.dart`, `websocket_reset_cap_test.dart`, `io_port_test.dart`). The 22 whose subject is
+a **server** are judged by no code of this repository: this package opens streams and accepts none, and serves no session. Per owner
+decision Q5 on 2026-12-17, confirmed 2026-12-18 (issue 128): "Option 2: client only" — the Dart WebSocket binding is client-only
+for `beta.1`, and the server half and its 22 server-subject scenarios are deferred to `next-version`. `websocket_scenarios_test.dart`
+classifies every scenario of the spec, and a server scenario that the spec adds fails it until the owner decides. Issue 128 stays
+open (labeled `next-version`) as the record, and `beta.1` may ship with it open because the owner decided it.

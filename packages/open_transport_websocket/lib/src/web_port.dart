@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:js_interop';
 import 'dart:typed_data';
 
+import 'package:open_transport/session.dart';
 import 'package:web/web.dart' as web;
 
 import 'browser_port.dart';
@@ -14,12 +15,14 @@ import 'websocket_port.dart';
 /// The page cannot set a header: the browser sends its own `Origin`, which the server judges
 /// (OT-SES-012), and nothing else of ours but the protocol tokens. [timeout] bounds the wait for
 /// `open`. A refused upgrade is hidden from a page (the browser reports `error` and a close with 1006),
-/// so every failure throws [WebSocketConnectException] with no status.
+/// so every failure throws [WebSocketConnectException] with no status. [clock] is accepted for
+/// parity with the VM port; the browser owns the close handshake.
 Future<(WebSocketPort, String?)> openWebSocket(
   Uri url,
   List<String> protocols,
-  Duration timeout,
-) async {
+  Duration timeout, {
+  SessionClock clock = const SystemSessionClock(),
+}) async {
   final socket = _JsSocket(
     web.WebSocket(url.toString(), [for (final p in protocols) p.toJS].toJS),
   );

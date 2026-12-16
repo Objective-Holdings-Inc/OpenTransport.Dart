@@ -53,6 +53,13 @@ final class _WebSocketDuplex implements DuplexSession, LostConnection {
 
   /// Every stream that is not over, with an id or still without one.
   final Set<_MuxStream> _live = {};
+
+  /// The ids of the streams this side sent a `RESET` for and has not read the answer to (OT-SES-923): the number alone, no stream
+  /// and no buffer. At most [_maxAwaitingAnswer].
+  final Set<int> _awaitingAnswer = {};
+
+  /// The most ids that wait for the answer to a `RESET`, for a server and a client alike: fixed, no option (OT-SES-923).
+  static const int _maxAwaitingAnswer = 1024;
   final Completer<void> _closed = Completer<void>();
   late final _MuxStream _control;
   SessionTimer? _silenceTimer;
@@ -248,6 +255,15 @@ final class _WebSocketDuplex implements DuplexSession, LostConnection {
       // A server-to-client frame above the message limit resets its operation stream `too-large`
       // (section 12); on the control stream or an unknown id it is a protocol violation.
       final id = SessionVarint.tryRead(bytes, 0);
+      if (id.reason == FrameReason.none && _awaitingAnswer.contains(id.value)) {
+        // A frame of an id that this side reset is discarded, whatever its size, until the answer or the peer's terminal frame
+        // (OT-SES-920): a terminal frame that is too large is the terminal frame all the same, and frees the id.
+        if (id.nextOffset < bytes.length &&
+            _MuxStream._isTerminal(bytes[id.nextOffset])) {
+          _awaitingAnswer.remove(id.value);
+        }
+        return;
+      }
       final stream = id.reason == FrameReason.none ? _streams[id.value] : null;
       if (stream != null && !stream._isControl) {
         unawaited(stream._refuse(StreamResetCode.tooLarge));
@@ -256,6 +272,15 @@ final class _WebSocketDuplex implements DuplexSession, LostConnection {
     }
     if (read.reason != FrameReason.none || frame == null) {
       unawaited(close(SessionCloseCode.protocolViolation));
+      return;
+    }
+    if (_awaitingAnswer.contains(read.streamId)) {
+      // OT-SES-920: a side that sent a `RESET` discards the frames of that id until it reads the answer or the peer's terminal
+      // frame of the direction it reset, and then forgets the id.
+      if (frame.type == FrameType.reset ||
+          _MuxStream._isTerminal(frame.type.wire)) {
+        _awaitingAnswer.remove(read.streamId);
+      }
       return;
     }
     final stream = _streams[read.streamId];
@@ -292,6 +317,7 @@ final class _WebSocketDuplex implements DuplexSession, LostConnection {
     }
     _live.clear();
     _streams.clear();
+    _awaitingAnswer.clear();
     if (!_closed.isCompleted) {
       _closed.complete();
     }
@@ -432,7 +458,6 @@ final class _MuxStream implements DuplexStream {
       return;
     }
     final id = _id;
-    final over = _localEnded && _peerEnded;
     _resetSent = true;
     _localEnded = true;
     if (id == null) {
@@ -440,12 +465,24 @@ final class _MuxStream implements DuplexStream {
       _duplex._live.remove(this);
       return;
     }
-    if (over || _duplex._closeCode != null || _duplex._lost) {
+    if (_duplex._closeCode != null || _duplex._lost) {
       return;
     }
-    if (_peerEnded) {
-      // The peer's direction has ended, so no answer is owed (OT-SES-920).
+    // A stream that is over (both directions ended) is reset all the same when the caller or the binding refuses a frame: the
+    // RESET waits for nothing and holds no id (OT-SES-920, OT-SES-923), and the peer drops it (OT-SES-922).
+    if (!_isControl) {
+      // The stream is released and its id is kept, only when the RESET waits for an answer (OT-SES-923): not when the peer's
+      // direction has ended (OT-SES-920). At most 1,024 ids wait; the RESET that would make the 1,025th is not sent, the
+      // session closes `overloaded` instead.
       _duplex._forget(id);
+      if (!_peerEnded) {
+        if (_duplex._awaitingAnswer.length >=
+            _WebSocketDuplex._maxAwaitingAnswer) {
+          await _duplex.close(SessionCloseCode.overloaded);
+          return;
+        }
+        _duplex._awaitingAnswer.add(id);
+      }
     }
     await _duplex._sendOwn(id, FrameBytes.encode(SessionFrame.reset(code)));
   }

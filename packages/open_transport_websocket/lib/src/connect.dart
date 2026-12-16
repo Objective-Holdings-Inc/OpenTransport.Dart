@@ -23,7 +23,8 @@ import 'websocket_duplex.dart';
 ///
 /// The client answers every ping with a pong and sends no ping itself (OT-SES-940). A session that
 /// receives nothing, not even a ping, for 30 s closes the connection with a close frame that carries no
-/// status code, and reports `going-away`. [clock] times that silence.
+/// status code, and reports `going-away`. [clock] times that silence and, on the VM, the 2 s close
+/// bound (OT-SES-942).
 ///
 /// On the VM the upgrade runs over `dart:io`. In a page it is the browser `WebSocket` (issue 66): the
 /// browser sends its own `Origin` and no other header of ours, answers pings itself and hides them, so
@@ -48,6 +49,7 @@ Future<DuplexSession> connectWebSocketSession({
     checked,
     offered,
     connectTimeout,
+    clock: clock,
   );
   final answer = SessionConnect.tryAcceptAnswer(offered, answered);
   if (!answer.accepted) {

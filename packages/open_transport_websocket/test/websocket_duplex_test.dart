@@ -356,6 +356,29 @@ void main() {
     });
   });
 
+  group('ws-stream-ids (OT-SES-900, OT-SES-901, OT-SES-910)', () {
+    test('ws-stream-ids: operation streams take the ids 1, 2 in the order the client opens them, and their frames interleave', () async {
+      await _handshake(port, duplex);
+      final first = await duplex.openStream();
+      final second = await duplex.openStream();
+      await first.write(_openBytes());
+      await second.write(_openBytes());
+      expect((await port.next()).streamId, 1);
+      expect((await port.next()).streamId, 2);
+      // The answers interleave: the end of the second call comes first.
+      port
+        ..deliverFrame(2, _frame(FrameType.message, _desk))
+        ..deliverFrame(1, _frame(FrameType.message, _desk))
+        ..deliverFrame(2, SessionFrame.end)
+        ..deliverFrame(1, SessionFrame.end);
+      expect((await _read(second)).type, FrameType.message);
+      expect((await _read(second)).type, FrameType.end);
+      expect((await _read(first)).type, FrameType.message);
+      expect((await _read(first)).type, FrameType.end);
+      expect(duplex.closeCode, isNull);
+    });
+  });
+
   group('OT-SES-910, OT-SES-920: ends and resets of one id', () {
     /// Opens stream 1 and takes its OPEN off the wire.
     Future<DuplexStream> opened() async {
