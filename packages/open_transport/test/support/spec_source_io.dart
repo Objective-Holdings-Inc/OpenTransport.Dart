@@ -20,6 +20,7 @@ final class _DirectorySpecSource implements SpecSource {
     final folder = switch (name) {
       'slots.json' => 'spec',
       'objects.catalog.json' => 'conformance/catalog',
+      'message-values.json' => 'conformance/session',
       _ => 'vectors',
     };
     return File('${_root.path}/$folder/$name').readAsString();

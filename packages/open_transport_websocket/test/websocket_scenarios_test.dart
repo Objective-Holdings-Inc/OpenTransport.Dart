@@ -19,7 +19,7 @@ const Map<String, String> _walked = {
   'ws-reset-stragglers': 'websocket_duplex_test.dart: after a local RESET the id is discarded until the answer, then it is over',
   'ws-reset-for-an-id-never-opened-closes-the-client': 'websocket_duplex_test.dart: a RESET for an id that was never opened closes the session protocol-violation',
   'ws-client-reset-awaiting-answer-cap-closes-overloaded': 'websocket_reset_cap_test.dart: OT-SES-923: ids that wait for the answer to a RESET',
-  'ws-client-reset-after-the-terminal-frame-holds-no-id': 'websocket_reset_cap_test.dart: OT-SES-923: a stream that is over is reset all the same, the RESET holds no id',
+  'ws-client-reset-after-the-terminal-frame-of-an-open-record-holds-no-id': 'websocket_reset_cap_test.dart: OT-SES-923: a reset after the peer\'s terminal frame waits for nothing',
   'ws-close-answered-while-a-frame-write-is-held': 'io_port_test.dart: ws-close-answered-while-a-frame-write-is-held (OT-SES-942, OT-SES-241)',
 };
 

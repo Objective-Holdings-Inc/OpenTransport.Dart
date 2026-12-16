@@ -45,7 +45,8 @@ abstract interface class DuplexStream {
   StreamResetCode? get peerReset;
 
   /// The code with which this binding reset the stream after it refused a frame itself (too large, held past a limit, a
-  /// stream that ends in the middle of a frame, a frame after the peer's `END`). Never the peer's reset and never a reset
+  /// stream that ends in the middle of a frame, a frame after the peer's `END`), or the code that tells why a read ended because the
+  /// session is closing under a refusal (a server that refuses a message over its budget: `overloaded`). Never the peer's reset and never a reset
   /// that the caller of [reset] asked for. A reader whose read ended null learns from it why: `SessionFrames.read` reports
   /// it as a refusal. Null for a stream that is not refused, and for a stream that never refuses a frame (the in-memory
   /// stream).

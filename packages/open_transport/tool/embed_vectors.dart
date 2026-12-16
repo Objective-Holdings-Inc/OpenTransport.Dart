@@ -24,6 +24,7 @@ const List<String> specFiles = [
   'vectors/wire.json',
   'vectors/objects.json',
   'conformance/catalog/objects.catalog.json',
+  'conformance/session/message-values.json',
   'vectors/generator-diagnostics.json',
   'vectors/manifest.json',
   'vectors/session.json',

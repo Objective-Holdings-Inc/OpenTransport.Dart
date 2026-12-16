@@ -95,7 +95,10 @@ final class SessionOptions {
   /// payload plus 64 bytes, from the moment it is queued until the transport has taken it. A session that would pass the
   /// budget closes `overloaded`; so a budget below the charge of one call (its payload plus 64 bytes, so any value below 65)
   /// closes the session at the first `push`: the server does that to itself, and the handshake and the control stream are
-  /// not charged. The queues of all the hubs of the session share it. Only a server uses the option; a
+  /// not charged. The queues of all the hubs of the session share it. It is charged too for every `MESSAGE` a client sends and
+  /// the payload of every `OPEN`: the payload plus 64 bytes for each value in it, counted by the walk of OT-SES-354 from the
+  /// bytes, before the value is decoded (OT-SES-353); a message whose charge does not fit closes the session `overloaded` with no
+  /// `PROBLEM`, and the charge is returned as soon as the message is handed to the handler or refused. Only a server uses the option; a
   /// client holds 16 MiB (the WebSocket client charges every frame it holds its payload plus 64 bytes).
   final int sessionBufferBytes;
 

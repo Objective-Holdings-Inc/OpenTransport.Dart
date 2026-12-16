@@ -14,6 +14,7 @@ import 'frame_codec.dart';
 import 'frame_reason.dart';
 import 'frame_type.dart';
 import 'hello.dart';
+import 'message_walk.dart';
 import 'operation_descriptor.dart';
 import 'operation_handler.dart';
 import 'problem.dart';
@@ -28,6 +29,7 @@ import 'session_frame.dart';
 import 'session_limits.dart';
 import 'session_options.dart';
 import 'session_principal.dart';
+import 'session_transport_kind.dart';
 import 'stream_reset_code.dart';
 
 /// The server side of spec/session.md over an abstract duplex session: handshake, refresh in the
@@ -491,6 +493,24 @@ final class SessionServer {
     if (closeError != null) {
       Error.throwWithStackTrace(closeError, closeStack!);
     }
+  }
+
+  /// OT-SES-353: charges the payload of a `MESSAGE` of a client that is about to be handed to a handler, from its bytes, by the
+  /// walk of OT-SES-354, before any value is decoded or judged. Returns false when the charge does not fit the budget of the
+  /// session: the session closes `overloaded`, with no `PROBLEM`, and the message is not handed over. A message that fits is
+  /// handed to the handler at once, so its charge is returned in the same step.
+  bool _chargeMessage(Uint8List payload) {
+    final charge = MessageWalk.charge(
+      _transport.codec,
+      payload,
+      _buffer.available,
+    );
+    if (!_buffer.tryHold(charge)) {
+      unawaited(_close(SessionCloseCode.overloaded));
+      return false;
+    }
+    _buffer.release(charge);
+    return true;
   }
 
   Future<void> _handshake() async {
@@ -998,11 +1018,28 @@ final class SessionServer {
         await stream.reset(StreamResetCode.frameError);
         return;
       }
-      final open = ProtocolCodec.readOpen(
+      // OT-SES-353: the payload of an `OPEN` is charged from its bytes, by the walk of OT-SES-354, before the value is decoded and
+      // judged; a charge that does not fit closes the session `overloaded` with no `PROBLEM`. It is released once the value is
+      // judged (refused, or handed over to the call), before any `PROBLEM` is queued.
+      final charge = MessageWalk.charge(
         _transport.codec,
         frame.payload,
-        _catalog,
+        _buffer.available,
       );
+      if (!_buffer.tryHold(charge)) {
+        await _close(SessionCloseCode.overloaded);
+        return;
+      }
+      final OpenRead open;
+      try {
+        open = ProtocolCodec.readOpen(
+          _transport.codec,
+          frame.payload,
+          _catalog,
+        );
+      } finally {
+        _buffer.release(charge);
+      }
       if (open.isPush) {
         await _writeStreamProblem(stream, ProblemCodes.notAllowed);
         return;
@@ -1066,12 +1103,18 @@ final class SessionServer {
           return;
         }
       }
+      final charged = _ChargedStream(
+        stream,
+        _transport.transport,
+        _chargeMessage,
+      );
       late final OperationCall call;
       call = OperationCall(
         operation: descriptor,
         open: open.value!,
         principal: principal,
-        stream: stream,
+        // The handler reads the stream through the charge of OT-SES-353: a `MESSAGE` is charged before it is handed over.
+        stream: charged,
         codec: _transport.codec,
         transport: _transport.transport,
         clock: _options.clock,
@@ -1087,6 +1130,7 @@ final class SessionServer {
           call.cancel();
         },
       );
+      charged.onRefused = call.cancel;
       live = _LiveStream(descriptor, call);
       _live.add(live);
       // OT-SES-501: a reset by the client stops the call, at any time; a channel stops taking calls.
@@ -1670,6 +1714,9 @@ final class _SessionBuffer {
   final int limit;
   int _held = 0;
 
+  /// The bytes that can still be charged.
+  int get available => limit - _held;
+
   /// Charges [bytes] when they fit under [limit]; false, and nothing charged, when they do not.
   bool tryHold(int bytes) {
     if (_held + bytes > limit) {
@@ -1689,6 +1736,80 @@ final class _SessionBuffer {
     }
     _held -= bytes;
   }
+}
+
+/// The stream of a call as its handler reads it: a `MESSAGE` of the client is charged to the budget of the session before it is
+/// handed over (OT-SES-353). A message whose charge does not fit is not handed over: the read returns null, and the stream
+/// reports the refusal `overloaded` (a binding's own refusal of a frame, never a clean end of the client's direction), so a handler
+/// does not answer a `missing-end`; the session closes with no `PROBLEM`, and the call is cancelled, so that nothing more is written.
+final class _ChargedStream implements DuplexStream {
+  _ChargedStream(this._inner, this._transport, this._charge);
+
+  final DuplexStream _inner;
+  final SessionTransportKind _transport;
+  final bool Function(Uint8List payload) _charge;
+  StreamResetCode? _refused;
+
+  /// Runs when a charge does not fit: the call is cancelled. Set once the call exists.
+  void Function()? onRefused;
+
+  @override
+  Future<Uint8List?> read() async {
+    if (_refused != null) {
+      // The refusal sticks: nothing more is handed to a call whose session is closing, whatever would still fit.
+      return null;
+    }
+    final raw = await _inner.read();
+    if (_refused != null) {
+      return null;
+    }
+    if (raw == null || raw.isEmpty || raw[0] != FrameType.message.wire) {
+      return raw;
+    }
+    final decoded = FrameCodec.tryRead(
+      raw,
+      _transport,
+      SessionLimits.messagePayload,
+    );
+    final frame = decoded.frame;
+    if (decoded.reason != FrameReason.none ||
+        frame == null ||
+        decoded.consumed != raw.length) {
+      // A frame the codec refuses is the transport's to refuse: it is no message to charge.
+      return raw;
+    }
+    if (_charge(frame.payload)) {
+      return raw;
+    }
+    _refused = StreamResetCode.overloaded;
+    onRefused?.call();
+    return null;
+  }
+
+  @override
+  Future<void> write(
+    Uint8List frame, {
+    bool terminal = false,
+    Future<void>? abandon,
+  }) => _inner.write(frame, terminal: terminal, abandon: abandon);
+
+  @override
+  void cancelRead() => _inner.cancelRead();
+
+  @override
+  Future<void> finish() => _inner.finish();
+
+  @override
+  Future<void> reset(StreamResetCode code) => _inner.reset(code);
+
+  @override
+  StreamResetCode? get peerReset => _inner.peerReset;
+
+  @override
+  StreamResetCode? get refusal => _refused ?? _inner.refusal;
+
+  @override
+  Future<StreamResetCode> get whenPeerReset => _inner.whenPeerReset;
 }
 
 final class _LiveStream {

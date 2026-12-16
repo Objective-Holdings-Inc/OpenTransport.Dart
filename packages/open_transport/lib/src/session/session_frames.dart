@@ -14,7 +14,8 @@ final class SessionFrameRead {
   /// The frame when the read succeeded.
   final SessionFrame? frame;
 
-  /// Whether the bytes were refused, by the codec or by the binding of the stream; the stream was already reset.
+  /// Whether the bytes were refused, by the codec or by the binding of the stream. The stream was reset, or its session is closing
+  /// (a server that refuses a message whose charge does not fit the budget closes the session `overloaded`, OT-SES-353).
   final bool refused;
 
   /// The peer's reset code when the peer reset the stream.
