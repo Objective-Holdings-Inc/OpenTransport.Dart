@@ -220,6 +220,36 @@ void main() {
     harness.handler.holds['v1/boards/open/{id}']!.complete();
   });
 
+  test('refresh-demotes-keeps-null-roles-stream: demote ends the member channel and keeps Feed', () async {
+    final harness = SessionHarness.startReady();
+    addTearDown(harness.dispose);
+    await harness.handshake();
+    harness.handler.holds['v1/items/client'] = Completer<void>();
+    harness.handler.holds['v1/public/feed'] = Completer<void>();
+    final items = await harness.openOperation('v1/items/client');
+    await harness.writeEnd(items);
+    await harness.handler.entered.future.timeout(const Duration(seconds: 2));
+    final feed = await harness.openOperation('v1/public/feed');
+    await harness.writeEnd(feed);
+    await pump();
+    await pump();
+    final feedRead = harness.readStream(feed);
+    var feedEnded = false;
+    unawaited(feedRead.then((_) => feedEnded = true));
+    harness.time.advance(const Duration(seconds: 150));
+    await harness.writeRefresh('member-demoted');
+    expect((await harness.readControl())?.type, FrameType.refreshed);
+    final problem = await harness.readStream(items);
+    expect(problem?.type, FrameType.problem);
+    final body = harness.readProblem(problem!);
+    expect(body.status, 403);
+    expect(body.title, 'forbidden');
+    await pump();
+    expect(feedEnded, isFalse);
+    harness.handler.holds['v1/public/feed']!.complete();
+    expect((await feedRead)?.type, FrameType.end);
+  });
+
   test('OT-SES-253 promote applies to later calls', () async {
     final harness = SessionHarness.startReady();
     addTearDown(harness.dispose);

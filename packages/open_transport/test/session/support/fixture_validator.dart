@@ -98,6 +98,14 @@ final class FixtureValidator implements CredentialValidator {
           now,
           now.add(const Duration(seconds: 300)),
         );
+      case 'outsider':
+        return _member(
+          's3',
+          issuer,
+          const [],
+          now,
+          now.add(const Duration(seconds: 300)),
+        );
       case 'member-old-iat':
         return _member(
           's1',

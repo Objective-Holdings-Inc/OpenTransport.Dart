@@ -3,19 +3,33 @@ import 'parameter_slot.dart';
 
 /// One operation or client channel of the session's service, as the catalog describes it.
 final class OperationDescriptor {
-  /// Builds a descriptor. [roles] empty means no role gate (OT-SES-312).
+  /// Builds a descriptor.
   ///
-  /// [parameters] and [roles] are copied.
+  /// [roles] is the effective `security.roles`: `null` means anonymous (no authentication or role
+  /// gate; never a client channel or a `push`, OT-CAT-120), empty means fail-closed deny-all, and
+  /// non-empty requires an authenticated principal holding at least one listed role (OT-SES-312,
+  /// OT-SES-316). [parameters] and [roles] are copied.
   OperationDescriptor({
     required this.key,
     required this.shape,
     required List<ParameterSlot> parameters,
-    required List<String> roles,
+    required List<String>? roles,
     this.hubKey,
   }) : parameters = List<ParameterSlot>.unmodifiable(
          List<ParameterSlot>.of(parameters),
        ),
-       roles = List<String>.unmodifiable(List<String>.of(roles));
+       roles = roles == null
+           ? null
+           : List<String>.unmodifiable(List<String>.of(roles)) {
+    if (roles == null &&
+        (shape == CallShape.clientChannel || shape == CallShape.push)) {
+      throw ArgumentError.value(
+        roles,
+        'roles',
+        'A client channel and a push are never anonymous (OT-CAT-120).',
+      );
+    }
+  }
 
   /// The composed path.
   final String key;
@@ -26,8 +40,8 @@ final class OperationDescriptor {
   /// The parameters in catalog order.
   final List<ParameterSlot> parameters;
 
-  /// The effective roles; empty means no role gate.
-  final List<String> roles;
+  /// The effective roles; `null` means anonymous and empty means deny-all (OT-SES-312, OT-SES-316).
+  final List<String>? roles;
 
   /// The hub path of a `push` operation and of a client channel: the key of the hub's client channel without `/client`
   /// (OT-SES-610). Null for every other operation.

@@ -100,7 +100,6 @@ const Set<String> implemented = {
   'mount-required',
   'anonymous-on-push',
   'anonymous-on-record',
-  'anonymous-with-roles',
   'reserved-parameter-name',
   'nullable-operation-type',
   'problems-order',
@@ -260,7 +259,7 @@ void main() {
             when id.startsWith('anonymous-'))
           raw as Map<String, Object?>,
     ];
-    expect(anonymous, hasLength(18));
+    expect(anonymous, hasLength(11));
     final problems = <String>[];
     for (final c in anonymous) {
       final expected = {
@@ -294,6 +293,7 @@ void main() {
           if (op.anonymous) '${service.id}/${op.name}',
     };
     expect(marked, {
+      'members/Health',
       'members/Hello',
       'public/Chat',
       'public/Upload',
@@ -303,9 +303,31 @@ void main() {
     });
   });
 
+  test('anonymous.catalog.json: security is stored as written, not as effective roles (OT-CAT-100)', () async {
+    final catalog = readCatalog(await readSpecFile('anonymous.catalog.json'));
+    final members = catalog.services.firstWhere((s) => s.id == 'members');
+    expect(members.security?.roles, ['User']);
+    final health = members.operations.singleWhere((o) => o.name == 'Health');
+    expect(health.security?.roles, isNull);
+    expect(health.anonymous, isTrue);
+    final account = members.hubs.firstWhere((h) => h.id == 'account');
+    expect(account.security, isNull);
+    final settings = account.operations.singleWhere(
+      (o) => o.name == 'Settings',
+    );
+    expect(settings.security?.roles, ['Admin', 'User']);
+    final welcome = members.hubs.firstWhere((h) => h.id == 'welcome');
+    expect(welcome.security?.roles, isEmpty);
+    final whoami = welcome.operations.singleWhere((o) => o.name == 'Whoami');
+    expect(whoami.security, isNull);
+    expect(whoami.anonymous, isFalse);
+    final public = catalog.services.firstWhere((s) => s.id == 'public');
+    expect(public.security, isNull);
+  });
+
   // catalog.md section 5: `security` is an object, so a present `security` that is not one is `schema` at its pointer (a
-  // null is not the same as absent). With a malformed hub `security` the hub's operations are not judged against the
-  // service's roles: the one fault gives the one finding, not an `anonymous-with-roles` next to it.
+  // null is not the same as absent). With a malformed hub `security` the hub's operations are not judged against a
+  // parent: the one fault gives the one finding.
   for (final (:name, :malformed) in [
     (name: 'null', malformed: null),
     (name: 'a string', malformed: 'roles'),
@@ -318,8 +340,7 @@ void main() {
           final catalog = parseLosslessJson(
             await readSpecFile('anonymous.catalog.json'),
           ) as Map<String, Object?>;
-          // The `public` service has no roles and one hub with anonymous operations; give it roles so that a hub
-          // that falls back to them would also report `anonymous-with-roles`.
+          // The `public` service omits security (deny-all) and one hub with anonymous operations.
           final service =
               (catalog['services']! as List<Object?>)[1]!
                   as Map<String, Object?>;
@@ -463,7 +484,8 @@ void main() {
       test('every key and array item of $fixture', () async {
         final text = await readSpecFile(fixture);
         // The places a null can stand: each key of an object and each item of an array, except a `clientDefault` of
-        // a member whose type is `nullable<...>`, which is null by rule (OT-CAT-110).
+        // a member whose type is `nullable<...>`, which is null by rule (OT-CAT-110), and an operation's
+        // `security.roles`, which is the anonymous marker (OT-CAT-120).
         final targets = <List<Object>>[];
         void walk(Object? node, List<Object> path) {
           if (node is Map<String, Object?>) {
@@ -471,7 +493,12 @@ void main() {
               final nullableDefault =
                   entry.key == 'clientDefault' &&
                   '${node['type']}'.startsWith('nullable<');
-              if (!nullableDefault) {
+              final operationRoles =
+                  entry.key == 'roles' &&
+                  path.length >= 3 &&
+                  path[path.length - 1] == 'security' &&
+                  path[path.length - 3] == 'operations';
+              if (!nullableDefault && !operationRoles) {
                 targets.add([...path, entry.key]);
               }
               walk(entry.value, [...path, entry.key]);
@@ -710,6 +737,60 @@ void main() {
       },
     );
   });
+
+  test(
+    'refusals.json is the C32 catalog (456 cases, named C32 ids present)',
+    () async {
+      final cases =
+          (parseLosslessJson(await readSpecFile('refusals.json'))
+                  as Map<String, Object?>)['cases']!
+              as List<Object?>;
+      final ids = {
+        for (final raw in cases)
+          (raw! as Map<String, Object?>)['id']! as String,
+      };
+      expect(cases, hasLength(456));
+      expect(
+        ids,
+        containsAll({
+          'anonymous-legacy-marker',
+          'security-malformed.hub-roles-null',
+          'security-malformed.operation-null',
+          'security-malformed.operation-roles-false',
+          'security-malformed.operation-roles-number',
+          'security-malformed.operation-roles-object',
+          'security-malformed.operation-roles-string',
+          'security-malformed.operation-roles-with-a-duplicate',
+          'security-malformed.operation-roles-with-null',
+          'invalid-name.operation-role',
+          'roles-order.operation',
+        }),
+      );
+    },
+  );
+
+  test(
+    'pairs.json lists 63 cases and the named C32 drift ids are present',
+    () async {
+      final cases =
+          (parseLosslessJson(await readSpecFile('pairs.json'))
+                  as Map<String, Object?>)['cases']!
+              as List<Object?>;
+      final ids = {
+        for (final raw in cases)
+          (raw! as Map<String, Object?>)['id']! as String,
+      };
+      expect(cases, hasLength(63));
+      expect(
+        ids,
+        containsAll({
+          'drift.anonymous-marker-added',
+          'drift.operation-roles-empty-to-null',
+          'drift.service-omitted-to-empty-roles',
+        }),
+      );
+    },
+  );
 
   test('refusals.json: the findings within the implemented codes are reported exactly', () async {
     // refusals.json holds integers above 2^63, so it is read with the lossless parser too.

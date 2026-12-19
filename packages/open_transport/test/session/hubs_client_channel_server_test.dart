@@ -12,8 +12,8 @@ import 'support/harness.dart';
 
 /// The scenarios of `conformance/scenarios/hubs.json` whose subject is the server and that are about the client
 /// channel (OT-SES-310, 312, 313, 320, 610 to 612), step by step against the session server on both transports. The
-/// operations are those of the desk catalog of the harness: `v1/items/client` (no roles), `v1/alerts/client` (role
-/// `admin`) and no channel for `v1/boards`, which declares no push.
+/// operations are those of the desk catalog of the harness: `v1/items/client` (role `member`), `v1/alerts/client`
+/// (role `admin`), `v1/public/client` (deny-all `[]`) and no channel for `v1/boards`, which declares no push.
 ///
 /// `client-channel-too-slow` and the server half of `client-channel-push-before-ready` (OT-SES-613) are walked in
 /// `client_channel_host_test.dart`: the queue of a hub's calls is the client channel host of the session server.
@@ -148,6 +148,43 @@ void main() {
         expect(problem.status, 403);
         expect(problem.title, 'forbidden');
         expect(stream.peerReset, StreamResetCode.cancel);
+        expect(handler.entries, 0);
+      });
+
+      test('client-channel-empty-roles-forbidden: an authenticated admin is 403 on the public channel (OT-SES-312, 612)', () async {
+        final handler = _ChannelServer();
+        final harness = SessionHarness.startReady(
+          transport: transport,
+          handler: handler,
+        );
+        addTearDown(harness.dispose);
+        await harness.handshake(token: 'admin');
+        final stream = await harness.openOperation('v1/public/client');
+        await harness.writeEnd(stream);
+        final frame = await harness.readStream(stream);
+        expect(frame?.type, FrameType.problem);
+        final problem = harness.readProblem(frame!);
+        expect(problem.status, 403);
+        expect(problem.title, 'forbidden');
+        expect(handler.entries, 0);
+      });
+
+      test('client-channel-empty-roles-unauthenticated: an anonymous session is 401 on the public channel (OT-SES-316)', () async {
+        final handler = _ChannelServer();
+        final harness = SessionHarness.startReady(
+          transport: transport,
+          handler: handler,
+          allowAnonymous: true,
+        );
+        addTearDown(harness.dispose);
+        await harness.handshake(token: null);
+        final stream = await harness.openOperation('v1/public/client');
+        await harness.writeEnd(stream);
+        final frame = await harness.readStream(stream);
+        expect(frame?.type, FrameType.problem);
+        final problem = harness.readProblem(frame!);
+        expect(problem.status, 401);
+        expect(problem.title, 'unauthenticated');
         expect(handler.entries, 0);
       });
 

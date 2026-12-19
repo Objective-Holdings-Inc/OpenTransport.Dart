@@ -43,7 +43,6 @@
         {
           "id": "items",
           "pattern": "items",
-          "security": { "roles": [] },
           "description": "Unary, streaming, duplex and push under one path.",
           "operations": [
             {

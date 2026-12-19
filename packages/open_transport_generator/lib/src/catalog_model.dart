@@ -480,13 +480,16 @@ final class RecordDecl {
   final String patch;
 }
 
-/// The roles allowed to call.
+/// The `security` object as written (`catalog.md` 8.2, OT-CAT-100).
+///
+/// Absent `security` is not this type (`null` on the owner). Present `security` is this object:
+/// [roles] `null` is anonymous (operation only), empty is deny-all, and a non-empty list is any-of.
 final class SecurityDecl {
-  /// Creates a security object.
-  const SecurityDecl({required this.roles});
+  /// Creates a security object as written.
+  const SecurityDecl({this.roles});
 
-  /// The role names.
-  final List<String> roles;
+  /// The `roles` value: `null` is anonymous, `[]` is deny-all, otherwise the listed roles.
+  final List<String>? roles;
 }
 
 /// One operation (`catalog.md` OT-CAT-060 to 064).
@@ -505,7 +508,7 @@ final class OperationDecl {
     required this.summary,
     required this.description,
     required this.obsolete,
-    required this.anonymous,
+    required this.security,
     required this.path,
     required this.composedPath,
   });
@@ -546,9 +549,12 @@ final class OperationDecl {
   /// The obsolescence message, or null.
   final String? obsolete;
 
-  /// Whether the catalog marks the operation anonymous (`security.anonymous`, OT-CAT-120): a session or a REST
-  /// request without a principal can call it. The marker never changes a signature.
-  final bool anonymous;
+  /// The operation's `security` as written, or null when omitted (inherit; OT-CAT-100, OT-CAT-121).
+  final SecurityDecl? security;
+
+  /// Whether the catalog marks the operation anonymous (`security.roles: null`, OT-CAT-120): a session
+  /// or a REST request without a principal can call it. The marker never changes a signature.
+  bool get anonymous => security != null && security!.roles == null;
 
   /// The JSON pointer of the operation.
   final String path;

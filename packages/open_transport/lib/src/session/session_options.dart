@@ -119,10 +119,12 @@ final class SessionOptions {
   final RefreshPolicy refreshPolicy;
 
   /// When true, a null `AUTHENTICATE` token opens an anonymous session (OT-SES-226): no principal,
-  /// the validator is not called, and the session lasts [maximumCredentialLifetime]. Every `OPEN` in
-  /// it is 401 `unauthenticated` (OT-SES-316: catalog format 1.0 has no anonymous operation, open
-  /// point P58), a `REFRESH` closes it `protocol-violation` (OT-SES-250), and it closes
-  /// `auth-expired` at the cap plus [expiryGrace] (OT-SES-225).
+  /// the validator is not called, and the session lasts [maximumCredentialLifetime]. That session
+  /// may call only operations whose effective `security.roles` is `null` (`catalog.md` OT-CAT-120);
+  /// every other `OPEN` (including `roles: []`) is 401 `unauthenticated` (OT-SES-316). This flag
+  /// does not prevent an authenticated session from calling a `roles: null` operation. A `REFRESH`
+  /// closes the anonymous session `protocol-violation` (OT-SES-250), and it closes `auth-expired`
+  /// at the cap plus [expiryGrace] (OT-SES-225).
   ///
   /// Default false: a null token is refused as a bad token, `PROBLEM` 401 then the close
   /// `unauthenticated` (OT-SES-221), and the validator is not called either.

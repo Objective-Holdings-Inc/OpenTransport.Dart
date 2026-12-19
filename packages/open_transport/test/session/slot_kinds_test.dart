@@ -435,7 +435,7 @@ final class _SingleCatalog implements OperationCatalog {
         key: _key,
         shape: CallShape.unary,
         parameters: [ParameterSlot('p', kind)],
-        roles: const [],
+        roles: const ['member'],
       );
 
   final OperationDescriptor _descriptor;

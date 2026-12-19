@@ -286,11 +286,7 @@ final class ServiceRules {
         names: names,
         clientName: '${pascal(service.id)}Client',
       );
-      _checkAnonymous(
-        operation,
-        effectiveRoles: service.security?.roles,
-        inRecordHub: false,
-      );
+      _checkAnonymous(operation, inRecordHub: false);
       operations.add(_operationDecl(operation, servicePattern, null));
     }
     final hubIds = <String, String>{};
@@ -352,11 +348,7 @@ final class ServiceRules {
           names: hubNames,
           clientName: '${pascal(hub.id)}HubClient',
         );
-        _checkAnonymous(
-          operation,
-          effectiveRoles: (hub.security ?? service.security)?.roles,
-          inRecordHub: hub.record != null,
-        );
+        _checkAnonymous(operation, inRecordHub: hub.record != null);
         hubOperations.add(
           _operationDecl(operation, servicePattern, hubPattern),
         );
@@ -450,17 +442,14 @@ final class ServiceRules {
     return _checkTransports(operation, inHub) ? 1 : 0;
   }
 
-  /// The rules of an anonymous operation (OT-CAT-120 and 121). The marker is on the operation alone, so the roles of
-  /// its hub, else of its service, are what OT-CAT-121 judges. Each finding is at the pointer of the marker.
-  void _checkAnonymous(
-    RawOperation operation, {
-    required List<String>? effectiveRoles,
-    required bool inRecordHub,
-  }) {
+  /// The rules of an anonymous operation (`security.roles: null`, OT-CAT-120). `null` overrides any
+  /// parent `security`, so there is no `anonymous-with-roles` refusal (OT-CAT-121). Each finding is
+  /// at `<operation>/security/roles`.
+  void _checkAnonymous(RawOperation operation, {required bool inRecordHub}) {
     if (!operation.anonymous) {
       return;
     }
-    final marker = pointer(pointer(operation.path, 'security'), 'anonymous');
+    final marker = pointer(pointer(operation.path, 'security'), 'roles');
     if (operation.shape == 'push') {
       _add(
         'anonymous-on-push',
@@ -473,13 +462,6 @@ final class ServiceRules {
         'anonymous-on-record',
         marker,
         "'${operation.name}' is an operation of a record hub: the read and write checks of a record judge the principal of the session, which an anonymous caller has none of (OT-CAT-120)",
-      );
-    }
-    if (effectiveRoles != null && effectiveRoles.isNotEmpty) {
-      _add(
-        'anonymous-with-roles',
-        marker,
-        "'${operation.name}' is anonymous and its effective roles are ${effectiveRoles.join(', ')}: an anonymous caller holds no role, so nobody could call it (OT-CAT-121)",
       );
     }
   }
@@ -940,7 +922,7 @@ final class ServiceRules {
       summary: operation.summary,
       description: operation.description,
       obsolete: operation.obsolete,
-      anonymous: operation.anonymous,
+      security: operation.security,
       path: operation.path,
       composedPath: joinPath([servicePattern, hubPattern, operation.pattern]),
     );
@@ -1060,7 +1042,7 @@ final class RawOperation {
     required this.summary,
     required this.description,
     required this.obsolete,
-    required this.anonymous,
+    required this.security,
     required this.path,
   });
 
@@ -1100,8 +1082,11 @@ final class RawOperation {
   /// The obsolescence message, or null.
   final String? obsolete;
 
-  /// Whether the operation carries `security: { "anonymous": true }` (OT-CAT-120).
-  final bool anonymous;
+  /// The operation's `security` as written, or null when omitted (OT-CAT-100, OT-CAT-121).
+  final SecurityDecl? security;
+
+  /// Whether the operation carries `security: { "roles": null }` (OT-CAT-120).
+  bool get anonymous => security != null && security!.roles == null;
 
   /// The JSON pointer of the operation.
   final String path;

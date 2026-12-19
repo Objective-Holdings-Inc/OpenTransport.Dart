@@ -49,6 +49,13 @@ final class ItemsHubClient {
     return _readUnary(session, stream, _readItem);
   }
 
+  Future<String> audit() async {
+    final stream = await session.openCall(const Open('v1/items/audit', []));
+    await stream.write(FrameBytes.encode(SessionFrame.end));
+    await stream.finish();
+    return _readUnary(session, stream, _readString);
+  }
+
   Future<ChatCall> chat(UuidValue id) async {
     final stream = await session.openCall(
       Open('v1/items/chat/{id}', [OpenParameter('id', UuidSlotValue(id))]),
@@ -394,6 +401,17 @@ Tick _readTick(SessionCodecKind codec, Uint8List bytes) {
     case SessionCodecKind.messagePack:
       return TickCodec.readMessagePack(MessagePackReader(bytes)) ??
           (throw StateError('Tick did not decode'));
+  }
+}
+
+String _readString(SessionCodecKind codec, Uint8List bytes) {
+  switch (codec) {
+    case SessionCodecKind.json:
+      return JsonReader(bytes).readString() ??
+          (throw StateError('string did not decode'));
+    case SessionCodecKind.messagePack:
+      return MessagePackReader(bytes).readString() ??
+          (throw StateError('string did not decode'));
   }
 }
 

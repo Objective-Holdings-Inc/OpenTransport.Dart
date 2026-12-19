@@ -136,6 +136,60 @@ void main() {
     expect(body.title, 'forbidden');
   });
 
+  test('empty-roles-denies-all: an authenticated admin is 403 on a deny-all operation', () async {
+    final harness = SessionHarness.startReady();
+    addTearDown(harness.dispose);
+    await harness.handshake(token: 'admin');
+    final stream = await harness.openOperation('v1/public/locked');
+    final body = harness.readProblem((await harness.readStream(stream))!);
+    expect(body.status, 403);
+    expect(body.title, 'forbidden');
+    expect(harness.handler.entered.isCompleted, isFalse);
+  });
+
+  test('empty-roles-unauthenticated: an anonymous session is 401 on deny-all before OT-SES-312', () async {
+    final harness = SessionHarness.startReady(allowAnonymous: true);
+    addTearDown(harness.dispose);
+    await harness.handshake(token: null);
+    final stream = await harness.openOperation('v1/public/locked');
+    await harness.writeEnd(stream);
+    final body = harness.readProblem((await harness.readStream(stream))!);
+    expect(body.status, 401);
+    expect(body.title, 'unauthenticated');
+    expect(harness.handler.entered.isCompleted, isFalse);
+  });
+
+  test(
+    'operation-role-override: Audit requires admin, not the hub member role',
+    () async {
+      final denied = SessionHarness.startReady();
+      addTearDown(denied.dispose);
+      await denied.handshake();
+      final forbidden = await denied.openOperation('v1/items/audit');
+      final body = denied.readProblem((await denied.readStream(forbidden))!);
+      expect(body.status, 403);
+      expect(body.title, 'forbidden');
+
+      final allowed = SessionHarness.startReady();
+      addTearDown(allowed.dispose);
+      await allowed.handshake(token: 'admin');
+      final ok = await allowed.openOperation('v1/items/audit');
+      await allowed.writeEnd(ok);
+      expect((await allowed.readStream(ok))?.type, FrameType.end);
+    },
+  );
+
+  test('zero-role-principal-calls-null-roles-operation: outsider calls Welcome with AllowAnonymous false', () async {
+    final harness = SessionHarness.startReady();
+    addTearDown(harness.dispose);
+    await harness.handshake(token: 'outsider');
+    final welcome = await harness.openOperation('v1/public/welcome');
+    await harness.writeEnd(welcome);
+    expect((await harness.readStream(welcome))?.type, FrameType.message);
+    expect((await harness.readStream(welcome))?.type, FrameType.end);
+    expect(harness.handler.lastPrincipal?.subject, 's3');
+  });
+
   test('OT-SES-221 ready unary returns the item then END', () async {
     final harness = SessionHarness.startReady();
     addTearDown(harness.dispose);

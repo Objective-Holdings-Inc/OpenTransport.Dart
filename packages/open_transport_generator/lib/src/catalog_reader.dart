@@ -1110,7 +1110,7 @@ final class _Reader {
       id: id,
       pattern: _patternText(map, path),
       mount: _string(map, 'mount', path, nonEmpty: true),
-      security: _readSecurity(map, path),
+      security: _readSecurity(map, path, allowNull: false),
       hubs: [
         if (hubsValue is List<Object?>)
           for (var i = 0; i < hubsValue.length; i++)
@@ -1173,7 +1173,7 @@ final class _Reader {
     return RawHub(
       id: id,
       pattern: pattern,
-      security: _readSecurity(map, path),
+      security: _readSecurity(map, path, allowNull: false),
       record: map.containsKey('record')
           ? _readRecord(map['record'], pointer(path, 'record'))
           : null,
@@ -1219,8 +1219,16 @@ final class _Reader {
     return RecordDecl(type: type, patch: patch);
   }
 
-  /// The `security` of a service or a hub: absent is none, and a present value that is not an object is `schema`.
-  SecurityDecl? _readSecurity(Map<String, Object?> owner, String ownerPath) {
+  /// The unified `security` object of a service, hub, or operation (`catalog.md` 8.2, OT-CAT-120 to 122).
+  ///
+  /// Absent `security` is inherit (or deny-all on a service). Present `security` must be exactly
+  /// `{ "roles": [...] }` or, when [allowNull] is true (operations only), `{ "roles": null }`. A
+  /// legacy `anonymous` key is an unknown key (`schema`).
+  SecurityDecl? _readSecurity(
+    Map<String, Object?> owner,
+    String ownerPath, {
+    required bool allowNull,
+  }) {
     if (!owner.containsKey('security')) {
       return null;
     }
@@ -1229,11 +1237,19 @@ final class _Reader {
     if (map == null) {
       return null;
     }
+    if (!map.containsKey('roles')) {
+      return null;
+    }
     final rolesValue = map['roles'];
-    if (rolesValue is! List<Object?>) {
-      if (map.containsKey('roles')) {
+    if (rolesValue == null) {
+      if (!allowNull) {
         _add('schema', pointer(path, 'roles'), 'roles is an array');
+        return null;
       }
+      return const SecurityDecl();
+    }
+    if (rolesValue is! List<Object?>) {
+      _add('schema', pointer(path, 'roles'), 'roles is an array');
       return null;
     }
     final roles = <String>[];
@@ -1252,7 +1268,7 @@ final class _Reader {
         _add(
           'invalid-name',
           pointer(pointer(path, 'roles'), i),
-          'a role name was expected',
+          "the role '$role' must match ^[A-Za-z][A-Za-z0-9._-]*\$ (OT-CAT-010)",
         );
         continue;
       }
@@ -1268,7 +1284,7 @@ final class _Reader {
       }
       roles.add(role);
     }
-    return SecurityDecl(roles: roles);
+    return SecurityDecl(roles: List<String>.unmodifiable(roles));
   }
 
   /// Compares [a] and [b] by their UTF-8 bytes (OT-CAT-122).
@@ -1281,34 +1297,6 @@ final class _Reader {
       }
     }
     return x.length - y.length;
-  }
-
-  /// The one form of the anonymous marker (OT-CAT-120): the `security` of an operation holds the one key
-  /// `anonymous`, and its value is `true`. Returns whether the operation is anonymous; an operation without
-  /// `security` is not.
-  bool _readAnonymous(Map<String, Object?> operation, String path) {
-    if (!operation.containsKey('security')) {
-      return false;
-    }
-    final securityPath = pointer(path, 'security');
-    final map = _object(
-      operation['security'],
-      securityPath,
-      {'anonymous'},
-      {'anonymous'},
-    );
-    if (map == null || !map.containsKey('anonymous')) {
-      return false;
-    }
-    if (map['anonymous'] != true) {
-      _add(
-        'schema',
-        pointer(securityPath, 'anonymous'),
-        'anonymous is true: an operation that is not anonymous has no security (OT-CAT-120)',
-      );
-      return false;
-    }
-    return true;
   }
 
   RawOperation? _readOperation(Object? value, String path) {
@@ -1382,7 +1370,7 @@ final class _Reader {
     final problems = map.containsKey('problems')
         ? _readProblems(map['problems'], pointer(path, 'problems'))
         : const <int>[];
-    final anonymous = _readAnonymous(map, path);
+    final security = _readSecurity(map, path, allowNull: true);
     if (name == null ||
         shape == null ||
         (hasMethodKey && method == null) ||
@@ -1402,7 +1390,7 @@ final class _Reader {
       summary: _string(map, 'summary', path, nonEmpty: true),
       description: _string(map, 'description', path, nonEmpty: true),
       obsolete: _string(map, 'obsolete', path, nonEmpty: true),
-      anonymous: anonymous,
+      security: security,
       path: path,
     );
   }

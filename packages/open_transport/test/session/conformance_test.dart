@@ -89,6 +89,10 @@ void main() {
     'anonymous-session',
     // OT-SES-226: the anonymous expiry is measured from the send of AUTHENTICATED (issue 52).
     'anonymous-expiry-from-authenticated',
+    // OT-SES-316, OT-CAT-120: Welcome (`roles: null`) is served with no principal; Get and the items
+    // channel stay 401. Walked in anonymous_test.dart.
+    'anonymous-operation',
+    'anonymous-operation-on-authenticated-session',
   };
 
   // server-keep-alive sends a QUIC PING (WebTransport) then a WebSocket ping.
@@ -98,17 +102,6 @@ void main() {
     'unidirectional-stream-refused',
     'server-opened-stream-refused',
     'server-keep-alive',
-  };
-
-  // The anonymous-operation scenarios of the spec (OT-SES-226, OT-SES-316, OT-SES-830, OT-CAT-120) whose subject is a
-  // server. This library's subject is the client and the generator: the client is proven against a scripted peer in
-  // `open_transport_generator/test/generated_anonymous_client_test.dart`, and the catalog reader against the
-  // `anonymous-*` cases of `refusals.json`. The Dart `SessionServer` hands an operation to a principal only and
-  // has no per-operation marker (issue 89), and the library has no REST client or server (issue 90), so these
-  // scenarios are classified out of scope, never passed by omission.
-  const sessionServerOutOfScope = {
-    'anonymous-operation',
-    'anonymous-operation-on-authenticated-session',
   };
 
   const refreshInSlice = {
@@ -137,6 +130,7 @@ void main() {
     'authenticate-expired-in-tolerance',
     'authenticate-zero-lifetime',
     'refresh-demotes-ends-stream',
+    'refresh-demotes-keeps-null-roles-stream',
     'refresh-demote-deadline-expires',
     'refresh-hook-throw-closes',
     'refresh-validation-deadline-expires',
@@ -170,24 +164,23 @@ void main() {
   };
 
   test('OT-SES session.json in-slice ids are known', () {
-    _assertFile('session.json', sessionInSlice, {
-      ...sessionLaterSlice,
-      ...sessionServerOutOfScope,
-    });
+    _assertFile('session.json', sessionInSlice, sessionLaterSlice);
   });
 
   // Every scenario of the spec that names anonymous is classified: one this library walks, or a server subject that
   // is out of scope. A new anonymous scenario, or one whose subject is not a server, fails here until it is classified.
+  // REST-only anonymous scenarios (OT-SES-830) stay out of scope — this library has no REST stack (issue 90).
   test('every anonymous scenario of the spec is walked or a classified server subject', () {
     const walked = {
       'session.json': {
         'anonymous-session',
         'anonymous-expiry-from-authenticated',
+        'anonymous-operation',
+        'anonymous-operation-on-authenticated-session',
       },
       'refresh.json': {'client-refreshed-on-anonymous-session'},
     };
     const serverOutOfScope = {
-      'session.json': sessionServerOutOfScope,
       'rest.json': {
         'rest-anonymous-operation',
         'rest-anonymous-operation-refused-token',
@@ -249,7 +242,7 @@ void main() {
       reason: 'the scenario files were not found',
     );
     expect(problems, isEmpty);
-    // Three walked scenarios and six server subjects, the whole of what the spec names anonymous.
+    // Five walked scenarios and four REST/limits server subjects, the whole of what the spec names anonymous.
     expect(classified, 9);
   });
 
@@ -303,6 +296,8 @@ void main() {
     'client-channel-cancel-then-reopen',
     'client-channel-forbidden',
     'client-channel-with-role',
+    'client-channel-empty-roles-forbidden',
+    'client-channel-empty-roles-unauthenticated',
     'client-channel-of-hub-without-push',
     'client-channel-message-refused',
     'hub-state-per-session',
@@ -350,6 +345,38 @@ void main() {
     for (final id in walked) {
       expect(subjects[id], isNot('server'), reason: id);
     }
+  });
+
+  test('C32 operations.json role scenarios are walked on the session server', () {
+    const walked = {
+      'empty-roles-denies-all',
+      'empty-roles-unauthenticated',
+      'operation-role-override-forbidden',
+      'operation-role-override-allowed',
+      'zero-role-principal-calls-null-roles-operation',
+    };
+    final document = jsonDecode(
+      File(
+        '${locateSpec(Directory.current).path}/conformance/scenarios/operations.json',
+      ).readAsStringSync(),
+    ) as Map<String, Object?>;
+    final ids = {
+      for (final raw in document['scenarios']! as List<Object?>)
+        (raw! as Map<String, Object?>)['id']! as String,
+    };
+    expect(ids, containsAll(walked));
+  });
+
+  test('rest-empty-roles-denies-all is a REST server subject (no REST stack here)', () {
+    final document = jsonDecode(
+      File(
+        '${locateSpec(Directory.current).path}/conformance/scenarios/rest.json',
+      ).readAsStringSync(),
+    ) as Map<String, Object?>;
+    final scenario = (document['scenarios']! as List<Object?>)
+        .cast<Map<String, Object?>>()
+        .singleWhere((s) => s['id'] == 'rest-empty-roles-denies-all');
+    expect(scenario['subject'], 'server');
   });
 
   test('idle-timeout-below-floor-refused', () {

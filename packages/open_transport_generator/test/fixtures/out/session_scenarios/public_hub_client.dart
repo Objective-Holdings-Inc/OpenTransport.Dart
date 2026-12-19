@@ -4,6 +4,7 @@
 // (API version 2.1, catalog format 1.0). Change the catalog and
 // run the generator again; every edit to this file is lost on the next run.
 
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:open_transport/open_transport.dart';
@@ -20,6 +21,26 @@ final class PublicHubClient {
 
   /// The session.
   final SessionClient session;
+
+  /// Anonymous: a session opened with no token may call this operation (OT-CAT-120).
+  Stream<Tick> feed(Empty request) async* {
+    final stream = await session.openCall(const Open('v1/public/feed', []));
+    await stream.write(
+      FrameBytes.encode(
+        SessionFrame(FrameType.message, _writeEmpty(session.codec, request)),
+      ),
+    );
+    await stream.write(FrameBytes.encode(SessionFrame.end));
+    await stream.finish();
+    yield* _readStream(session, stream, _readTick);
+  }
+
+  Future<String> locked() async {
+    final stream = await session.openCall(const Open('v1/public/locked', []));
+    await stream.write(FrameBytes.encode(SessionFrame.end));
+    await stream.finish();
+    return _readUnary(session, stream, _readString);
+  }
 
   /// Anonymous: a session opened with no token may call this operation (OT-CAT-120).
   Future<Empty> submit(Tick request) async {
@@ -40,6 +61,145 @@ final class PublicHubClient {
     await stream.write(FrameBytes.encode(SessionFrame.end));
     await stream.finish();
     return _readUnary(session, stream, _readString);
+  }
+
+  /// Opens the client channel of this hub and writes `END` (OT-SES-610).
+  Future<PublicHubChannel> openClientChannel() async {
+    final channel = await session.openClientChannel('v1/public/client', {
+      'v1/public/announce',
+    });
+    return PublicHubChannel(session, channel);
+  }
+}
+
+/// A server-to-client push of hub `public`.
+sealed class PublicHubPush {
+  const PublicHubPush();
+}
+
+/// The `Announce` push of hub `public`.
+final class PublicHubAnnounce extends PublicHubPush {
+  /// Builds a push of [value].
+  const PublicHubAnnounce(this.value);
+
+  /// The encoded response of the push.
+  final Tick value;
+}
+
+/// The client channel of hub `public`.
+final class PublicHubChannel {
+  /// Builds a channel over an already-opened stream.
+  const PublicHubChannel(this.session, this.channel);
+
+  /// The session.
+  final SessionClient session;
+
+  /// The session client channel.
+  final SessionClientChannel channel;
+
+  /// Typed pushes of this hub, until `END`.
+  ///
+  /// The channel is read only while the subscription is not paused (OT-SES-351). A paused subscription
+  /// keeps the channel open until it is cancelled.
+  Stream<PublicHubPush> get pushes {
+    var cancelled = false;
+    var finished = false;
+    Completer<void>? paused;
+    late final StreamController<PublicHubPush> controller;
+    Future<void> pump() async {
+      try {
+        while (!cancelled && !controller.isClosed) {
+          final gate = paused;
+          if (gate != null) {
+            await gate.future;
+            continue;
+          }
+          final read = await channel.read();
+          if (cancelled || controller.isClosed) {
+            return;
+          }
+          if (read.refused) {
+            throw StateError('frame-error');
+          }
+          if (read.peerReset != null) {
+            throw StateError(read.peerReset!.reason);
+          }
+          final frame = read.frame;
+          if (frame == null) {
+            if (session.closeCode != null) {
+              throw SessionCancelled(cause: session.endCause);
+            }
+            await channel.stream.reset(StreamResetCode.frameError);
+            throw StateError('missing-end');
+          }
+          if (frame.type == FrameType.end) {
+            finished = true;
+            return;
+          }
+          if (frame.type == FrameType.problem) {
+            await _throwProblem(session, channel.stream, frame.payload);
+          }
+          final push = ProtocolCodec.readPush(session.codec, frame.payload);
+          if (push.reason != WireReason.none || push.value == null) {
+            await channel.stream.reset(StreamResetCode.frameError);
+            throw StateError(push.reason.code);
+          }
+          controller.add(switch (push.value!.operation) {
+            'v1/public/announce' => PublicHubAnnounce(
+              _readTick(session.codec, push.value!.value),
+            ),
+            _ => throw StateError('an unknown push'),
+          });
+        }
+      } on Object catch (e, st) {
+        if (!cancelled && !controller.isClosed) {
+          controller.addError(e, st);
+        }
+      } finally {
+        if (!controller.isClosed) {
+          await controller.close();
+        }
+      }
+    }
+
+    controller = StreamController<PublicHubPush>(
+      onListen: pump,
+      onPause: () {
+        paused ??= Completer<void>();
+      },
+      onResume: () {
+        paused?.complete();
+        paused = null;
+      },
+      onCancel: () async {
+        cancelled = true;
+        paused?.complete();
+        paused = null;
+        if (!finished) {
+          await channel.stream.reset(StreamResetCode.cancel);
+        }
+      },
+    );
+    return controller.stream;
+  }
+}
+
+Uint8List _writeEmpty(SessionCodecKind codec, Empty value) {
+  switch (codec) {
+    case SessionCodecKind.json:
+      final w = JsonWriter();
+      final reason = EmptyCodec.writeJson(w, value);
+      if (reason != WireReason.none) {
+        throw StateError('Empty did not encode: ${reason.code}');
+      }
+      return w.toBytes();
+    case SessionCodecKind.messagePack:
+      final w = MessagePackWriter();
+      final reason = EmptyCodec.writeMessagePack(w, value);
+      if (reason != WireReason.none) {
+        throw StateError('Empty did not encode: ${reason.code}');
+      }
+      return w.toBytes();
   }
 }
 
@@ -70,6 +230,17 @@ Empty _readEmpty(SessionCodecKind codec, Uint8List bytes) {
     case SessionCodecKind.messagePack:
       return EmptyCodec.readMessagePack(MessagePackReader(bytes)) ??
           (throw StateError('Empty did not decode'));
+  }
+}
+
+Tick _readTick(SessionCodecKind codec, Uint8List bytes) {
+  switch (codec) {
+    case SessionCodecKind.json:
+      return TickCodec.readJson(JsonReader(bytes)) ??
+          (throw StateError('Tick did not decode'));
+    case SessionCodecKind.messagePack:
+      return TickCodec.readMessagePack(MessagePackReader(bytes)) ??
+          (throw StateError('Tick did not decode'));
   }
 }
 
@@ -161,4 +332,91 @@ Future<T> _readUnary<T>(
     throw StateError('expected end, got ${end.type.name}');
   }
   return value;
+}
+
+Stream<T> _readStream<T>(
+  SessionClient session,
+  DuplexStream stream,
+  T Function(SessionCodecKind, Uint8List) decode,
+) {
+  var cancelled = false;
+  var finished = false;
+  Completer<void>? paused;
+  late final StreamController<T> controller;
+  Future<void> pump() async {
+    try {
+      while (!cancelled && !controller.isClosed) {
+        final gate = paused;
+        if (gate != null) {
+          await gate.future;
+          continue;
+        }
+        final read = await SessionFrames.read(stream, session.transport);
+        if (cancelled || controller.isClosed) {
+          return;
+        }
+        if (read.refused) {
+          throw StateError('frame-error');
+        }
+        if (read.peerReset != null) {
+          throw StateError(read.peerReset!.reason);
+        }
+        final frame = read.frame;
+        if (frame == null) {
+          if (session.closeCode != null) {
+            throw SessionCancelled(cause: session.endCause);
+          }
+          await stream.reset(StreamResetCode.frameError);
+          throw StateError('missing-end');
+        }
+        if (frame.type == FrameType.end) {
+          finished = true;
+          return;
+        }
+        if (frame.type == FrameType.problem) {
+          await _throwProblem(session, stream, frame.payload);
+        }
+        if (frame.type != FrameType.message) {
+          await stream.reset(StreamResetCode.frameError);
+          throw StateError('expected a message, got ${frame.type.name}');
+        }
+        late final T value;
+        try {
+          value = decode(session.codec, frame.payload);
+        } on Object catch (e, st) {
+          await stream.reset(StreamResetCode.frameError);
+          Error.throwWithStackTrace(e, st);
+        }
+        controller.add(value);
+      }
+    } on Object catch (e, st) {
+      if (!cancelled && !controller.isClosed) {
+        controller.addError(e, st);
+      }
+    } finally {
+      if (!controller.isClosed) {
+        await controller.close();
+      }
+    }
+  }
+
+  controller = StreamController<T>(
+    onListen: pump,
+    onPause: () {
+      paused ??= Completer<void>();
+    },
+    onResume: () {
+      paused?.complete();
+      paused = null;
+    },
+    onCancel: () async {
+      cancelled = true;
+      paused?.complete();
+      paused = null;
+      if (!finished) {
+        await stream.reset(StreamResetCode.cancel);
+      }
+    },
+  );
+  return controller.stream;
 }

@@ -233,7 +233,8 @@ void main() {
       test('the channels of several hubs share the budget of the session (OT-SES-613, 930)', () async {
         final charge = chargeOf(1);
         // Room for the two calls that the transports of two channels have not taken, and two more in all.
-        await openChannelWith(4 * charge + 1, token: 'admin');
+        // Both hubs: items needs `member`, alerts needs `admin`.
+        await openChannelWith(4 * charge + 1, token: 'member-promoted');
         final other = await harness.openOperation('v1/alerts/client');
         await harness.writeEnd(other);
         await pump();

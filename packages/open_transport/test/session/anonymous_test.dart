@@ -114,6 +114,55 @@ void main() {
         },
       );
 
+      test('anonymous-operation: Welcome is served with no principal; Get and the items channel are 401', () async {
+        final harness = SessionHarness.startReady(
+          transport: transport,
+          allowAnonymous: true,
+        );
+        addTearDown(harness.dispose);
+        await harness.handshake(token: null);
+        expect(harness.server.principal, isNull);
+
+        final welcome = await harness.openOperation('v1/public/welcome');
+        await harness.writeEnd(welcome);
+        final message = await harness.readStream(welcome);
+        expect(message?.type, FrameType.message);
+        expect((await harness.readStream(welcome))?.type, FrameType.end);
+        expect(harness.handler.lastPrincipal, isNull);
+        expect(harness.handler.entered.isCompleted, isTrue);
+
+        final get = await harness.openGet();
+        await harness.writeEnd(get);
+        final getProblem = harness.readProblem(
+          (await harness.readStream(get))!,
+        );
+        expect(getProblem.status, 401);
+        expect(getProblem.title, 'unauthenticated');
+
+        final channel = await harness.openOperation('v1/items/client');
+        await harness.writeEnd(channel);
+        final channelProblem = harness.readProblem(
+          (await harness.readStream(channel))!,
+        );
+        expect(channelProblem.status, 401);
+        expect(channelProblem.title, 'unauthenticated');
+        expect(harness.server.closeCode, isNull);
+      });
+
+      test(
+        'anonymous-operation-on-authenticated-session: a member calls Welcome',
+        () async {
+          final harness = SessionHarness.startReady(transport: transport);
+          addTearDown(harness.dispose);
+          await harness.handshake();
+          final welcome = await harness.openOperation('v1/public/welcome');
+          await harness.writeEnd(welcome);
+          expect((await harness.readStream(welcome))?.type, FrameType.message);
+          expect((await harness.readStream(welcome))?.type, FrameType.end);
+          expect(harness.handler.lastPrincipal?.subject, 's1');
+        },
+      );
+
       test('a client with no token provider sends a null token and never refreshes', () async {
         final harness = SessionHarness.startReady(
           transport: transport,

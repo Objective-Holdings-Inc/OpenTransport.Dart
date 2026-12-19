@@ -84,8 +84,10 @@ final class OperationCall {
   /// The `OPEN`.
   final Open open;
 
-  /// The principal at `OPEN` time. A unary or client-stream call keeps this across a refresh (OT-SES-253).
-  final SessionPrincipal principal;
+  /// The principal at `OPEN` time, or null when the operation's effective `security.roles` is
+  /// `null` and the session has none (OT-CAT-120, OT-SES-226). A unary or client-stream call keeps
+  /// this across a refresh (OT-SES-253).
+  final SessionPrincipal? principal;
 
   /// The stream. Writes, finish and reset go through this call's gate. A terminal `PROBLEM` is written with
   /// [writeProblem], which also follows it with the reset of OT-SES-332 when the client's `END` was not read.

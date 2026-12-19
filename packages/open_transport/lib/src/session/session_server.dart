@@ -863,7 +863,8 @@ final class SessionServer {
       if (!stream.descriptor.isLongLived) {
         continue;
       }
-      if (next.holdsAny(stream.descriptor.roles)) {
+      final required = stream.descriptor.roles;
+      if (required == null || next.holdsAny(required)) {
         continue;
       }
       try {
@@ -1061,13 +1062,18 @@ final class SessionServer {
         return;
       }
       var principal = _principal;
-      if (principal == null || _anonymous) {
-        await _writeStreamProblem(stream, ProblemCodes.unauthenticated);
-        return;
-      }
-      if (!principal.holdsAny(descriptor.roles)) {
-        await _writeStreamProblem(stream, ProblemCodes.forbidden);
-        return;
+      final requiredRoles = descriptor.roles;
+      if (requiredRoles != null) {
+        // OT-SES-316 before OT-SES-312: a non-null roles list (empty deny-all included) needs an
+        // authenticated principal first (401), then at least one matching role (403).
+        if (principal == null || _anonymous) {
+          await _writeStreamProblem(stream, ProblemCodes.unauthenticated);
+          return;
+        }
+        if (!principal.holdsAny(requiredRoles)) {
+          await _writeStreamProblem(stream, ProblemCodes.forbidden);
+          return;
+        }
       }
       if (descriptor.shape == CallShape.clientChannel) {
         // OT-SES-313: no channel of this hub is open on this session. The key of a channel names its hub.
@@ -1094,7 +1100,17 @@ final class SessionServer {
           return;
         }
         principal = _principal;
-        if (principal == null || !principal.holdsAny(descriptor.roles)) {
+        final channelRoles = descriptor.roles;
+        if (channelRoles != null && (principal == null || _anonymous)) {
+          await _writeStreamProblem(
+            stream,
+            ProblemCodes.unauthenticated,
+            clientEnded: true,
+          );
+          return;
+        }
+        if (channelRoles != null &&
+            (principal == null || !principal.holdsAny(channelRoles))) {
           await _writeStreamProblem(
             stream,
             ProblemCodes.forbidden,

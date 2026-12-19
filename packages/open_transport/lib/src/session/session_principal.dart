@@ -28,10 +28,10 @@ final class SessionPrincipal {
   bool sameSubject(SessionPrincipal other) =>
       subject == other.subject && issuer == other.issuer;
 
-  /// Whether this principal holds any of [roles]; an empty list is no gate (OT-SES-312).
+  /// Whether this principal holds any of [roles]; an empty list denies all callers (OT-SES-312).
   bool holdsAny(List<String> roles) {
     if (roles.isEmpty) {
-      return true;
+      return false;
     }
     for (final role in roles) {
       for (final held in this.roles) {

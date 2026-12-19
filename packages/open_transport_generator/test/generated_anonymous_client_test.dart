@@ -2,9 +2,9 @@
 // generated client of the spec's own scenario catalog: a session opened with no token sends `AUTHENTICATE` with a null
 // token and no other credential, calls the operation the catalog marks anonymous (`v1/public/welcome`), and gets the
 // server's 401 `unauthenticated` for an operation it does not mark, which leaves the session open. The peer is scripted
-// (the Dart session server serves an operation to a principal only), so the test judges what the client sends and how it
-// reads the answers. The scenarios that judge a server (`anonymous-operation`, `anonymous-session`, `rest-anonymous-*`)
-// are not run here; `conformance_test.dart` of `open_transport` classifies them.
+// so the test judges the client, not the session server. The scenarios that judge a server (`anonymous-operation`,
+// `anonymous-session`, `rest-anonymous-*`) are not run here; `conformance_test.dart` of `open_transport` classifies
+// them.
 @TestOn('vm || wasm')
 library;
 

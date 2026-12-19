@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import 'package:open_transport/open_transport.dart';
 import 'package:open_transport/session.dart';
 import 'package:test/test.dart';
 import 'package:uuid/uuid_value.dart';
@@ -47,6 +48,11 @@ final class ScriptableHandler implements OperationHandler {
     if (operation.isCancelled) {
       return;
     }
+    if (operation.operation.key == 'v1/public/welcome') {
+      await operation.writeMessage(_stringPayload(operation.codec, 'welcome'));
+      await operation.writeEnd();
+      return;
+    }
     if (operation.operation.key == 'v1/items/get/{id}') {
       final id = (operation.open.parameters[0].value as UuidSlotValue).value;
       Uint8List? payload;
@@ -74,6 +80,19 @@ final class ScriptableHandler implements OperationHandler {
       return;
     }
     await operation.writeEnd();
+  }
+}
+
+Uint8List _stringPayload(SessionCodecKind codec, String text) {
+  switch (codec) {
+    case SessionCodecKind.json:
+      final writer = JsonWriter();
+      expect(writer.writeString(text), WireReason.none);
+      return writer.toBytes();
+    case SessionCodecKind.messagePack:
+      final writer = MessagePackWriter();
+      expect(writer.writeString(text), WireReason.none);
+      return writer.toBytes();
   }
 }
 

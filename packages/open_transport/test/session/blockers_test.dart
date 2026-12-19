@@ -569,6 +569,7 @@ void main() {
     roles.add('admin');
     expect(principal.holdsAny(const ['admin']), isFalse);
     expect(principal.holdsAny(const ['member']), isTrue);
+    expect(principal.holdsAny(const []), isFalse);
   });
 }
 
