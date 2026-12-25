@@ -8,10 +8,14 @@ import 'package:open_transport/session.dart';
 
 import 'rfc6455.dart';
 import 'upgrade.dart';
+import 'websocket_close.dart';
 import 'websocket_port.dart';
 
-/// How long a close frame we send, and the peer's answer to it, may take (the bound of the C# host).
+/// How long a close frame we send, and the peer's answer to it, may take (OT-SES-942).
 const Duration _closeBound = Duration(seconds: 2);
+
+/// How long a started frame write (binary or pong) may wait for the transport to take it (OT-SES-943).
+const Duration _writeBound = Duration(seconds: 30);
 
 /// Upgrades [url] (`ws` or `wss`) over `dart:io` and returns the port and the protocol the server
 /// answered.
@@ -23,7 +27,8 @@ const Duration _closeBound = Duration(seconds: 2);
 /// [timeout] bounds the whole upgrade: the connection, the answer and taking over its socket. Every
 /// failure throws [WebSocketConnectException]: a refused answer with its status, a connection, TLS or
 /// HTTP failure and the timeout without one. The HTTP client is closed on every path, and a socket
-/// taken over after the deadline is destroyed. [clock] times the 2 s close bound (OT-SES-942).
+/// taken over after the deadline is destroyed. [clock] times the 2 s close bound (OT-SES-942) and
+/// the 30 s frame write bound (OT-SES-943).
 Future<(WebSocketPort, String?)> openWebSocket(
   Uri url,
   List<String> protocols,
@@ -151,8 +156,9 @@ final class _SocketChannel implements ByteChannel {
 /// A ping is answered with a pong, but at most one pong waits for the transport at a time: pings that
 /// arrive meanwhile are answered once, with the payload of the most recent (RFC 6455 section 5.5.3), so
 /// a peer that floods pings and stops reading holds one pong, not one per ping.
-final class IoWebSocketPort implements WebSocketPort {
-  /// A port over a byte channel; the random source makes the masks, and `clock` times the 2 s close bound (OT-SES-942).
+final class IoWebSocketPort implements WebSocketPort, WriteTrackablePort {
+  /// A port over a byte channel; the random source makes the masks, and `clock` times the 2 s close
+  /// bound (OT-SES-942) and the 30 s frame write bound (OT-SES-943).
   IoWebSocketPort(
     this._channel,
     this._random, {
@@ -171,10 +177,14 @@ final class IoWebSocketPort implements WebSocketPort {
   late final StreamSubscription<Uint8List> _subscription;
   final Rfc6455Reader _reader = Rfc6455Reader(SessionLimits.frameCeiling + 8);
   final StreamController<WebSocketEvent> _events =
-      StreamController<WebSocketEvent>();
+      StreamController<WebSocketEvent>(sync: true);
   final Completer<void> _ended = Completer<void>();
   Future<void> _tail = Future<void>.value();
+  SessionTimer? _activeWriteTimer;
+  void Function()? _onWriteTaken;
+  void Function(bool started)? _onIncompleteMessage;
   Uint8List? _pongPayload;
+  bool _inIncompleteMessage = false;
   bool _ponging = false;
   bool _closeSent = false;
   bool _closeReceived = false;
@@ -184,6 +194,23 @@ final class IoWebSocketPort implements WebSocketPort {
   bool get observesControlFrames => true;
 
   @override
+  bool get hasWriteInFlight => _activeWriteTimer != null;
+
+  @override
+  bool get isClosingOrClosed =>
+      _closeSent || _destroyed || _ended.isCompleted || _events.isClosed;
+
+  @override
+  bool get hasIncompleteMessage => _reader.hasIncompleteMessage;
+
+  @override
+  set onWriteTaken(void Function()? callback) => _onWriteTaken = callback;
+
+  @override
+  set onIncompleteMessage(void Function(bool started)? callback) =>
+      _onIncompleteMessage = callback;
+
+  @override
   Stream<WebSocketEvent> get events => _events.stream;
 
   @override
@@ -191,14 +218,7 @@ final class IoWebSocketPort implements WebSocketPort {
     if (_closeSent || _destroyed || _ended.isCompleted) {
       throw const WebSocketSendFailed('the connection is closed');
     }
-    try {
-      await _write(Rfc6455Writer.binary(message, _mask()));
-    } on IOException {
-      throw const WebSocketSendFailed('the transport failed under the write');
-    } on StateError {
-      // The socket's sink closed with the connection.
-      throw const WebSocketSendFailed('the connection is closed');
-    }
+    await _write(Rfc6455Writer.binary(message, _mask()));
   }
 
   @override
@@ -210,9 +230,8 @@ final class IoWebSocketPort implements WebSocketPort {
     try {
       var wroteClose = false;
       if (!_destroyed && !_ended.isCompleted) {
-        wroteClose = await _writeOwn(
+        wroteClose = await _writeClose(
           Rfc6455Writer.close(code, reason, _mask()),
-          isClose: true,
         );
       }
       if (wroteClose && !_closeReceived && !_destroyed && !_ended.isCompleted) {
@@ -230,7 +249,18 @@ final class IoWebSocketPort implements WebSocketPort {
       return;
     }
     _destroyed = true;
+    _activeWriteTimer?.cancel();
+    _activeWriteTimer = null;
     _channel.destroy();
+  }
+
+  /// Aborts the transport with no close frame and reports the session closed `overloaded` (OT-SES-943).
+  void _abortOverloaded() {
+    _finish(
+      code: webSocketCloseCode(SessionCloseCode.overloaded),
+      reason: SessionCloseCode.overloaded.reason,
+    );
+    _destroy();
   }
 
   Uint8List _mask() =>
@@ -240,17 +270,123 @@ final class IoWebSocketPort implements WebSocketPort {
   ///
   /// Once the connection is destroyed, or once a close has started for any frame other than the
   /// close frame itself, a queued write is abandoned without reaching the transport (OT-SES-942).
+  /// Non-close frames (binary and pong) are bounded by [_writeBound] from write start (OT-SES-943).
   Future<void> _write(Uint8List bytes, {bool isClose = false}) {
     final next = _tail.then((_) {
       if (_destroyed || (!isClose && _closeSent)) {
-        throw StateError('the connection is closed');
+        if (isClose) {
+          throw StateError('the connection is closed');
+        }
+        throw const WebSocketSendFailed('the connection is closed');
       }
-      _channel.add(bytes);
-      return _channel.flush();
+      if (isClose) {
+        _channel.add(bytes);
+        return _channel.flush();
+      }
+      return _writeFrame(bytes);
     });
     // The chain only orders the writes. A failed write fails its own caller through `next`.
     _tail = next.then<void>((_) {}, onError: (Object _) {});
     return next;
+  }
+
+  /// Writes one non-close frame (binary or pong) bounded by [_writeBound] from write start
+  /// (OT-SES-943). Arms the timer before touching the channel so a throwing clock leaves nothing
+  /// written and surfaces the defect. Maps transport [IOException] and [StateError] to
+  /// [WebSocketSendFailed].
+  Future<void> _writeFrame(Uint8List bytes) {
+    final done = Completer<void>();
+    final SessionTimer timer;
+    try {
+      timer = _clock.schedule(_writeBound, () {
+        if (!done.isCompleted) {
+          _activeWriteTimer = null;
+          if (_closeSent) {
+            _destroy();
+            _finish();
+          } else {
+            _abortOverloaded();
+          }
+          done.completeError(
+            const WebSocketSendFailed('the peer did not take the frame'),
+          );
+        }
+      });
+    } on Object {
+      _destroy();
+      _finish();
+      rethrow;
+    }
+    _activeWriteTimer = timer;
+    void clearTimer() {
+      timer.cancel();
+      if (identical(_activeWriteTimer, timer)) {
+        _activeWriteTimer = null;
+      }
+    }
+
+    final Future<void> flush;
+    try {
+      _channel.add(bytes);
+      flush = _channel.flush();
+    } on IOException {
+      clearTimer();
+      _destroy();
+      _finish();
+      return Future<void>.error(
+        const WebSocketSendFailed('the transport failed under the write'),
+      );
+    } on StateError {
+      clearTimer();
+      _destroy();
+      _finish();
+      return Future<void>.error(
+        const WebSocketSendFailed('the connection is closed'),
+      );
+    } on Object {
+      clearTimer();
+      _destroy();
+      _finish();
+      rethrow;
+    }
+    flush.then<void>(
+      (_) {
+        clearTimer();
+        if (!done.isCompleted) {
+          if (_destroyed) {
+            done.completeError(
+              const WebSocketSendFailed('the connection is closed'),
+            );
+          } else {
+            done.complete();
+            if (!isClosingOrClosed) {
+              _onWriteTaken?.call();
+            }
+          }
+        }
+      },
+      onError: (Object error, StackTrace stackTrace) {
+        clearTimer();
+        if (!done.isCompleted) {
+          _destroy();
+          _finish();
+          if (error is IOException) {
+            done.completeError(
+              const WebSocketSendFailed('the transport failed under the write'),
+              stackTrace,
+            );
+          } else if (error is StateError) {
+            done.completeError(
+              const WebSocketSendFailed('the connection is closed'),
+              stackTrace,
+            );
+          } else {
+            done.completeError(error, stackTrace);
+          }
+        }
+      },
+    );
+    return done.future;
   }
 
   /// Waits for [operation] for at most [_closeBound] on [_clock], returning true on timeout.
@@ -287,13 +423,12 @@ final class IoWebSocketPort implements WebSocketPort {
     return done.future;
   }
 
-  /// A write of our own (a pong, a close) that no caller waits on. Returns true only when the
-  /// write finished within the bound; a write the peer does not take within the bound ends the
-  /// connection.
-  Future<bool> _writeOwn(Uint8List bytes, {bool isClose = false}) async {
+  /// Writes a close frame within [_closeBound] (OT-SES-942). Returns true only when the write
+  /// finished within the bound; a close the peer does not take within 2 s ends the connection.
+  Future<bool> _writeClose(Uint8List bytes) async {
     final Future<bool> bounded;
     try {
-      bounded = _withinCloseBound(_write(bytes, isClose: isClose));
+      bounded = _withinCloseBound(_write(bytes, isClose: true));
     } on Object {
       // Destroy synchronously before the queued `_tail.then` microtask can call `_channel.add`.
       _destroy();
@@ -327,6 +462,7 @@ final class IoWebSocketPort implements WebSocketPort {
 
   Future<void> _pumpPongs() async {
     _ponging = true;
+    var failed = true;
     try {
       while (!_closeSent && !_destroyed && !_ended.isCompleted) {
         final payload = _pongPayload;
@@ -334,21 +470,25 @@ final class IoWebSocketPort implements WebSocketPort {
           break;
         }
         _pongPayload = null;
-        if (!await _writeOwn(Rfc6455Writer.pong(payload, _mask()))) {
+        try {
+          await _write(Rfc6455Writer.pong(payload, _mask()));
+        } on WebSocketSendFailed {
           break;
         }
       }
-    } on Object {
-      // Wire-triggered via `unawaited(_pumpPongs())`; tear down cleanly so no error escapes to the zone.
-      _destroy();
-      _finish();
+      failed = false;
     } finally {
       _ponging = false;
+      if (failed) {
+        _destroy();
+        _finish();
+      }
     }
   }
 
   void _onData(Uint8List chunk) {
     (int?, String)? pendingClose;
+    var messageCompleted = false;
     for (final event in _reader.add(chunk)) {
       switch (event) {
         case WebSocketPing(:final payload):
@@ -361,8 +501,9 @@ final class IoWebSocketPort implements WebSocketPort {
             _closeSent = true;
             pendingClose = (code, reason);
           }
-        case WebSocketBinary() ||
-            WebSocketText() ||
+        case WebSocketBinary():
+          messageCompleted = true;
+        case WebSocketText() ||
             WebSocketPong() ||
             WebSocketMalformed() ||
             WebSocketTooLarge():
@@ -372,6 +513,16 @@ final class IoWebSocketPort implements WebSocketPort {
     }
     if (_reader.stopped && !_events.isClosed) {
       unawaited(_events.close());
+    }
+    final incomplete = _reader.hasIncompleteMessage;
+    if (!incomplete) {
+      if (_inIncompleteMessage) {
+        _inIncompleteMessage = false;
+        _onIncompleteMessage?.call(false);
+      }
+    } else if (!_inIncompleteMessage || messageCompleted) {
+      _inIncompleteMessage = true;
+      _onIncompleteMessage?.call(true);
     }
     if (pendingClose != null) {
       unawaited(_answerClose(pendingClose.$1, pendingClose.$2));
@@ -385,18 +536,14 @@ final class IoWebSocketPort implements WebSocketPort {
     try {
       if (!_destroyed && !_ended.isCompleted) {
         final sendable = code != null && _isSendable(code);
-        await _writeOwn(
+        await _writeClose(
           Rfc6455Writer.close(
             sendable ? code : null,
             sendable ? reason : '',
             _mask(),
           ),
-          isClose: true,
         );
       }
-    } on Object {
-      // Wire-triggered via `unawaited(_answerClose(...))`; teardown runs in `finally` so no error escapes to the zone.
-      return;
     } finally {
       _destroy();
       _finish();
@@ -425,16 +572,17 @@ final class IoWebSocketPort implements WebSocketPort {
     }
   }
 
-  /// Ends the connection once. When no close frame was read, the end is a close with no status
-  /// code (OT-SES-242).
-  void _finish() {
-    if (!_ended.isCompleted) {
-      _ended.complete();
+  /// Ends the connection once. When no close frame was read, the end is a close with [code] and
+  /// [reason] (no status code by default, OT-SES-242).
+  void _finish({int? code, String reason = ''}) {
+    if (_ended.isCompleted) {
+      return;
     }
+    _ended.complete();
     unawaited(_subscription.cancel());
     if (!_events.isClosed) {
       _events
-        ..add(const WebSocketClosed(null, ''))
+        ..add(WebSocketClosed(code, reason))
         ..close();
     }
   }

@@ -92,49 +92,62 @@ final class MemoryPort implements WebSocketPort {
 }
 
 /// A [SessionClock] the test advances by hand.
+///
+/// Timers run on a monotonic offset, so [stepWallClock] can jump [utcNow] backward or forward
+/// independently of scheduled timers.
 final class ManualClock implements SessionClock {
   /// A clock at [utcNow].
   ManualClock(this._now);
 
   DateTime _now;
+  Duration _monotonic = Duration.zero;
   final List<_Timer> _timers = [];
 
   @override
   DateTime get utcNow => _now;
 
+  /// Jumps [utcNow] by [delta] without advancing monotonic timers.
+  void stepWallClock(Duration delta) {
+    _now = _now.add(delta);
+  }
+
   @override
   SessionTimer schedule(Duration delay, void Function() callback) {
-    final timer = _Timer(
-      _now.add(delay < Duration.zero ? Duration.zero : delay),
-      callback,
-    );
+    final effective = delay < Duration.zero ? Duration.zero : delay;
+    final timer = _Timer(_monotonic + effective, callback);
     _timers.add(timer);
     return timer;
   }
 
   /// Moves the clock by [delta] and runs every timer that is due, in due order.
   void advance(Duration delta) {
-    final end = _now.add(delta);
+    final targetMonotonic = _monotonic + delta;
     while (true) {
       final due =
-          _timers.where((t) => !t.cancelled && !t.due.isAfter(end)).toList()
+          _timers
+              .where((t) => !t.cancelled && t.due <= targetMonotonic)
+              .toList()
             ..sort((a, b) => a.due.compareTo(b.due));
       if (due.isEmpty) {
         break;
       }
       final timer = due.first;
       _timers.remove(timer);
-      _now = timer.due;
+      final step = timer.due - _monotonic;
+      _monotonic = timer.due;
+      _now = _now.add(step);
       timer.callback();
     }
-    _now = end;
+    final remaining = targetMonotonic - _monotonic;
+    _monotonic = targetMonotonic;
+    _now = _now.add(remaining);
   }
 }
 
 final class _Timer implements SessionTimer {
   _Timer(this.due, this.callback);
 
-  final DateTime due;
+  final Duration due;
   final void Function() callback;
   bool cancelled = false;
 

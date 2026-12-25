@@ -78,6 +78,48 @@ void main() {
       },
     );
 
+    test('hasIncompleteMessage tracks partial headers and fragmented messages without counting control frames', () {
+      final reader = Rfc6455Reader(1024);
+      expect(reader.hasIncompleteMessage, isFalse);
+      // Partial ping header alone is not an incomplete data message.
+      expect(reader.add(Uint8List.fromList([0x89])), isEmpty);
+      expect(reader.hasIncompleteMessage, isFalse);
+      expect(
+        reader.add(Uint8List.fromList([0x00])).single,
+        isA<WebSocketPing>(),
+      );
+      expect(reader.hasIncompleteMessage, isFalse);
+      // First byte of a fragmented binary frame starts an incomplete message.
+      expect(reader.add(Uint8List.fromList([0x02])), isEmpty);
+      expect(reader.hasIncompleteMessage, isTrue);
+      // Completing the FIN=0 fragment keeps hasIncompleteMessage true.
+      expect(reader.add(Uint8List.fromList([0x01, 0xAA])), isEmpty);
+      expect(reader.hasIncompleteMessage, isTrue);
+      // Interleaved ping (even split across chunks) keeps hasIncompleteMessage true.
+      expect(reader.add(Uint8List.fromList([0x89])), isEmpty);
+      expect(reader.hasIncompleteMessage, isTrue);
+      expect(
+        reader.add(Uint8List.fromList([0x00])).single,
+        isA<WebSocketPing>(),
+      );
+      expect(reader.hasIncompleteMessage, isTrue);
+      // Non-final continuation keeps hasIncompleteMessage true.
+      expect(reader.add(Uint8List.fromList([0x00, 0x01, 0xBB])), isEmpty);
+      expect(reader.hasIncompleteMessage, isTrue);
+      // Final continuation completes the message and clears hasIncompleteMessage.
+      final completed = reader.add(Uint8List.fromList([0x80, 0x01, 0xCC]));
+      expect((completed.single as WebSocketBinary).bytes, [0xAA, 0xBB, 0xCC]);
+      expect(reader.hasIncompleteMessage, isFalse);
+      // A malformed frame stops the reader and clears hasIncompleteMessage.
+      expect(reader.add(Uint8List.fromList([0x02, 0x01, 0xAA])), isEmpty);
+      expect(reader.hasIncompleteMessage, isTrue);
+      expect(
+        reader.add(Uint8List.fromList([0x02, 0x00])).single,
+        isA<WebSocketMalformed>(),
+      );
+      expect(reader.hasIncompleteMessage, isFalse);
+    });
+
     test('a 64-bit length is read', () {
       final payload = List<int>.filled(0x10000, 7);
       final frame = [0x82, 127, 0, 0, 0, 0, 0, 1, 0, 0, ...payload];

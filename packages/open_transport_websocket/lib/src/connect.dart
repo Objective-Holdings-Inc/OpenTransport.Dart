@@ -22,9 +22,13 @@ import 'websocket_duplex.dart';
 /// token, or one the client did not offer, is closed `protocol-violation` and throws.
 ///
 /// The client answers every ping with a pong and sends no ping itself (OT-SES-940). A session that
-/// receives nothing, not even a ping, for 30 s closes the connection with a close frame that carries no
-/// status code, and reports `going-away`. [clock] times that silence and, on the VM, the 2 s close
-/// bound (OT-SES-942).
+/// receives no whole message, ping or pong for 30 s, or whose inbound message has not arrived whole
+/// 30 s after its first byte regardless of interleaved pings and pongs, closes the connection with
+/// a close frame that carries no status code, and reports `going-away`; if silence expires while a
+/// frame write is in flight, that close waits until the write is taken or the 30 s per-frame write
+/// bound aborts the transport as `overloaded`, whichever comes first (OT-SES-943). [clock] times
+/// that silence and, on the VM, the 2 s close bound (OT-SES-942) and the 30 s frame write bound
+/// (OT-SES-943).
 ///
 /// On the VM the upgrade runs over `dart:io`. In a page it is the browser `WebSocket` (issue 66): the
 /// browser sends its own `Origin` and no other header of ours, answers pings itself and hides them, so

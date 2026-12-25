@@ -62,9 +62,11 @@ The receive buffers are capped (OT-SES-930). A stream may hold at most the messa
 
 The server pings at least every 15 s. The client answers pings with pongs and sends no ping itself (OT-SES-940). At
 most one pong waits for the transport: pings that arrive meanwhile are answered once, with the payload of the
-most recent (RFC 6455 section 5.5.3), so a peer that floods pings and stops reading holds one pong. Anything
-received counts as activity: a message, a ping or a pong. A session that has received nothing for 30 s closes
-the connection with a close frame that carries no status code, and reports `going-away`. The `clock` argument times that silence, so a test can advance it. On the VM, `clock` also times the fixed 2 s close bound, and unstarted queued frames and pongs behind an in-flight write are abandoned once closing begins (OT-SES-942).
+most recent (RFC 6455 section 5.5.3), so a peer that floods pings and stops reading holds one pong. A whole
+message, a ping or a pong counts as activity; an incomplete message does not, and a message not whole 30 s after
+its first byte closes the connection regardless of interleaved pings and pongs (OT-SES-940). A session that has
+received nothing for 30 s closes
+the connection with a close frame that carries no status code, and reports `going-away`. The `clock` argument times that silence, so a test can advance it. On the VM, `clock` also times the fixed 2 s close bound — unstarted queued frames and pongs behind an in-flight write are abandoned once closing begins (OT-SES-942) — and the 30 s per-frame write bound from write start, which aborts the transport without a close frame and reports `overloaded` for both data frames and pongs (OT-SES-943). When the 30 s silence timer expires while a frame write is in flight, the silence close is deferred until that write is taken (sending a close frame with no status code and reporting `going-away`) or until the 30 s write bound fires first (aborting the transport without a close frame and reporting `overloaded`, including at a `t = 30 s` tie).
 
 A session close sends 1000 `done`, or 4001 to 4009 with the code's name as the reason (section 4.7). A peer
 close is mapped onto a session close code:

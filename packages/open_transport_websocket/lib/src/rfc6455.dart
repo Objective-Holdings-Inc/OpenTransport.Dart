@@ -21,6 +21,7 @@ final class Rfc6455Reader {
   /// The largest message, in bytes, that is reassembled.
   final int messageLimit;
   final BytesBuilder _pending = BytesBuilder(copy: false);
+  int? _pendingFirstByte;
   int _needed = 0;
   BytesBuilder? _message;
   int _messageLength = 0;
@@ -30,20 +31,30 @@ final class Rfc6455Reader {
   /// Whether a malformed frame, an oversized message or a close frame ended the reader.
   bool get stopped => _stopped;
 
+  /// Whether bytes of a data message have arrived that has not yet arrived whole.
+  bool get hasIncompleteMessage =>
+      !_stopped &&
+      (_message != null ||
+          (_pendingFirstByte != null && (_pendingFirstByte! & 0x0F) < 0x8));
+
   /// Adds [chunk] and returns the events it completes, in order.
   ///
   /// Bytes wait unparsed until the frame they belong to is complete, so a large frame is copied
   /// once, not once per chunk.
   List<WebSocketEvent> add(Uint8List chunk) {
     final events = <WebSocketEvent>[];
-    if (_stopped) {
+    if (_stopped || chunk.isEmpty) {
       return events;
+    }
+    if (_pending.isEmpty) {
+      _pendingFirstByte = chunk[0];
     }
     _pending.add(chunk);
     if (_pending.length < _needed) {
       return events;
     }
     final buffer = _pending.takeBytes();
+    _pendingFirstByte = null;
     var offset = 0;
     _needed = 0;
     while (!_stopped) {
@@ -54,6 +65,7 @@ final class Rfc6455Reader {
       offset += consumed;
     }
     if (!_stopped && offset < buffer.length) {
+      _pendingFirstByte = buffer[offset];
       _pending.add(Uint8List.sublistView(buffer, offset));
     }
     return events;

@@ -20,10 +20,13 @@ import 'websocket_port.dart';
 /// the message limit and is reset `overloaded` past it; the session buffers at most
 /// [SessionLimits.sessionBufferedBytes] and closes `overloaded` past it (OT-SES-930).
 ///
-/// When [port] observes pings and pongs, a session that received nothing for
-/// [SessionLimits.webSocketSilenceSeconds] closes the connection with a close frame that carries no
-/// status code and reports `going-away` (OT-SES-940); a ping or a pong counts as something received.
-/// [clock] times that silence.
+/// When [port] observes pings and pongs, a session that received no whole message, ping or pong for
+/// [SessionLimits.webSocketSilenceSeconds], or whose inbound message has not arrived whole 30 s
+/// after its first byte regardless of interleaved pings and pongs, closes the connection with a
+/// close frame that carries no status code and reports `going-away` (OT-SES-940). If silence
+/// expires while a frame write is in flight (OT-SES-943), the silence close waits until that write
+/// is taken (close with no status code, `going-away`) or the 30 s write bound aborts the transport
+/// without a close frame (`overloaded`), whichever comes first. [clock] times that silence.
 DuplexSession bindWebSocketSession({
   required WebSocketPort port,
   required SessionCodecKind codec,
@@ -37,9 +40,17 @@ final class _WebSocketDuplex implements DuplexSession, LostConnection {
     _live.add(_control);
     // The port's events end after the peer's close or the end of the connection.
     _port.events.listen(_onEvent, onDone: _onDone);
+    if (_port case final WriteTrackablePort port) {
+      port
+        ..onWriteTaken = _onPortWriteTaken
+        ..onIncompleteMessage = _onIncompleteMessage;
+    }
     if (_port.observesControlFrames) {
-      _lastHeard = _clock.utcNow;
-      _armSilence(_silence);
+      _armSilence();
+      if (_port case final WriteTrackablePort port
+          when port.hasIncompleteMessage) {
+        _armIncompleteMessage();
+      }
     }
   }
 
@@ -63,10 +74,12 @@ final class _WebSocketDuplex implements DuplexSession, LostConnection {
   final Completer<void> _closed = Completer<void>();
   late final _MuxStream _control;
   SessionTimer? _silenceTimer;
-  DateTime? _lastHeard;
+  SessionTimer? _incompleteMessageTimer;
   SessionCloseCode? _closeCode;
   int _nextId = 1;
   int _held = 0;
+  int _inFlightWrites = 0;
+  bool _silenceExpired = false;
 
   /// Whether a send failed: the connection is gone, and its close is on the way from the port.
   bool _lost = false;
@@ -176,10 +189,20 @@ final class _WebSocketDuplex implements DuplexSession, LostConnection {
       await close(SessionCloseCode.overloaded);
       throw const WebSocketSendFailed('the session buffer is full');
     }
+    var taken = false;
+    _inFlightWrites++;
     try {
       await _port.send(bytes);
+      taken = true;
     } finally {
+      _inFlightWrites--;
       _release(charge);
+    }
+    if (taken &&
+        _silenceExpired &&
+        _closeCode == null &&
+        !_portIsClosingOrClosed) {
+      loseConnection();
     }
   }
 
@@ -212,22 +235,79 @@ final class _WebSocketDuplex implements DuplexSession, LostConnection {
   void _onDone() => _observe(SessionCloseCode.goingAway);
 
   void _heard() {
-    if (_lastHeard != null) {
-      _lastHeard = _clock.utcNow;
+    if (_closeCode != null || _silenceExpired || !_port.observesControlFrames) {
+      return;
+    }
+    _armSilence();
+  }
+
+  void _armSilence() {
+    final timer = _clock.schedule(_silence, () {
+      _silenceTimer = null;
+      _onSilenceExpired();
+    });
+    _silenceTimer?.cancel();
+    _silenceTimer = timer;
+  }
+
+  void _armIncompleteMessage() {
+    final timer = _clock.schedule(_silence, () {
+      _incompleteMessageTimer = null;
+      _onSilenceExpired();
+    });
+    _incompleteMessageTimer?.cancel();
+    _incompleteMessageTimer = timer;
+  }
+
+  bool get _hasWriteInFlight {
+    if (_inFlightWrites > 0) {
+      return true;
+    }
+    final port = _port;
+    return port is WriteTrackablePort && port.hasWriteInFlight;
+  }
+
+  bool get _portIsClosingOrClosed {
+    final port = _port;
+    return port is WriteTrackablePort && port.isClosingOrClosed;
+  }
+
+  void _onPortWriteTaken() {
+    if (_silenceExpired && _closeCode == null && !_portIsClosingOrClosed) {
+      loseConnection();
     }
   }
 
-  void _armSilence(Duration after) {
-    _silenceTimer = _clock.schedule(after, _checkSilence);
+  void _onIncompleteMessage(bool started) {
+    if (_closeCode != null || _silenceExpired || !_port.observesControlFrames) {
+      return;
+    }
+    if (started) {
+      _armIncompleteMessage();
+    } else {
+      _incompleteMessageTimer?.cancel();
+      _incompleteMessageTimer = null;
+    }
   }
 
-  void _checkSilence() {
+  void _onSilenceExpired() {
     if (_closeCode != null) {
       return;
     }
-    final quiet = _clock.utcNow.difference(_lastHeard!);
-    if (quiet < _silence) {
-      _armSilence(_silence - quiet);
+    if (_portIsClosingOrClosed) {
+      // The port has already started closing or aborted (for example OT-SES-943 overloaded in the
+      // same clock tick, or a peer close, malformed, or oversized event); its event must not be
+      // overwritten with going-away.
+      return;
+    }
+    if (_hasWriteInFlight) {
+      // OT-SES-943: silence expired during a started write; end the connection with no close
+      // code once the write is taken, or let the 30 s write bound abort `overloaded` first.
+      _silenceExpired = true;
+      _silenceTimer?.cancel();
+      _silenceTimer = null;
+      _incompleteMessageTimer?.cancel();
+      _incompleteMessageTimer = null;
       return;
     }
     // Not a session close: there is no code to send (OT-SES-940, OT-SES-242).
@@ -312,6 +392,14 @@ final class _WebSocketDuplex implements DuplexSession, LostConnection {
 
   void _end() {
     _silenceTimer?.cancel();
+    _silenceTimer = null;
+    _incompleteMessageTimer?.cancel();
+    _incompleteMessageTimer = null;
+    if (_port case final WriteTrackablePort port) {
+      port
+        ..onWriteTaken = null
+        ..onIncompleteMessage = null;
+    }
     for (final stream in _live.toList()) {
       stream._abandon();
     }

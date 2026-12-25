@@ -1,5 +1,7 @@
 import 'package:open_transport/session.dart';
 
+import 'websocket_port.dart';
+
 /// The WebSocket close code of a session close (spec/session.md section 4.7): 1000 for `done`, and
 /// 4000 plus the session code for the others.
 int webSocketCloseCode(SessionCloseCode code) =>
@@ -23,4 +25,27 @@ SessionCloseCode mapWebSocketClose(int? code, String reason) {
     }
   }
   return SessionCloseCode.protocolViolation;
+}
+
+/// Package-internal hook implemented by ports that track started non-close wire writes (OT-SES-943)
+/// and incomplete inbound messages (OT-SES-940), so the session duplex can defer a silence close
+/// until an in-flight write is taken or aborts `overloaded`, and enforce the 30 s bound from the
+/// first byte of an incomplete message regardless of interleaved pings and pongs.
+abstract interface class WriteTrackablePort implements WebSocketPort {
+  /// Whether a non-close frame write (binary or pong) is currently in flight on the transport.
+  bool get hasWriteInFlight;
+
+  /// Whether the port has already started closing or ended, so a close, malformed, or too-large
+  /// event must not be overwritten by a silence close firing in the same turn.
+  bool get isClosingOrClosed;
+
+  /// Whether bytes of an inbound data message have arrived that is not yet whole.
+  bool get hasIncompleteMessage;
+
+  /// Invoked synchronously when a started non-close frame write is taken by the transport.
+  set onWriteTaken(void Function()? callback);
+
+  /// Invoked synchronously when an incomplete inbound message starts (`true`, including a new
+  /// message started in the same chunk after a previous message completed) or ends (`false`).
+  set onIncompleteMessage(void Function(bool started)? callback);
 }

@@ -894,6 +894,94 @@ void main() {
       expect(session.closeCode, isNull);
       await session.close(SessionCloseCode.done);
     });
+
+    test(
+      'a backward wall-clock step during plain silence still closes at 30 s',
+      () async {
+        final clock = ManualClock(DateTime.utc(2026));
+        final quiet = MemoryPort();
+        final session = bindWebSocketSession(
+          port: quiet,
+          codec: _codec,
+          clock: clock,
+        );
+        clock
+          ..advance(const Duration(seconds: 10))
+          ..stepWallClock(const Duration(hours: -1))
+          ..advance(const Duration(milliseconds: 19999));
+        expect(session.closeCode, isNull);
+        expect(quiet.closes, isEmpty);
+        clock.advance(const Duration(milliseconds: 1));
+        expect(session.closeCode, SessionCloseCode.goingAway);
+        await session.whenClosed;
+        expect(quiet.closes, [(null, '')]);
+      },
+    );
+
+    test(
+      'a forward wall-clock step on a healthy session does not close it early',
+      () async {
+        final clock = ManualClock(DateTime.utc(2026));
+        final quiet = MemoryPort();
+        final session = bindWebSocketSession(
+          port: quiet,
+          codec: _codec,
+          clock: clock,
+        );
+        clock.advance(const Duration(seconds: 15));
+        quiet.deliver(WebSocketPing(Uint8List(0)));
+        await _pump();
+        // Wall clock jumps forward an hour while the peer keeps pinging every 15 s.
+        clock
+          ..advance(const Duration(seconds: 5))
+          ..stepWallClock(const Duration(hours: 1))
+          ..advance(const Duration(seconds: 10));
+        quiet.deliver(WebSocketPing(Uint8List(0)));
+        await _pump();
+        expect(session.closeCode, isNull);
+        expect(quiet.closes, isEmpty);
+        clock.advance(const Duration(seconds: 15));
+        quiet.deliver(WebSocketPing(Uint8List(0)));
+        await _pump();
+        expect(session.closeCode, isNull);
+        // Silence is still enforced 30 s after the last ping.
+        clock.advance(const Duration(milliseconds: 29999));
+        expect(session.closeCode, isNull);
+        clock.advance(const Duration(milliseconds: 1));
+        expect(session.closeCode, SessionCloseCode.goingAway);
+        await session.whenClosed;
+        expect(quiet.closes, [(null, '')]);
+      },
+    );
+
+    test(
+      'a clock that throws on re-arm keeps the earlier silence timer active',
+      () async {
+        final base = ManualClock(DateTime.utc(2026));
+        final clock = _FailAfterSchedulesClock(base, allow: 1);
+        final quiet = MemoryPort();
+        final caught = <Object>[];
+        await runZonedGuarded(() async {
+          final session = bindWebSocketSession(
+            port: quiet,
+            codec: _codec,
+            clock: clock,
+          );
+          base.advance(const Duration(seconds: 10));
+          quiet.deliver(const WebSocketPong());
+          await _pump();
+          expect(caught, [isA<StateError>()]);
+          expect(session.closeCode, isNull);
+          // The earlier timer armed at t = 0 s must still fire at t = 30 s.
+          base.advance(const Duration(milliseconds: 19999));
+          expect(session.closeCode, isNull);
+          base.advance(const Duration(milliseconds: 1));
+          expect(session.closeCode, SessionCloseCode.goingAway);
+          await session.whenClosed;
+          expect(quiet.closes, [(null, '')]);
+        }, (error, _) => caught.add(error));
+      },
+    );
   });
 
   group('OT-SES-226: an anonymous session on the fallback', () {
@@ -1148,4 +1236,24 @@ void main() {
       expect(port.closes, [(1000, 'done')]);
     });
   });
+}
+
+final class _FailAfterSchedulesClock implements SessionClock {
+  _FailAfterSchedulesClock(this._inner, {required this.allow});
+
+  final ManualClock _inner;
+  final int allow;
+  int _calls = 0;
+
+  @override
+  DateTime get utcNow => _inner.utcNow;
+
+  @override
+  SessionTimer schedule(Duration delay, void Function() callback) {
+    if (_calls >= allow) {
+      throw StateError('clock schedule failed');
+    }
+    _calls++;
+    return _inner.schedule(delay, callback);
+  }
 }

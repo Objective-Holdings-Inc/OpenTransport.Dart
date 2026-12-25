@@ -74,11 +74,12 @@ abstract interface class WebSocketPort {
   /// [WebSocketTooLarge]. Listen once.
   Stream<WebSocketEvent> get events;
 
-  /// Sends one binary message. Messages go out in the order of the calls. The future completes when the
-  /// transport took the bytes, and also when the port itself ended the connection while the send waited
-  /// on a stalled socket (its close timeout or a silence close): the bytes are then not delivered, and
-  /// the session already holds its close code. It fails only with [WebSocketSendFailed], when the
-  /// connection is closed or the transport fails; the port then ends [events] with its close.
+  /// Sends one binary message. Messages go out in the order of the calls. The future completes when
+  /// the transport took the bytes, or fails with [WebSocketSendFailed] when the connection is
+  /// closed, the transport fails, or a started write exceeds the 30 s bound of OT-SES-943 (in
+  /// which case the port aborts the transport with no close frame and ends [events] with
+  /// `overloaded`). When another close ends the connection while a started write is still pending,
+  /// the port ends [events] with its close and abandons queued unstarted writes.
   Future<void> send(Uint8List message);
 
   /// Sends a close frame and ends the connection. A null [code] sends a close frame with no status code
