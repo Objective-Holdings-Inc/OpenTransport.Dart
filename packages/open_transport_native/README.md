@@ -66,11 +66,25 @@ or does nothing.
 
 ## Build
 
-`hook/build.dart` compiles `native/` with `native_toolchain_rust` when a Dart or Flutter build asks for the native
-assets. **No prebuilt binary is shipped and none is promised**: every build here is from source, so a build needs
-`rustup` (the toolchain and the targets that `native/rust-toolchain.toml` pins) and a C compiler for the target
-(the `ring` crate compiles C and assembly through `cc`). Whether a published package would ship prebuilt binaries or
-keep building from source is not decided (issue 22); this README changes when it is.
+`hook/build.dart` compiles `native/` with `native_toolchain_rust` (`>=1.2.0`) when a Dart or Flutter build asks for
+the native assets.
+
+### Publish policy
+
+**Build from source; no prebuilt binaries.** `open_transport_native` currently carries `publish_to: none`
+(`docs/release.md`). Both while unpublished and if published to pub.dev, this package ships source only and does not
+commit or bundle prebuilt native libraries in the package archive. Every consumer and CI build compiles `native/`
+through `hook/build.dart`, so a build requires:
+
+- `rustup` with the toolchain and targets pinned in `native/rust-toolchain.toml` (or an exact-version `cargo` and
+  `rustc` on `PATH` matching `native/rust-toolchain.toml`, which `native_toolchain_rust >= 1.2.0` accepts without
+  `rustup`), and
+- a C compiler and platform SDK for the target (`ring` compiles C and assembly through `cc`).
+
+Any future published archive or binary distribution must carry `native/THIRD-PARTY-NOTICES.txt` (generated and checked
+against `native/Cargo.lock` by `dart run tool/rust_notices.dart --check`).
+
+### Platform status
 
 What this repository shows for each platform:
 
@@ -78,12 +92,50 @@ What this repository shows for each platform:
 | --- | --- | --- |
 | Linux x86_64 | `x86_64-unknown-linux-gnu` | built by the hook, `dart test` and `cargo test` locally; a CI job for it is configured (GitHub Actions are off until the owner switches them on) |
 | Linux aarch64 | `aarch64-unknown-linux-gnu` | in the target list; not built here |
-| macOS | `aarch64-apple-darwin`, `x86_64-apple-darwin` | in the target list; not built here, and what a build needs there is not checked here |
+| macOS | `aarch64-apple-darwin`, `x86_64-apple-darwin` | both targets built by `hook/build.dart` (dynamic `.dylib` and static `.a`) on macOS arm64 with Xcode; offline `dart test` (fake adapter, base address, handle/finalizer/isolate-restart accounting) and `cargo test` passed on `aarch64-apple-darwin` (`x86_64-apple-darwin` not executed on Intel hardware here; live `conformance_test.dart` needs `OT_NOTES_HOST` built from OpenTransport.NET) |
 | Windows | `x86_64-pc-windows-msvc`, `aarch64-pc-windows-msvc` | in the target list; not built here (the Dart packages run on a hosted Windows runner, the native hook does not). `x86_64` uses the MSVC C compiler (Visual Studio Build Tools); `ring` forces `clang` for `aarch64` (`ring`'s `build.rs`) |
 | Android | `aarch64-linux-android`, `armv7-linux-androideabi`, `x86_64-linux-android` | in the target list; not built here. The Android NDK supplies the C compiler and the linker |
-| iOS | `aarch64-apple-ios`, `aarch64-apple-ios-sim`, `x86_64-apple-ios` | in the target list; not built here, and what a build needs there is not checked here |
+| iOS | `aarch64-apple-ios`, `aarch64-apple-ios-sim`, `x86_64-apple-ios` | all three targets built by `hook/build.dart` (dynamic `.dylib` and static `.a`) on macOS arm64 with Xcode (`iphoneos` and `iphonesimulator` SDKs); not executed on an iOS device or simulator here |
 
 A row that says "not built here" is not a claim that the package works there: nothing of it was run on that platform.
+
+### Per-platform toolchains
+
+- **macOS and iOS (Xcode)**: Xcode (or Apple Command Line Tools for macOS only) supplies `clang` and the Apple SDKs
+  via `xcrun`. `native/Cargo.toml` builds both `cdylib` (`.dylib`) and `staticlib` (`.a`), and `hook/build.dart`
+  selects whichever `link_mode_preference` asks for. The Apple Rust targets pinned in `native/rust-toolchain.toml` are:
+  - `aarch64-apple-darwin` and `x86_64-apple-darwin` (`macosx` SDK)
+  - `aarch64-apple-ios` (`iphoneos` SDK, iOS device)
+  - `aarch64-apple-ios-sim` (`iphonesimulator` SDK, Apple silicon simulator)
+  - `x86_64-apple-ios` (`iphonesimulator` SDK, Intel simulator)
+- **Android (NDK)**: Android NDK r27 or later (`native_toolchain_rust` checks for API 35 wrappers). From the NDK
+  compiler directory `<ndk>/toolchains/llvm/prebuilt/<host-tag>/bin/` handed to the hook, `native_toolchain_rust`
+  invokes `<ndk-triple><api>-clang`, `<ndk-triple><api>-clang++`, and `llvm-ranlib`, using:
+  - `aarch64-linux-android<api>-clang` for `aarch64-linux-android`
+  - `armv7a-linux-androideabi<api>-clang` (with sysroot include `arm-linux-androideabi`) for `armv7-linux-androideabi`
+  - `x86_64-linux-android<api>-clang` for `x86_64-linux-android`
+  On `aarch64-linux-android` and `x86_64-linux-android`, `native_toolchain_rust` automatically adds
+  `-Wl,-z,max-page-size=16384` for 16 KB page-size alignment unless custom `RUSTFLAGS` are configured.
+- **Windows (long paths)**: `ring`'s C and assembly build paths under `.dart_tool/hooks_runner/...` can exceed
+  Windows's legacy `MAX_PATH` limit in deep checkouts. Keep the checkout in a short directory or set `CARGO_TARGET_DIR`
+  to a short path (`native_toolchain_rust >= 1.1.0` honors `CARGO_TARGET_DIR`), and enable Windows long-path support.
+
+### Verifying the build hook
+
+`tool/verify_hook.dart` runs `hook/build.dart` directly with an explicit allow-listed environment (no wildcard
+`CARGO_*` or secret tokens), unconditionally setting `CARGO_TARGET_DIR` to `.dart_tool/verify_hook/target/` (never
+`/tmp`), draining child output concurrently into bounded tail buffers with a deadline (default 15 minutes), and
+redacting `[CONFIG]` blocks, sensitive env dump lines, and proxy credentials before echoing failure output. If the
+parent hook exits normally and an orphan descendant holds stdout/stderr open past the deadline, stream subscriptions
+are cancelled and the script fails non-zero without signalling the exited root PID (so that orphan descendant may
+survive). It fails non-zero unless the hook succeeds and emits a non-empty regular file (not a symlink) whose resolved
+path lies strictly inside `<resolvedTargetDir>/<triple>/release/` matching the requested link mode:
+
+```text
+cd packages/open_transport_native
+dart tool/verify_hook.dart                                 # current host target
+dart tool/verify_hook.dart --apple --link-mode=both        # macOS + iOS (dynamic and static) on macOS with Xcode
+```
 
 Two notes for a development server on the same machine as the client:
 
@@ -112,11 +164,17 @@ OT_NATIVE_CONFORMANCE=1 OT_NOTES_HOST=<OpenTransport.Samples.Notes.dll> \
 ```
 
 `test/handle_accounting_test.dart` loads the same native core. Run it in its
-own `dart test` process. It passes `0x1` as every pointer the core reads, and
-binds finalizer tokens that are released or dropped; the token count shows that
-a dropped token was finalized and a released one was not freed twice. These
-tokens hold no live handle: only the live test shows a finalizer releasing a
-real session.
+own `dart test` process. It passes `0x1` as every pointer the core reads,
+binds finalizer tokens that are released or dropped (the token count shows that
+a dropped token was finalized and a released one was not freed twice), spawns
+child isolates that initialize the core and exit to verify that the
+process-wide runtime survives isolate restarts, and binds a finalizer token to
+handle `0` in a child isolate that exits without releasing it to verify
+`otTokenCount()` returns to the baseline via `FfiNativeTransport.lifetime`.
+Live `ot_init` orphan-handle reaping (an isolate exiting while owning a live
+session or stream handle) is currently untested: offline tests hold no live
+handle, and `conformance_test.dart` tests GC finalization of a dropped session
+only, not `ot_init` port probing.
 
 CI (Linux, when Actions are on) runs the offline tests below and `cargo test`; it builds the Rust core
 for them. The live test is a local run only. The fake adapter tests do not load the core:

@@ -11,7 +11,7 @@ environment:
 dependencies:
   ffi: ^2.2.0
   hooks: ^2.2.0
-  native_toolchain_rust: ^1.0.7
+  native_toolchain_rust: ^1.2.0
   open_transport: ">=0.2.0 <0.2.1"
 
 dev_dependencies:

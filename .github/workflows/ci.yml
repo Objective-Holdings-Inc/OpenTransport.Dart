@@ -172,6 +172,7 @@ jobs:
         run: |
           dart test test/native_duplex_test.dart test/base_address_test.dart
           dart test test/handle_accounting_test.dart
+          dart test test/verify_hook_test.dart
       - name: Test the native crate
         if: ${{ matrix.os == 'ubuntu-latest' }}
         working-directory: packages/open_transport_native/native

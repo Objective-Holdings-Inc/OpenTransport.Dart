@@ -122,6 +122,65 @@ void main() {
     expect(otTokenCount(), tokens);
     expect(transport.handleCount(), baseline);
   });
+
+  test('the native core survives isolate exit and re-initialization in new isolates', () async {
+    final transport = FfiNativeTransport.instance;
+    final baseline = transport.handleCount();
+
+    for (var round = 0; round < 2; round++) {
+      final outcome = await Isolate.run(() async {
+        final isolateTransport = FfiNativeTransport.instance;
+        final reply = await isolateTransport.connect(
+          url: 'https://unresolvable.invalid/',
+          connectHost: null,
+          hashes: Uint8List(0),
+          allowAnyCertificate: false,
+          headers: Uint8List(0),
+          idleMs: 30000,
+          keepAliveMs: 10000,
+        );
+        return (
+          status: reply.status,
+          handles: isolateTransport.handleCount(),
+          pending: isolateTransport.pending,
+        );
+      });
+      expect(outcome.status, NativeStatus.error);
+      expect(outcome.handles, baseline);
+      expect(outcome.pending, 0);
+    }
+
+    // The original isolate still receives completions after child isolates exit.
+    final after = await transport.connect(
+      url: 'https://unresolvable.invalid/',
+      connectHost: null,
+      hashes: Uint8List(0),
+      allowAnyCertificate: false,
+      headers: Uint8List(0),
+      idleMs: 30000,
+      keepAliveMs: 10000,
+    );
+    expect(after.status, NativeStatus.error);
+    expect(transport.handleCount(), baseline);
+    expect(transport.pending, 0);
+  }, timeout: const Timeout(Duration(seconds: 30)));
+
+  test('a token bound in a child isolate that exits without releasing is finalized', () async {
+    final transport = FfiNativeTransport.instance;
+    final baselineHandles = transport.handleCount();
+    final baselineTokens = otTokenCount();
+
+    final boundInChild = await Isolate.run(() {
+      final owner = _Owner();
+      FfiNativeTransport.lifetime.bind(owner, _neverIssued, session: true);
+      return otTokenCount();
+    });
+
+    expect(boundInChild, baselineTokens + 1);
+    await collectGarbageUntil(() => otTokenCount() == baselineTokens);
+    expect(otTokenCount(), baselineTokens);
+    expect(transport.handleCount(), baselineHandles);
+  }, timeout: const Timeout(Duration(seconds: 30)));
 }
 
 /// The crate's refusal of an address below its pointer floor.
