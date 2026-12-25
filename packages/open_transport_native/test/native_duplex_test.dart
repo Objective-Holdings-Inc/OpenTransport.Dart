@@ -5,7 +5,7 @@ import 'dart:typed_data';
 
 import 'package:open_transport/session.dart';
 import 'package:open_transport_native/open_transport_native.dart'
-    show nativeBaseAddress;
+    show connectNativeSession, nativeBaseAddress;
 import 'package:open_transport_native/src/native/native_status.dart';
 import 'package:open_transport_native/src/native/native_transport.dart';
 import 'package:open_transport_native/src/session/native_duplex.dart';
@@ -628,6 +628,51 @@ void main() {
     expect(fake.closes.single.$3, isEmpty);
   });
 
+  test('connectTimeout is validated and forwarded in milliseconds', () async {
+    final opened = await openNativeSession(
+      url: Uri.parse('https://example.com/session'),
+      codec: SessionCodecKind.messagePack,
+      transport: fake,
+    );
+    expect(fake.connectTimeoutMs, 15000);
+    await opened.close(SessionCloseCode.done);
+
+    fake.connectTimeoutMs = null;
+    final connected = await connectNativeSession(
+      url: Uri.parse('https://example.com/session'),
+      codec: SessionCodecKind.messagePack,
+      transport: fake,
+      lifetime: const NoNativeLifetime(),
+    );
+    expect(fake.connectTimeoutMs, 15000);
+    await connected.close(SessionCloseCode.done);
+
+    final custom = await _open(
+      fake,
+      connectTimeout: const Duration(seconds: 7),
+    );
+    expect(fake.connectTimeoutMs, 7000);
+    await custom.close(SessionCloseCode.done);
+
+    final subMs = await _open(
+      fake,
+      connectTimeout: const Duration(microseconds: 500),
+    );
+    expect(fake.connectTimeoutMs, 1);
+    await subMs.close(SessionCloseCode.done);
+
+    final rejected = FakeNative();
+    await expectLater(
+      _open(rejected, connectTimeout: Duration.zero),
+      throwsA(isA<ArgumentError>()),
+    );
+    await expectLater(
+      _open(rejected, connectTimeout: const Duration(milliseconds: -1)),
+      throwsA(isA<ArgumentError>()),
+    );
+    expect(rejected.connectCalls, 0);
+  });
+
   group('handle lifetime', () {
     late RecordingLifetime lifetime;
 
@@ -960,6 +1005,7 @@ final class FakeNative implements NativeTransport {
   bool? allowAny;
   int? idleMs;
   int? keepAliveMs;
+  int? connectTimeoutMs;
   Uint8List? headers;
   Completer<NativeReply>? connectHeld;
   Completer<NativeReply>? _closed;
@@ -1003,12 +1049,14 @@ final class FakeNative implements NativeTransport {
     required Uint8List headers,
     required int idleMs,
     required int keepAliveMs,
+    required int connectTimeoutMs,
   }) {
     connectCalls++;
     connectedUrls.add(url);
     allowAny = allowAnyCertificate;
     this.idleMs = idleMs;
     this.keepAliveMs = keepAliveMs;
+    this.connectTimeoutMs = connectTimeoutMs;
     this.headers = Uint8List.fromList(headers);
     if (holdConnect) {
       connectHeld = Completer<NativeReply>();

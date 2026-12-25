@@ -17,6 +17,7 @@ use crate::h3;
 
 const ADDRESS_TIMEOUT: Duration = Duration::from_secs(4);
 const CLOSE_ACK_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_INFORMATIONAL_RESPONSES: usize = 8;
 
 /// Idle timeout bounds of OT-SES-021, in milliseconds: 30 s through 1 h.
 pub const IDLE_MIN_MS: u128 = 30_000;
@@ -48,6 +49,7 @@ pub struct ConnectOptions {
     pub headers: Vec<(String, String)>,
     pub idle: Duration,
     pub keep_alive: Duration,
+    pub connect_timeout: Duration,
 }
 
 /// What ended the session, as observed on the CONNECT stream.
@@ -66,6 +68,7 @@ pub struct Session {
     session_id: u64,
     connect_send: Arc<Mutex<quinn::SendStream>>,
     closed: watch::Receiver<CloseEvent>,
+    peer_closed: watch::Receiver<bool>,
     /// The first WebTransport bidirectional stream, opened during connect. Taken once.
     control: Mutex<Option<(quinn::SendStream, quinn::RecvStream)>>,
     _endpoint: quinn::Endpoint,
@@ -103,117 +106,12 @@ impl Session {
         let mut client = quinn::ClientConfig::new(Arc::new(QuicClientConfig::try_from(tls)?));
         client.transport_config(Arc::new(transport));
 
+        let deadline = tokio::time::Instant::now() + options.connect_timeout;
         let dial_host = options.connect_host.as_deref().unwrap_or(&target.host);
-        let (endpoint, connection) = dial(dial_host, target.port, &target.host, client).await?;
+        let (endpoint, connection) =
+            dial(dial_host, target.port, &target.host, client, deadline).await?;
 
-        let mut control_out = connection.open_uni().await?;
-        control_out.write_all(&h3::client_control_stream()).await?;
-
-        let (settings_tx, mut settings_rx) = watch::channel(None);
-        tokio::spawn(accept_uni_streams(
-            connection.clone(),
-            settings_tx,
-            control_out,
-        ));
-
-        let settings = tokio::time::timeout(ADDRESS_TIMEOUT, async {
-            loop {
-                let current = settings_rx.borrow().clone();
-                if let Some(settings) = current {
-                    return Ok(settings);
-                }
-                if settings_rx.changed().await.is_err() {
-                    return Err(ConnectError::Failed(
-                        "connection closed before HTTP/3 SETTINGS".into(),
-                    ));
-                }
-            }
-        })
-        .await
-        .map_err(|_| ConnectError::Failed("timed out waiting for HTTP/3 SETTINGS".into()))??;
-        if settings.get(&h3::SETTINGS_ENABLE_WEBTRANSPORT_DRAFT02) != Some(&1) {
-            return Err(ConnectError::Failed(
-                "the server's HTTP/3 SETTINGS do not enable WebTransport".into(),
-            ));
-        }
-
-        let (mut connect_send, mut connect_recv) = connection.open_bi().await?;
-        let session_id = quinn::VarInt::from(connect_send.id()).into_inner();
-        connect_send
-            .write_all(&h3::connect_request(
-                &target.authority,
-                &target.path,
-                &options.headers,
-            ))
-            .await?;
-
-        let (status, response_fields) = loop {
-            match h3::read_frame(&mut connect_recv).await? {
-                None => {
-                    return Err(ConnectError::Failed(
-                        "server closed the CONNECT stream without a response".into(),
-                    ))
-                }
-                Some((h3::HEADERS_FRAME, payload)) => {
-                    let response = h3::decode_response(&payload)?;
-                    if response.status >= 200 {
-                        break (response.status, response.fields);
-                    }
-                }
-                Some(_) => {}
-            }
-        };
-        if !(200..300).contains(&status) {
-            connection.close(quinn::VarInt::from_u32(h3::H3_NO_ERROR), b"");
-            return Err(ConnectError::Rejected(status));
-        }
-        if let Err(error) = h3::negotiated_protocol(&options.headers, &response_fields) {
-            connection.close(quinn::VarInt::from_u32(h3::H3_NO_ERROR), b"");
-            return Err(ConnectError::Failed(error));
-        }
-
-        let (mut control_send, control_recv) = connection.open_bi().await?;
-        let mut header = Vec::with_capacity(9);
-        h3::put_varint(&mut header, h3::WT_BIDI_SIGNAL);
-        h3::put_varint(&mut header, session_id);
-        control_send
-            .write_all(&header)
-            .await
-            .map_err(|error| ConnectError::Failed(crate::describe(&error)))?;
-
-        let (closed_tx, closed) = watch::channel(CloseEvent::Pending);
-        let connect_send = Arc::new(Mutex::new(connect_send));
-        let watched = connection.clone();
-        let capsule_tx = closed_tx.clone();
-        tokio::spawn(async move {
-            tokio::select! {
-                biased;
-                found = read_connect_capsules(connect_recv) => {
-                    match found {
-                        Ok(Some((code, reason))) => {
-                            publish(&capsule_tx, CloseEvent::Capsule { code, reason });
-                        }
-                        _ => publish(&capsule_tx, CloseEvent::Abrupt),
-                    }
-                }
-                _ = watched.closed() => publish(&capsule_tx, CloseEvent::Abrupt),
-            }
-            watched.close(quinn::VarInt::from_u32(h3::H3_NO_ERROR), b"");
-        });
-        let datagrams = connection.clone();
-        let datagram_send = Arc::clone(&connect_send);
-        tokio::spawn(async move {
-            refuse_datagrams(datagrams, datagram_send, closed_tx).await;
-        });
-
-        Ok(Session {
-            connection,
-            session_id,
-            connect_send,
-            closed,
-            control: Mutex::new(Some((control_send, control_recv))),
-            _endpoint: endpoint,
-        })
+        negotiate(endpoint, connection, &target, &options.headers, deadline).await
     }
 
     /// Takes the control stream opened during connect. A second call returns `None`.
@@ -251,13 +149,25 @@ impl Session {
         }
     }
 
-    /// Writes a CLOSE_WEBTRANSPORT_SESSION capsule, waits up to 5 s for the peer to acknowledge
-    /// it, then closes the QUIC connection with HTTP/3 NO_ERROR.
+    /// Writes a CLOSE_WEBTRANSPORT_SESSION capsule and finishes our half of the CONNECT stream,
+    /// then waits for the peer's half of the CONNECT stream to end for any reason (capsule,
+    /// malformed frame, reset, connection loss, or FIN), and finally closes the QUIC connection
+    /// with HTTP/3 NO_ERROR. The 5 s `CLOSE_ACK_TIMEOUT` covers the whole capsule exchange
+    /// (acquiring the send lock, writing the frame, finishing the stream, and waiting for the
+    /// peer's half to end).
     ///
-    /// The 5 s bound matches the reference binding's close acknowledgement wait. The capsule is
-    /// the application close. The QUIC close carries no application reason.
+    /// Waiting only for QUIC transport acknowledgement of our FIN races the peer's capsule reader
+    /// against `CONNECTION_CLOSE`, which can turn a clean close into an abrupt `going-away`. The
+    /// capsule is the application close; the QUIC close carries no application reason.
     pub async fn close(&self, code: u32, reason: &[u8]) {
-        close_connection(&self.connection, &self.connect_send, code, reason).await;
+        close_connection(
+            &self.connection,
+            &self.connect_send,
+            &self.peer_closed,
+            code,
+            reason,
+        )
+        .await;
     }
 }
 
@@ -265,12 +175,37 @@ impl Session {
 const PROTOCOL_VIOLATION: u32 = 1;
 const PROTOCOL_VIOLATION_REASON: &[u8] = b"protocol-violation";
 
+/// Watches the peer's half of the CONNECT stream until it delivers a CLOSE capsule, ends, or the
+/// connection closes, then signals `peer_closed` and closes the QUIC connection with `H3_NO_ERROR`.
+async fn watch_connect_recv(
+    connect_recv: quinn::RecvStream,
+    connection: quinn::Connection,
+    closed: watch::Sender<CloseEvent>,
+    peer_closed: watch::Sender<bool>,
+) {
+    tokio::select! {
+        biased;
+        found = read_connect_capsules(connect_recv) => {
+            match found {
+                Ok(Some((code, reason))) => {
+                    publish(&closed, CloseEvent::Capsule { code, reason });
+                }
+                _ => publish(&closed, CloseEvent::Abrupt),
+            }
+        }
+        _ = connection.closed() => publish(&closed, CloseEvent::Abrupt),
+    }
+    let _ = peer_closed.send(true);
+    connection.close(quinn::VarInt::from_u32(h3::H3_NO_ERROR), b"");
+}
+
 /// The first QUIC datagram closes the session. The receive buffer stays open so a peer that
 /// requires the HTTP/3 datagram settings still accepts the CONNECT.
 async fn refuse_datagrams(
     connection: quinn::Connection,
     connect_send: Arc<Mutex<quinn::SendStream>>,
     closed: watch::Sender<CloseEvent>,
+    peer_closed: watch::Receiver<bool>,
 ) {
     if connection.read_datagram().await.is_err() {
         return;
@@ -285,24 +220,188 @@ async fn refuse_datagrams(
     close_connection(
         &connection,
         &connect_send,
+        &peer_closed,
         PROTOCOL_VIOLATION,
         PROTOCOL_VIOLATION_REASON,
     )
     .await;
 }
 
+/// Runs the HTTP/3 SETTINGS exchange, extended CONNECT, and control-stream setup on an already
+/// dialed QUIC connection, bounded by `deadline`. Closes `connection` on any error or expiry.
+async fn negotiate(
+    endpoint: quinn::Endpoint,
+    connection: quinn::Connection,
+    target: &Target,
+    headers: &[(String, String)],
+    deadline: tokio::time::Instant,
+) -> Result<Session, ConnectError> {
+    let handshake = async {
+        let mut control_out = connection.open_uni().await?;
+        control_out.write_all(&h3::client_control_stream()).await?;
+
+        let (settings_tx, mut settings_rx) = watch::channel(None);
+        tokio::spawn(accept_uni_streams(
+            connection.clone(),
+            settings_tx,
+            control_out,
+        ));
+
+        let settings = loop {
+            let current = settings_rx.borrow().clone();
+            if let Some(settings) = current {
+                break settings;
+            }
+            if settings_rx.changed().await.is_err() {
+                return Err(ConnectError::Failed(
+                    "connection closed before HTTP/3 SETTINGS".into(),
+                ));
+            }
+        };
+        if settings.get(&h3::SETTINGS_ENABLE_WEBTRANSPORT_DRAFT02) != Some(&1) {
+            return Err(ConnectError::Failed(
+                "the server's HTTP/3 SETTINGS do not enable WebTransport".into(),
+            ));
+        }
+
+        let (mut connect_send, mut connect_recv) = connection.open_bi().await?;
+        let session_id = quinn::VarInt::from(connect_send.id()).into_inner();
+        connect_send
+            .write_all(&h3::connect_request(
+                &target.authority,
+                &target.path,
+                headers,
+            ))
+            .await?;
+
+        let mut informational_count = 0usize;
+        let (status, response_fields) = loop {
+            match h3::read_frame(&mut connect_recv).await? {
+                None => {
+                    return Err(ConnectError::Failed(
+                        "server closed the CONNECT stream without a response".into(),
+                    ))
+                }
+                Some((h3::HEADERS_FRAME, payload)) => {
+                    let response = h3::decode_response(&payload)?;
+                    if response.status >= 200 {
+                        break (response.status, response.fields);
+                    }
+                    informational_count += 1;
+                    if informational_count > MAX_INFORMATIONAL_RESPONSES {
+                        return Err(ConnectError::Failed(
+                            "too many informational responses to CONNECT".into(),
+                        ));
+                    }
+                }
+                Some(_) => {}
+            }
+        };
+        if !(200..300).contains(&status) {
+            return Err(ConnectError::Rejected(status));
+        }
+        if let Err(error) = h3::negotiated_protocol(headers, &response_fields) {
+            return Err(ConnectError::Failed(error));
+        }
+
+        let (mut control_send, control_recv) = connection.open_bi().await?;
+        let mut header = Vec::with_capacity(9);
+        h3::put_varint(&mut header, h3::WT_BIDI_SIGNAL);
+        h3::put_varint(&mut header, session_id);
+        control_send
+            .write_all(&header)
+            .await
+            .map_err(|error| ConnectError::Failed(crate::describe(&error)))?;
+
+        Ok((
+            session_id,
+            connect_send,
+            connect_recv,
+            control_send,
+            control_recv,
+        ))
+    };
+
+    let (session_id, connect_send, connect_recv, control_send, control_recv) =
+        match tokio::time::timeout_at(deadline, handshake).await {
+            Ok(Ok(established)) => established,
+            Ok(Err(error)) => {
+                connection.close(quinn::VarInt::from_u32(h3::H3_NO_ERROR), b"");
+                return Err(error);
+            }
+            Err(_) => {
+                connection.close(quinn::VarInt::from_u32(h3::H3_NO_ERROR), b"");
+                return Err(ConnectError::Failed(
+                    "WebTransport connect timed out".into(),
+                ));
+            }
+        };
+
+    let (closed_tx, closed) = watch::channel(CloseEvent::Pending);
+    let (peer_closed_tx, peer_closed) = watch::channel(false);
+    let connect_send = Arc::new(Mutex::new(connect_send));
+    let watched = connection.clone();
+    let capsule_tx = closed_tx.clone();
+    tokio::spawn(watch_connect_recv(
+        connect_recv,
+        watched,
+        capsule_tx,
+        peer_closed_tx,
+    ));
+    let datagrams = connection.clone();
+    let datagram_send = Arc::clone(&connect_send);
+    let datagram_peer_closed = peer_closed.clone();
+    tokio::spawn(async move {
+        refuse_datagrams(datagrams, datagram_send, closed_tx, datagram_peer_closed).await;
+    });
+
+    Ok(Session {
+        connection,
+        session_id,
+        connect_send,
+        closed,
+        peer_closed,
+        control: Mutex::new(Some((control_send, control_recv))),
+        _endpoint: endpoint,
+    })
+}
+
 async fn close_connection(
     connection: &quinn::Connection,
     connect_send: &Mutex<quinn::SendStream>,
+    peer_closed: &watch::Receiver<bool>,
     code: u32,
     reason: &[u8],
 ) {
+    close_connection_with_timeout(
+        connection,
+        connect_send,
+        peer_closed,
+        code,
+        reason,
+        CLOSE_ACK_TIMEOUT,
+    )
+    .await;
+}
+
+async fn close_connection_with_timeout(
+    connection: &quinn::Connection,
+    connect_send: &Mutex<quinn::SendStream>,
+    peer_closed: &watch::Receiver<bool>,
+    code: u32,
+    reason: &[u8],
+    timeout: Duration,
+) {
     if let Ok(frame) = h3::encode_close_frame(code, reason) {
-        let mut send = connect_send.lock().await;
-        if send.write_all(&frame).await.is_ok() {
-            let _ = send.finish();
-            let _ = tokio::time::timeout(CLOSE_ACK_TIMEOUT, send.stopped()).await;
-        }
+        let mut rx = peer_closed.clone();
+        let _ = tokio::time::timeout(timeout, async {
+            let mut send = connect_send.lock().await;
+            if send.write_all(&frame).await.is_ok() {
+                let _ = send.finish();
+                let _ = rx.wait_for(|done| *done).await;
+            }
+        })
+        .await;
     }
     connection.close(quinn::VarInt::from_u32(h3::H3_NO_ERROR), b"");
 }
@@ -410,13 +509,20 @@ async fn dial(
     port: u16,
     server_name: &str,
     client: quinn::ClientConfig,
+    deadline: tokio::time::Instant,
 ) -> Result<(quinn::Endpoint, quinn::Connection), ConnectError> {
-    let resolved = tokio::net::lookup_host((host, port))
+    let resolved = tokio::time::timeout_at(deadline, tokio::net::lookup_host((host, port)))
         .await
+        .map_err(|_| ConnectError::Failed("timed out resolving host".into()))?
         .map(|found| found.collect());
     let addresses = with_localhost_fallback(host, port, resolved)?;
     let mut last_error = format!("{host} did not resolve");
     for address in addresses {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return Err(ConnectError::Failed("QUIC handshake timed out".into()));
+        }
+        let per_address = remaining.min(ADDRESS_TIMEOUT);
         let bind: SocketAddr = if address.is_ipv6() {
             "[::]:0".parse()?
         } else {
@@ -430,7 +536,7 @@ async fn dial(
                 .await
                 .map_err(|error| error.to_string())
         };
-        match tokio::time::timeout(ADDRESS_TIMEOUT, attempt).await {
+        match tokio::time::timeout(per_address, attempt).await {
             Ok(Ok(connection)) => return Ok((endpoint, connection)),
             Ok(Err(error)) => last_error = format!("{address}: {error}"),
             Err(_) => last_error = format!("{address}: QUIC handshake timed out"),
@@ -570,9 +676,12 @@ impl ServerCertVerifier for PinnedVerifier {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::{
-        check_timeouts, refuse_datagrams, with_localhost_fallback, CloseEvent, PinnedVerifier,
-        Target, IDLE_MAX_MS, IDLE_MIN_MS, PROTOCOL_VIOLATION, PROTOCOL_VIOLATION_REASON,
+        check_timeouts, close_connection, close_connection_with_timeout, negotiate,
+        refuse_datagrams, watch_connect_recv, with_localhost_fallback, CloseEvent, ConnectError,
+        PinnedVerifier, Target, IDLE_MAX_MS, IDLE_MIN_MS, PROTOCOL_VIOLATION,
+        PROTOCOL_VIOLATION_REASON,
     };
+    use crate::h3;
     use std::io::{Error, ErrorKind};
     use std::net::SocketAddr;
     use std::sync::Arc;
@@ -658,9 +767,10 @@ pub(crate) mod tests {
         let (send, _recv) = pair.client.open_bi().await.expect("client stream");
         let send = Arc::new(tokio::sync::Mutex::new(send));
         let (tx, mut rx) = tokio::sync::watch::channel(CloseEvent::Pending);
+        let (_peer_tx, peer_rx) = tokio::sync::watch::channel(false);
         let connection = pair.client.clone();
         tokio::spawn(async move {
-            refuse_datagrams(connection, send, tx).await;
+            refuse_datagrams(connection, send, tx, peer_rx).await;
         });
         pair.server
             .send_datagram(bytes::Bytes::from_static(b"x"))
@@ -687,6 +797,326 @@ pub(crate) mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn close_waits_for_peer_connect_stream_end_before_closing_connection() {
+        let pair = quic_pair().await;
+        let (client_send, client_recv) = pair.client.open_bi().await.expect("client stream");
+        let client_send = Arc::new(tokio::sync::Mutex::new(client_send));
+        let (closed_tx, _closed_rx) = tokio::sync::watch::channel(CloseEvent::Pending);
+        let (peer_closed_tx, peer_closed_rx) = tokio::sync::watch::channel(false);
+        tokio::spawn(watch_connect_recv(
+            client_recv,
+            pair.client.clone(),
+            closed_tx,
+            peer_closed_tx,
+        ));
+        let client_conn = pair.client.clone();
+        let close_send = Arc::clone(&client_send);
+        let close_task = tokio::spawn(async move {
+            close_connection(&client_conn, &close_send, &peer_closed_rx, 0, b"done").await;
+        });
+
+        let (mut server_send, mut server_recv) =
+            pair.server.accept_bi().await.expect("server stream");
+        let bytes = server_recv
+            .read_to_end(256)
+            .await
+            .expect("server reads close frame");
+        assert_eq!(bytes, h3::encode_close_frame(0, b"done").unwrap());
+
+        // The QUIC transport ACKed the FIN, but the server has not closed its side of the CONNECT
+        // stream yet. Sending CONNECTION_CLOSE now races the server's capsule read.
+        let closed_early =
+            tokio::time::timeout(Duration::from_millis(200), pair.server.closed()).await;
+        assert!(
+            closed_early.is_err(),
+            "connection closed before peer finished the CONNECT stream: {closed_early:?}"
+        );
+
+        server_send
+            .finish()
+            .expect("server finishes connect stream");
+        tokio::time::timeout(Duration::from_secs(2), pair.server.closed())
+            .await
+            .expect("connection closes once peer finishes the CONNECT stream");
+        tokio::time::timeout(Duration::from_secs(2), close_task)
+            .await
+            .expect("close task finishes")
+            .expect("close task did not panic");
+    }
+
+    #[tokio::test]
+    async fn close_completes_immediately_when_peer_already_closed_connect_stream() {
+        let pair = quic_pair().await;
+        let (mut client_send, client_recv) = pair.client.open_bi().await.expect("client stream");
+        // Write an empty DATA frame so QUIC transmits the stream before the server finishes it.
+        client_send.write_all(&[0, 0]).await.expect("prime stream");
+        let client_send = Arc::new(tokio::sync::Mutex::new(client_send));
+        let (closed_tx, _closed_rx) = tokio::sync::watch::channel(CloseEvent::Pending);
+        let (peer_closed_tx, mut peer_closed_rx) = tokio::sync::watch::channel(false);
+        tokio::spawn(watch_connect_recv(
+            client_recv,
+            pair.client.clone(),
+            closed_tx,
+            peer_closed_tx,
+        ));
+
+        let (mut server_send, _server_recv) = pair.server.accept_bi().await.expect("server stream");
+        server_send.finish().expect("server finishes first");
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            peer_closed_rx.wait_for(|done| *done),
+        )
+        .await
+        .expect("client observes peer connect close")
+        .expect("watch open");
+
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            close_connection(&pair.client, &client_send, &peer_closed_rx, 0, b"done"),
+        )
+        .await
+        .expect("close_connection returns immediately when peer already closed");
+    }
+
+    #[tokio::test]
+    async fn close_returns_immediately_when_peer_closed_watch_is_already_signaled() {
+        let pair = quic_pair().await;
+        let (client_send, _client_recv) = pair.client.open_bi().await.expect("client stream");
+        let client_send = Arc::new(tokio::sync::Mutex::new(client_send));
+        let (_peer_closed_tx, peer_closed_rx) = tokio::sync::watch::channel(true);
+
+        assert!(
+            pair.client.close_reason().is_none(),
+            "connection starts open before close_connection"
+        );
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            close_connection(&pair.client, &client_send, &peer_closed_rx, 0, b"done"),
+        )
+        .await
+        .expect("close_connection returns immediately when peer_closed is already true");
+
+        // `finish()` only succeeds once; an error here proves `write_all` succeeded and reached
+        // `send.finish()` before `rx.wait_for` returned immediately.
+        assert!(
+            client_send.lock().await.finish().is_err(),
+            "connect_send was already finished by close_connection"
+        );
+        tokio::time::timeout(Duration::from_secs(2), pair.server.closed())
+            .await
+            .expect("connection closes after close_connection");
+    }
+
+    #[tokio::test]
+    async fn close_times_out_when_peer_reads_capsule_without_finishing_connect_stream() {
+        let pair = quic_pair().await;
+        let (client_send, client_recv) = pair.client.open_bi().await.expect("client stream");
+        let client_send = Arc::new(tokio::sync::Mutex::new(client_send));
+        let (closed_tx, _closed_rx) = tokio::sync::watch::channel(CloseEvent::Pending);
+        let (peer_closed_tx, peer_closed_rx) = tokio::sync::watch::channel(false);
+        tokio::spawn(watch_connect_recv(
+            client_recv,
+            pair.client.clone(),
+            closed_tx,
+            peer_closed_tx,
+        ));
+        let timeout = Duration::from_millis(200);
+        let client_conn = pair.client.clone();
+        let close_send = Arc::clone(&client_send);
+        let started = std::time::Instant::now();
+        let close_task = tokio::spawn(async move {
+            close_connection_with_timeout(
+                &client_conn,
+                &close_send,
+                &peer_closed_rx,
+                0,
+                b"done",
+                timeout,
+            )
+            .await;
+        });
+
+        let (_server_send, mut server_recv) = pair.server.accept_bi().await.expect("server stream");
+        let bytes = server_recv
+            .read_to_end(256)
+            .await
+            .expect("server reads close frame");
+        assert_eq!(bytes, h3::encode_close_frame(0, b"done").unwrap());
+
+        tokio::time::timeout(Duration::from_secs(2), close_task)
+            .await
+            .expect("close task finishes after timeout")
+            .expect("close task did not panic");
+        assert!(
+            started.elapsed() >= Duration::from_millis(150),
+            "close_connection returned before timeout elapsed: {:?}",
+            started.elapsed()
+        );
+        tokio::time::timeout(Duration::from_secs(2), pair.server.closed())
+            .await
+            .expect("connection closes once timeout expires");
+    }
+
+    #[tokio::test]
+    async fn close_times_out_when_peer_receive_window_blocks_capsule_write() {
+        let mut server_transport = quinn::TransportConfig::default();
+        server_transport.stream_receive_window(4u32.into());
+        let pair = quic_pair_with_server_transport(Some(server_transport)).await;
+        let (client_send, _client_recv) = pair.client.open_bi().await.expect("client stream");
+        let client_send = Arc::new(tokio::sync::Mutex::new(client_send));
+        let (_peer_closed_tx, peer_closed_rx) = tokio::sync::watch::channel(false);
+
+        let timeout = Duration::from_millis(200);
+        let client_conn = pair.client.clone();
+        let close_send = Arc::clone(&client_send);
+        let started = std::time::Instant::now();
+        let close_task = tokio::spawn(async move {
+            close_connection_with_timeout(
+                &client_conn,
+                &close_send,
+                &peer_closed_rx,
+                0,
+                b"window-blocked",
+                timeout,
+            )
+            .await;
+        });
+
+        // Accept the stream and hold it without reading so the 4-byte receive window never opens.
+        let (_server_send, _server_recv) = pair.server.accept_bi().await.expect("server stream");
+
+        tokio::time::timeout(Duration::from_secs(2), close_task)
+            .await
+            .expect("close task finishes despite blocked capsule write")
+            .expect("close task did not panic");
+        assert!(
+            started.elapsed() >= Duration::from_millis(150),
+            "close_connection returned before timeout elapsed: {:?}",
+            started.elapsed()
+        );
+        tokio::time::timeout(Duration::from_secs(2), pair.server.closed())
+            .await
+            .expect("connection closes after blocked write times out");
+    }
+
+    #[tokio::test]
+    async fn connect_times_out_and_closes_when_server_never_answers_connect() {
+        let pair = quic_pair().await;
+        let server = pair.server.clone();
+        let server_task = tokio::spawn(async move {
+            let mut control = server.open_uni().await.expect("server control stream");
+            control
+                .write_all(&h3::client_control_stream())
+                .await
+                .expect("server settings");
+            let (_connect_send, _connect_recv) =
+                server.accept_bi().await.expect("client connect stream");
+            server.closed().await;
+        });
+
+        let target = Target::parse("https://localhost/session").unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(200);
+        let result = tokio::time::timeout(
+            Duration::from_secs(2),
+            negotiate(pair._client_endpoint, pair.client, &target, &[], deadline),
+        )
+        .await
+        .expect("negotiate finishes at deadline");
+        assert!(matches!(result, Err(ConnectError::Failed(_))));
+
+        tokio::time::timeout(Duration::from_secs(2), pair.server.closed())
+            .await
+            .expect("connection closes when CONNECT times out");
+        tokio::time::timeout(Duration::from_secs(2), server_task)
+            .await
+            .expect("server task finishes")
+            .expect("server task did not panic");
+    }
+
+    #[tokio::test]
+    async fn connect_error_closes_connection_when_webtransport_not_enabled() {
+        let pair = quic_pair().await;
+        let server = pair.server.clone();
+        let server_task = tokio::spawn(async move {
+            let mut control = server.open_uni().await.expect("server control stream");
+            // CONTROL_STREAM (0x00) + empty SETTINGS_FRAME (0x04, length 0x00).
+            control
+                .write_all(&[0x00, 0x04, 0x00])
+                .await
+                .expect("server empty settings");
+            server.closed().await;
+        });
+
+        let target = Target::parse("https://localhost/session").unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        let result = tokio::time::timeout(
+            Duration::from_secs(2),
+            negotiate(pair._client_endpoint, pair.client, &target, &[], deadline),
+        )
+        .await
+        .expect("negotiate finishes on settings error");
+        assert!(matches!(result, Err(ConnectError::Failed(_))));
+
+        tokio::time::timeout(Duration::from_secs(2), pair.server.closed())
+            .await
+            .expect("connection closes when server does not enable WebTransport");
+        tokio::time::timeout(Duration::from_secs(2), server_task)
+            .await
+            .expect("server task finishes")
+            .expect("server task did not panic");
+    }
+
+    #[tokio::test]
+    async fn connect_rejects_too_many_informational_responses_and_closes_connection() {
+        let pair = quic_pair().await;
+        let server = pair.server.clone();
+        let server_task = tokio::spawn(async move {
+            let mut control = server.open_uni().await.expect("server control stream");
+            control
+                .write_all(&h3::client_control_stream())
+                .await
+                .expect("server settings");
+            let (mut connect_send, _connect_recv) =
+                server.accept_bi().await.expect("client connect stream");
+            // HEADERS_FRAME (0x01), length 3, QPACK prefix (0x00, 0x00), static index 24 (:status 103).
+            let info_103 = [0x01, 0x03, 0x00, 0x00, 0xD8];
+            for _ in 0..9 {
+                connect_send
+                    .write_all(&info_103)
+                    .await
+                    .expect("server 103 frame");
+            }
+            server.closed().await;
+        });
+
+        let target = Target::parse("https://localhost/session").unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let result = tokio::time::timeout(
+            Duration::from_secs(2),
+            negotiate(pair._client_endpoint, pair.client, &target, &[], deadline),
+        )
+        .await
+        .expect("negotiate rejects excessive 1xx well before deadline");
+        match result {
+            Err(ConnectError::Failed(message)) => {
+                assert!(
+                    message.contains("too many informational responses"),
+                    "unexpected error message: {message}"
+                );
+            }
+            _ => panic!("expected ConnectError::Failed for excessive 1xx responses"),
+        }
+
+        tokio::time::timeout(Duration::from_secs(2), pair.server.closed())
+            .await
+            .expect("connection closes after rejecting excessive 1xx responses");
+        tokio::time::timeout(Duration::from_secs(2), server_task)
+            .await
+            .expect("server task finishes")
+            .expect("server task did not panic");
+    }
+
     pub(crate) struct QuicPair {
         pub(crate) client: quinn::Connection,
         pub(crate) server: quinn::Connection,
@@ -695,6 +1125,12 @@ pub(crate) mod tests {
     }
 
     pub(crate) async fn quic_pair() -> QuicPair {
+        quic_pair_with_server_transport(None).await
+    }
+
+    async fn quic_pair_with_server_transport(
+        server_transport: Option<quinn::TransportConfig>,
+    ) -> QuicPair {
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let generated = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
         let cert_der = rustls::pki_types::CertificateDer::from(generated.cert);
@@ -707,9 +1143,12 @@ pub(crate) mod tests {
             .with_single_cert(vec![cert_der], key.into())
             .unwrap();
         server_crypto.alpn_protocols = vec![b"h3".to_vec()];
-        let server_config = quinn::ServerConfig::with_crypto(Arc::new(
+        let mut server_config = quinn::ServerConfig::with_crypto(Arc::new(
             quinn::crypto::rustls::QuicServerConfig::try_from(server_crypto).unwrap(),
         ));
+        if let Some(transport) = server_transport {
+            server_config.transport_config(Arc::new(transport));
+        }
         let server_endpoint =
             quinn::Endpoint::server(server_config, "127.0.0.1:0".parse().unwrap()).unwrap();
         let address = server_endpoint.local_addr().unwrap();

@@ -42,6 +42,7 @@ external int otHandleCount();
     Int64,
     Int64,
     Int64,
+    Int64,
   )
 >(symbol: 'ot_connect')
 external void otConnect(
@@ -56,6 +57,7 @@ external void otConnect(
   int headersLen,
   int idleMs,
   int keepAliveMs,
+  int connectTimeoutMs,
 );
 
 /// Completes with the peer-close record. No buffer crosses this call.

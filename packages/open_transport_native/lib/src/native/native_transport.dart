@@ -33,6 +33,7 @@ abstract interface class NativeTransport {
     required Uint8List headers,
     required int idleMs,
     required int keepAliveMs,
+    required int connectTimeoutMs,
   });
 
   /// Completes when the session ends, with a peer-close payload.

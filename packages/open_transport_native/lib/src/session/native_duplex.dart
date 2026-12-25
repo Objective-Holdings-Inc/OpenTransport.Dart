@@ -60,6 +60,16 @@ Future<DuplexSession> openNativeSession({
     SessionLimits.keepAliveIntervalMinimumSeconds * 1000,
     SessionLimits.keepAliveIntervalMaximumSeconds * 1000,
   );
+  if (connectTimeout <= Duration.zero) {
+    throw ArgumentError.value(
+      connectTimeout,
+      'connectTimeout',
+      'connectTimeout must be positive',
+    );
+  }
+  final connectTimeoutMs = connectTimeout.inMilliseconds > 0
+      ? connectTimeout.inMilliseconds
+      : 1;
   final hashes = _hashes(serverCertificateHashes);
   final headerBytes = _headers(codec, headers);
   final pending = transport.connect(
@@ -70,6 +80,7 @@ Future<DuplexSession> openNativeSession({
     headers: headerBytes,
     idleMs: idleMs,
     keepAliveMs: keepAliveMs,
+    connectTimeoutMs: connectTimeoutMs,
   );
   final NativeReply reply;
   try {

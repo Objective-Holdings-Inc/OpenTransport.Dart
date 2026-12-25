@@ -39,6 +39,7 @@ void main() {
         headers: Uint8List(0),
         idleMs: 30000,
         keepAliveMs: 10000,
+        connectTimeoutMs: 15000,
       );
       expect(reply.status, NativeStatus.error);
     }
@@ -55,6 +56,7 @@ void main() {
       headers: Uint8List(0),
       idleMs: 30000,
       keepAliveMs: 10000,
+      connectTimeoutMs: 15000,
     );
     expect(refused.status, NativeStatus.error);
     expect(transport.handleCount(), baseline);
@@ -138,6 +140,7 @@ void main() {
           headers: Uint8List(0),
           idleMs: 30000,
           keepAliveMs: 10000,
+          connectTimeoutMs: 15000,
         );
         return (
           status: reply.status,
@@ -159,6 +162,7 @@ void main() {
       headers: Uint8List(0),
       idleMs: 30000,
       keepAliveMs: 10000,
+      connectTimeoutMs: 15000,
     );
     expect(after.status, NativeStatus.error);
     expect(transport.handleCount(), baseline);
@@ -265,6 +269,7 @@ Future<({int status, String message})> _connect(
       4,
       30000,
       10000,
+      15000,
     );
   });
   return done.future;

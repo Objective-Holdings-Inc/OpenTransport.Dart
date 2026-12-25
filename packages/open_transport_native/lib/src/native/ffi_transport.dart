@@ -49,6 +49,7 @@ final class FfiNativeTransport implements NativeTransport {
     required Uint8List headers,
     required int idleMs,
     required int keepAliveMs,
+    required int connectTimeoutMs,
   }) => _call((port, request) {
     using((arena) {
       otConnect(
@@ -65,6 +66,7 @@ final class FfiNativeTransport implements NativeTransport {
         headers.length,
         idleMs,
         keepAliveMs,
+        connectTimeoutMs,
       );
     });
   });

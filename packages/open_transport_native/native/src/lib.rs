@@ -553,6 +553,7 @@ pub extern "C" fn ot_init(post: PostCObject, port: i64) -> i32 {
 
 /// Opens a WebTransport session. `hashes` is concatenated SHA-256 digests, a multiple of 32.
 /// `headers` is `name\0value\0` pairs. `idle_ms` and `keep_alive_ms` are OT-SES-021 bounds.
+/// `connect_timeout_ms` bounds the dial, HTTP/3 SETTINGS, CONNECT, and control-stream handshake.
 ///
 /// # Ownership
 /// Every pointer is copied before this returns. The caller keeps and frees its own buffers.
@@ -570,6 +571,7 @@ pub extern "C" fn ot_connect(
     headers_len: i64,
     idle_ms: i64,
     keep_alive_ms: i64,
+    connect_timeout_ms: i64,
 ) {
     let reply = Reply { port, request };
     guarded(reply, || {
@@ -597,8 +599,12 @@ pub extern "C" fn ot_connect(
         if idle_ms < 0 || keep_alive_ms < 0 {
             return reply.fail("a timeout is negative");
         }
+        if connect_timeout_ms <= 0 {
+            return reply.fail("connect timeout must be positive");
+        }
         let idle = std::time::Duration::from_millis(idle_ms as u64);
         let keep_alive = std::time::Duration::from_millis(keep_alive_ms as u64);
+        let connect_timeout = std::time::Duration::from_millis(connect_timeout_ms as u64);
         if let Err(error) = session::check_timeouts(idle, keep_alive) {
             return reply.fail(error);
         }
@@ -610,6 +616,7 @@ pub extern "C" fn ot_connect(
             headers,
             idle,
             keep_alive,
+            connect_timeout,
         };
         spawn(reply, async move {
             match Session::connect(options).await {
@@ -1150,5 +1157,55 @@ mod tests {
         assert_eq!(ot_close(1, 0, 0x1 as *const u8, 4), OT_ERROR);
         assert_eq!(ot_close(1, -1, std::ptr::null(), 0), OT_ERROR);
         assert_eq!(ot_close(1, 0, std::ptr::null(), 4), OT_ERROR);
+    }
+
+    #[test]
+    fn ot_connect_refuses_non_positive_connect_timeout() {
+        static REPLIES: Mutex<Vec<(i64, i32, String)>> = Mutex::new(Vec::new());
+
+        extern "C" fn capture(port: i64, object: *mut CObject) -> bool {
+            if port == 777 && !object.is_null() {
+                let obj = unsafe { &*object };
+                if obj.kind == DART_COBJECT_TYPED_DATA {
+                    let td = unsafe { obj.value.typed_data };
+                    let bytes =
+                        unsafe { std::slice::from_raw_parts(td.values, td.length as usize) };
+                    if bytes.len() >= HEADER {
+                        let req = i64::from_ne_bytes(bytes[0..8].try_into().unwrap());
+                        let status = i32::from_ne_bytes(bytes[16..20].try_into().unwrap());
+                        let msg = String::from_utf8_lossy(&bytes[HEADER..]).into_owned();
+                        REPLIES.lock().unwrap().push((req, status, msg));
+                    }
+                }
+            }
+            true
+        }
+
+        assert_eq!(ot_init(capture, 777), OT_OK);
+        let url = c"https://unresolvable.invalid/";
+        for (req, timeout_ms) in [(1, 0), (2, -1)] {
+            ot_connect(
+                777,
+                req,
+                url.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                0,
+                0,
+                std::ptr::null(),
+                0,
+                30_000,
+                10_000,
+                timeout_ms,
+            );
+        }
+        let replies = REPLIES.lock().unwrap();
+        assert_eq!(
+            *replies,
+            vec![
+                (1, OT_ERROR, "connect timeout must be positive".to_string()),
+                (2, OT_ERROR, "connect timeout must be positive".to_string()),
+            ]
+        );
     }
 }
