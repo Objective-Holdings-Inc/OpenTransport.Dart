@@ -24,9 +24,10 @@ await client.handshake();
 
 The `ws` or `wss` URL of `/<mount>-ws` is the only address this package uses. It is injected, and there is no
 default host or port. `BaseAddress` judges it: `ws` is allowed only to a loopback host, and a query, a
-fragment, userinfo or port 0 is refused. The upgrade offers the protocol token of the codec in
-`Sec-WebSocket-Protocol` (OT-SES-010). It carries no credential, no cookie and no `Origin` (OT-SES-012,
-OT-SES-013). The credential travels only in `AUTHENTICATE`.
+fragment, userinfo, or port 0 in a string passed to `BaseAddress.resolve` is refused (`Uri.parse` strips `:0`
+from `ws` and `wss` before a `Uri` reaches `connectWebSocketSession`). The upgrade offers the protocol token of
+the codec in `Sec-WebSocket-Protocol` (OT-SES-010). It carries no credential, no cookie and no `Origin`
+(OT-SES-012, OT-SES-013). The credential travels only in `AUTHENTICATE`.
 
 ## Refusals
 
@@ -96,7 +97,11 @@ imposes these limits:
 The tests are in the repository (<https://github.com/Objective-Holdings-Inc/OpenTransport.Dart>), not in the pub.dev archive.
 
 ```text
-dart test -x live
+# From the repository root (injects port-0 test hosts for offline VM and dart2wasm tests):
+dart Scripts/ws_base_address_harness.dart
+dart Scripts/ws_base_address_harness.dart --browser
+
+# From packages/open_transport_websocket (live loopback tests against OpenTransport.NET):
 OPENTRANSPORT_NET=<checkout of https://github.com/Objective-Holdings-Inc/OpenTransport.NET> dart test test/loopback_test.dart
 ```
 
@@ -109,7 +114,8 @@ session that stays idle for 35 s with only pings crossing, an anonymous session 
 (OT-SES-255), and a validator that never returns, which closes the session `internal-error` at the refresh
 deadline with no `REFRESHED` and no `PROBLEM` (OT-SES-261). Without `OPENTRANSPORT_NET` it skips and names the
 command. With the variable set, a missing `dotnet`, a bad checkout or a failed build fails the test. A run that
-skipped them is not a pass for this package; CI runs only `dart test -x live`.
+skipped them is not a pass for this package; CI runs `dart Scripts/ws_base_address_harness.dart` and
+`dart Scripts/ws_base_address_harness.dart --browser` (the offline VM and dart2wasm tests).
 
 ## Conformance: a client, not a server
 

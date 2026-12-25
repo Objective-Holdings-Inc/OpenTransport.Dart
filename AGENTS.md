@@ -115,8 +115,10 @@ dart run tool/embed_vectors.dart                      # copies the spec files fo
 dart test -p chrome --compiler dart2wasm test/vector_runner_test.dart test/session
 dart doc --validate-links
 dart pub publish --dry-run
-cd ../open_transport_websocket
-dart test -x live                                     # the offline tests
+cd ../..
+dart Scripts/ws_base_address_harness.dart             # open_transport_websocket VM offline tests (injects port-0 hosts)
+dart Scripts/ws_base_address_harness.dart --browser   # open_transport_websocket browser_connect_test on dart2wasm
+cd packages/open_transport_websocket
 OPENTRANSPORT_NET=<checkout of OpenTransport.NET> dart test test/loopback_test.dart
 dart doc --validate-links
 cd ../open_transport_native
@@ -128,6 +130,9 @@ cd ../..
 dart test Scripts/test                                # the release version script
 dart Scripts/set_version.dart check                   # the published packages are consistent
 dart compile js -o build/js_compile_check.js Scripts/js_compile_check.dart   # the libraries compile with dart2js
+dart Scripts/check_bundle_no_default_address.dart --require-marker OT_BASE_ADDRESS --require-marker 'WebTransport requires an https URL' --require-marker 'a WebSocket session URL is ws or wss' build/js_compile_check.js
+dart compile wasm -o build/wasm_compile_check.wasm Scripts/js_compile_check.dart   # the libraries compile with dart2wasm
+dart Scripts/check_bundle_no_default_address.dart --require-marker OT_BASE_ADDRESS --require-marker 'WebTransport requires an https URL' --require-marker 'a WebSocket session URL is ws or wss' build/wasm_compile_check.wasm build/wasm_compile_check.mjs
 dotnet Scripts/BannedTerms.cs --self-test
 dotnet Scripts/BannedTerms.cs --packages
 OT_BANNED_TERMS='<pattern>' dotnet Scripts/BannedTerms.cs

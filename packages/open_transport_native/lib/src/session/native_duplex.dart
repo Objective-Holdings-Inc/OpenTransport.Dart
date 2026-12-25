@@ -23,11 +23,13 @@ final class NoNativeLifetime implements NativeLifetime {
 
 /// Opens a [DuplexSession] on [transport].
 ///
-/// The control stream is the first bidirectional stream, carried in the connect
-/// completion. [dangerousAllowAnyCertificate] skips certificate name and chain
-/// checks. It is off by default and is for tests. [idleTimeout] and
-/// [keepAliveInterval] are refused unless they are whole milliseconds inside
-/// OT-SES-021, before [transport] is called.
+/// [url] must be an `https` URL with a host and no userinfo, query, fragment,
+/// or port 0; invalid URLs are refused with [ArgumentError] before [transport]
+/// is called. The control stream is the first bidirectional stream, carried in
+/// the connect completion. [dangerousAllowAnyCertificate] skips certificate
+/// name and chain checks. It is off by default and is for tests. [idleTimeout]
+/// and [keepAliveInterval] are refused unless they are whole milliseconds
+/// inside OT-SES-021, before [transport] is called.
 Future<DuplexSession> openNativeSession({
   required Uri url,
   required SessionCodecKind codec,
@@ -155,6 +157,13 @@ void _checkUrl(Uri url) {
       url,
       'url',
       'a WebTransport URL must not carry a fragment',
+    );
+  }
+  if (url.hasPort && url.port == 0) {
+    throw ArgumentError.value(
+      url,
+      'url',
+      'a WebTransport URL must not use port 0',
     );
   }
 }

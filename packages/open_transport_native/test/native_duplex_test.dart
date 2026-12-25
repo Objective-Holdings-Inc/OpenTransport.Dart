@@ -216,6 +216,10 @@ void main() {
       _open(fake, url: Uri.parse('https://example.com/path#frag')),
       throwsArgumentError,
     );
+    await expectLater(
+      _open(fake, url: Uri.parse('https://example.com:0/')),
+      throwsArgumentError,
+    );
     expect(fake.connectCalls, 0);
   });
 

@@ -21,7 +21,7 @@ void main() {
     if (config == null) {
       return;
     }
-    final url = Uri.parse(config.baseAddress);
+    final url = browserBaseAddress(configured: config.baseAddress);
     final transport = await connectBrowserSession(
       url: url,
       codec: SessionCodecKind.messagePack,

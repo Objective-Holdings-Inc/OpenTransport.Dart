@@ -265,6 +265,14 @@ void main() {
       ),
       throwsArgumentError,
     );
+    await expectLater(
+      openBrowserSession(
+        url: Uri.parse('https://example.com:0/'),
+        codec: SessionCodecKind.messagePack,
+        open: refuse,
+      ),
+      throwsArgumentError,
+    );
     expect(opened, 0);
   });
 

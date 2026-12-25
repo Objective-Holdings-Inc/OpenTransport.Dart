@@ -14,7 +14,9 @@ import 'websocket_duplex.dart';
 /// injected; there is no default host and no default port. Take it from `BaseAddress.resolve`
 /// (an explicit `Uri`, else `OT_BASE_ADDRESS`, else the configuration value
 /// `OpenTransport:BaseAddress`); its rule is applied here too, so `ws` is refused unless the host is
-/// a loopback host, and a query, a fragment, userinfo or port 0 is refused (OT-SES-013).
+/// a loopback host, and a query, a fragment, or userinfo is refused (OT-SES-013). Port 0 is refused
+/// when a raw string is passed to `BaseAddress.resolve` (`Uri.parse` drops `:0` from `ws` and `wss`
+/// addresses before a `Uri` reaches this function).
 ///
 /// The upgrade offers the token of [codec] in `Sec-WebSocket-Protocol` (OT-SES-010) and carries no
 /// credential and no `Origin`. An answer that is not 101 throws [WebSocketConnectException] with its

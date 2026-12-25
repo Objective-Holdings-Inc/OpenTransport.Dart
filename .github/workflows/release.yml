@@ -156,9 +156,10 @@ jobs:
       - name: Documentation of open_transport
         working-directory: packages/open_transport
         run: dart doc --validate-links
-      - name: Test open_transport_websocket (the offline tests)
-        working-directory: packages/open_transport_websocket
-        run: dart test -x live
+      - name: Test open_transport_websocket on the Dart VM
+        run: dart Scripts/ws_base_address_harness.dart
+      - name: Test open_transport_websocket on dart2wasm
+        run: dart Scripts/ws_base_address_harness.dart --browser
       - name: Documentation of open_transport_websocket
         working-directory: packages/open_transport_websocket
         run: dart doc --validate-links

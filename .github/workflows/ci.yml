@@ -59,10 +59,23 @@ jobs:
           dart test Scripts/test
           dart Scripts/set_version.dart check
       # A Flutter web build with --wasm also builds the dart2js fallback, so the libraries a web application imports must
-      # compile with dart2js although a JavaScript run is refused (AGENTS.md, rule 4). Compile only, never run.
-      - name: Compile the libraries with dart2js
+      # compile with dart2js although a JavaScript run is refused (AGENTS.md, rule 4). Both compiled bundles are scanned
+      # for hardcoded default addresses, with required markers so tree-shaken stubs fail loudly (Section G, issue 17).
+      - name: Compile and scan the browser bundles (dart2js and dart2wasm)
         if: ${{ matrix.os == 'ubuntu-latest' }}
-        run: dart compile js -o build/js_compile_check.js Scripts/js_compile_check.dart
+        run: |
+          dart compile js -o build/js_compile_check.js Scripts/js_compile_check.dart
+          dart Scripts/check_bundle_no_default_address.dart \
+            --require-marker OT_BASE_ADDRESS \
+            --require-marker 'WebTransport requires an https URL' \
+            --require-marker 'a WebSocket session URL is ws or wss' \
+            build/js_compile_check.js
+          dart compile wasm -o build/wasm_compile_check.wasm Scripts/js_compile_check.dart
+          dart Scripts/check_bundle_no_default_address.dart \
+            --require-marker OT_BASE_ADDRESS \
+            --require-marker 'WebTransport requires an https URL' \
+            --require-marker 'a WebSocket session URL is ws or wss' \
+            build/wasm_compile_check.wasm build/wasm_compile_check.mjs
       # The registry's own checks of every published package, at the version of the tree. The release
       # workflow runs the same at the version it cuts.
       - name: Dry-run the publish of every package
@@ -129,9 +142,13 @@ jobs:
         run: dart doc --validate-links
       # The loopback tests (tag live) need a checkout of the private OpenTransport.NET repository and
       # this workflow has no credential for it; they run locally (AGENTS.md, Commands).
+      # The harness binds port-0 WebSocket test hosts outside packages/ and injects their base
+      # addresses into the test run (Section G, issue 17).
       - name: Test the WebSocket package on the Dart VM
-        working-directory: packages/open_transport_websocket
-        run: dart test -x live
+        run: dart Scripts/ws_base_address_harness.dart
+      - name: Test the WebSocket package on dart2wasm
+        if: ${{ matrix.os == 'ubuntu-latest' }}
+        run: dart Scripts/ws_base_address_harness.dart --browser
       - name: Documentation of the WebSocket package
         working-directory: packages/open_transport_websocket
         run: dart doc --validate-links

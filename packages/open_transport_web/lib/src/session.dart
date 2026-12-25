@@ -9,7 +9,9 @@ import 'lifetime.dart';
 
 /// Opens a [DuplexSession] through [open].
 ///
-/// The control stream is the first [BrowserTransport.createBidirectionalStream]
+/// [url] must be an `https` URL with a host and no userinfo, query, fragment,
+/// or port 0; invalid URLs are refused with [ArgumentError] before [open] is
+/// used. The control stream is the first [BrowserTransport.createBidirectionalStream]
 /// after `ready`. [idleTimeout] and [keepAliveInterval] are refused unless they
 /// are whole milliseconds inside OT-SES-021, before [open] is used. The browser
 /// cannot apply them; the server keep-alive of OT-SES-021 keeps the path.
@@ -135,6 +137,13 @@ void _checkUrl(Uri url) {
       url,
       'url',
       'a WebTransport URL must not carry a fragment',
+    );
+  }
+  if (url.hasPort && url.port == 0) {
+    throw ArgumentError.value(
+      url,
+      'url',
+      'a WebTransport URL must not use port 0',
     );
   }
 }
