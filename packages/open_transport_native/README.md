@@ -40,6 +40,18 @@ never shows the value, and the next source is not tried. `connectNativeSession`
 takes `https` only today and refuses the rest itself. Nothing is cached, so two clients in one process can use two addresses.
 A server a test starts reports the port it was bound to; pass that URI in.
 
+Before a WebTransport session is established (before HTTP/3 `CONNECT` succeeds
+and before any `HELLO` or application frame is sent), the Rust core retries
+strictly when the peer aborts the initial HTTP/3 `CONNECT` stream with
+`H3_SETTINGS_ERROR` (`0x109` / 265): on `RESET_STREAM` while awaiting the
+`CONNECT` response, or on `STOP_SENDING` while the `CONNECT` request is still
+being written (once the request write completes, only `RESET_STREAM` triggers
+retry). It makes at most 3 total attempts (2 retries) with 25 ms then 75 ms
+backoff, strictly bounded by `connectTimeout` and dropping each failed QUIC
+connection cleanly before retrying. Connection-level `CONNECTION_CLOSE`
+(including `0x109`), non-265 errors, HTTP rejections, post-session failures,
+and timeouts are never retried.
+
 ## Handle lifetime
 
 A session and each of its streams carry a `NativeFinalizer`. A session dropped

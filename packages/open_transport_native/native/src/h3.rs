@@ -39,6 +39,8 @@ const SETTINGS_H3_DATAGRAM_DRAFT04: u64 = 0xffd277;
 pub const SETTINGS_ENABLE_WEBTRANSPORT_DRAFT02: u64 = 0x2b603742;
 
 pub const H3_NO_ERROR: u32 = 0x100;
+/// HTTP/3 `H3_SETTINGS_ERROR` (RFC 9114 Section 8.1): `0x109` (265).
+pub const H3_SETTINGS_ERROR: u64 = 0x109;
 
 const MAX_FRAME: u64 = 64 * 1024;
 
@@ -93,27 +95,54 @@ fn frame(frame_type: u64, payload: &[u8]) -> Vec<u8> {
     out
 }
 
+/// Error from reading one HTTP/3 frame.
+#[derive(Debug)]
+pub enum ReadFrameError {
+    /// Underlying stream I/O error (preserves `quinn::ReadError` inside `std::io::Error`).
+    Io(std::io::Error),
+    /// Malformed or oversized HTTP/3 frame header.
+    Protocol(String),
+}
+
+impl std::fmt::Display for ReadFrameError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Io(error) => error.fmt(f),
+            Self::Protocol(message) => f.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for ReadFrameError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(error) => error.source(),
+            Self::Protocol(_) => None,
+        }
+    }
+}
+
 /// Reads one frame, or `None` at a clean end of stream.
 pub async fn read_frame<R: AsyncReadExt + Unpin>(
     reader: &mut R,
-) -> Result<Option<(u64, Vec<u8>)>, String> {
-    let Some(frame_type) = read_varint(reader).await.map_err(|e| e.to_string())? else {
+) -> Result<Option<(u64, Vec<u8>)>, ReadFrameError> {
+    let Some(frame_type) = read_varint(reader).await.map_err(ReadFrameError::Io)? else {
         return Ok(None);
     };
     let length = read_varint(reader)
         .await
-        .map_err(|e| e.to_string())?
-        .ok_or("HTTP/3 frame is missing its length")?;
+        .map_err(ReadFrameError::Io)?
+        .ok_or_else(|| ReadFrameError::Protocol("HTTP/3 frame is missing its length".into()))?;
     if length > MAX_FRAME {
-        return Err(format!(
+        return Err(ReadFrameError::Protocol(format!(
             "HTTP/3 frame of type {frame_type} is {length} bytes"
-        ));
+        )));
     }
     let mut payload = vec![0u8; length as usize];
     reader
         .read_exact(&mut payload)
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(ReadFrameError::Io)?;
     Ok(Some((frame_type, payload)))
 }
 
@@ -334,6 +363,7 @@ pub fn decode_response(section: &[u8]) -> Result<ResponseHeaders, String> {
 }
 
 /// The :status of a response field section.
+#[cfg(test)]
 pub fn response_status(section: &[u8]) -> Result<u16, String> {
     Ok(decode_response(section)?.status)
 }
@@ -350,7 +380,7 @@ pub fn application_code_from_http3(http3: u64) -> Option<u32> {
         return None;
     }
     // A reserved code (0x1f * N + 0x21) is not a valid mapping.
-    if http3 >= 0x21 && (http3 - 0x21) % 0x1F == 0 {
+    if http3 >= 0x21 && (http3 - 0x21).is_multiple_of(0x1F) {
         return None;
     }
     let shifted = http3 - WT_APP_FIRST;
@@ -575,7 +605,7 @@ mod tests {
         }
         assert!(application_code_from_http3(0x100).is_none());
         let mut reserved = WT_APP_FIRST;
-        while (reserved - 0x21) % 0x1F != 0 {
+        while !(reserved - 0x21).is_multiple_of(0x1F) {
             reserved += 1;
         }
         assert!(application_code_from_http3(reserved).is_none());

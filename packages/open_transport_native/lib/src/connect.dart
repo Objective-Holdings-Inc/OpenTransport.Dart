@@ -23,6 +23,18 @@ export 'session/peer_close.dart';
 /// It is off by default and is for tests. Certificate hash pinning stays
 /// available through [serverCertificateHashes]. The control stream is the
 /// first bidirectional stream opened on connect.
+///
+/// Before a WebTransport session is established (before HTTP/3 `CONNECT`
+/// succeeds and before any `HELLO` or application frame is sent), the native
+/// core performs a bounded retry strictly when the peer aborts the initial
+/// HTTP/3 `CONNECT` stream with `H3_SETTINGS_ERROR` (`0x109` / 265): on
+/// `RESET_STREAM` while awaiting the `CONNECT` response, or on `STOP_SENDING`
+/// while the `CONNECT` request is still being written (once the request write
+/// completes, only `RESET_STREAM` triggers retry). It makes up to 3 total
+/// attempts (2 retries) with 25 ms then 75 ms backoff, all within the single
+/// [connectTimeout] budget. Connection-level `CONNECTION_CLOSE` (`0x109` or
+/// any other code), non-265 errors, non-2xx responses, post-session failures,
+/// and timeouts are never retried.
 Future<DuplexSession> connectNativeSession({
   required Uri url,
   required SessionCodecKind codec,

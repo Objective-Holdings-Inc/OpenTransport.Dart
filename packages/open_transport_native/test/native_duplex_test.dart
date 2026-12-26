@@ -628,6 +628,109 @@ void main() {
     expect(fake.closes.single.$3, isEmpty);
   });
 
+  group('native connect error and retry boundary', () {
+    test('non-265 and exhausted 265 native connect failures fail on attempt 1 without a second Dart retry layer', () async {
+      final lifetime = RecordingLifetime();
+
+      // Exhausted H3_SETTINGS_ERROR from the core surfaces once and leaks no handles.
+      fake.nextConnectReply = NativeReply(
+        NativeStatus.error,
+        0,
+        utf8.encode('stream reset by peer: error 265'),
+      );
+      await expectLater(
+        _open(fake, lifetime: lifetime),
+        throwsA(
+          isA<NativeConnectException>().having(
+            (error) => error.message,
+            'message',
+            contains('265'),
+          ),
+        ),
+      );
+      expect(fake.connectCalls, 1);
+      expect(fake.live, isEmpty);
+      expect(lifetime.bound, isEmpty);
+
+      // Non-265 transport error fails immediately without retry.
+      fake.nextConnectReply = NativeReply(
+        NativeStatus.error,
+        0,
+        utf8.encode('closed by peer: 256'),
+      );
+      await expectLater(
+        _open(fake, lifetime: lifetime),
+        throwsA(isA<NativeConnectException>()),
+      );
+      expect(fake.connectCalls, 2);
+      expect(fake.live, isEmpty);
+      expect(lifetime.bound, isEmpty);
+
+      // HTTP rejection fails immediately without retry.
+      fake.nextConnectReply = const NativeReply(
+        NativeStatus.rejected,
+        403,
+        null,
+      );
+      await expectLater(
+        _open(fake, lifetime: lifetime),
+        throwsA(
+          isA<NativeConnectException>().having(
+            (error) => error.statusCode,
+            'statusCode',
+            403,
+          ),
+        ),
+      );
+      expect(fake.connectCalls, 3);
+      expect(fake.live, isEmpty);
+      expect(lifetime.bound, isEmpty);
+    });
+
+    test('a core recovery within connectTimeout establishes one session and binds its handles once', () async {
+      final lifetime = RecordingLifetime();
+      fake.holdConnect = true;
+      final opening = _open(
+        fake,
+        connectTimeout: const Duration(milliseconds: 500),
+        lifetime: lifetime,
+      );
+      await _flush();
+      expect(fake.connectCalls, 1);
+      expect(fake.connectTimeoutMs, 500);
+      fake.live
+        ..[7] = 0
+        ..[9] = 7;
+      fake.connectHeld!.complete(NativeReply(NativeStatus.ok, 7, _i64(9)));
+      final session = await opening;
+      expect(fake.connectCalls, 1);
+      expect(lifetime.bound, {7: true, 9: false});
+      await session.close(SessionCloseCode.done);
+      expect(fake.live, isEmpty);
+    });
+
+    test('timeout during an in-flight connect makes no second attempt and closes any late handle', () async {
+      final lifetime = RecordingLifetime();
+      fake.holdConnect = true;
+      final opening = _open(
+        fake,
+        connectTimeout: const Duration(milliseconds: 25),
+        lifetime: lifetime,
+      );
+      await expectLater(opening, throwsA(isA<NativeConnectException>()));
+      expect(fake.connectCalls, 1);
+      expect(lifetime.bound, isEmpty);
+      fake.live
+        ..[11] = 0
+        ..[12] = 11;
+      fake.connectHeld!.complete(NativeReply(NativeStatus.ok, 11, _i64(12)));
+      await _flush();
+      expect(fake.closes.single.$1, 11);
+      expect(fake.live, isEmpty);
+      expect(lifetime.bound, isEmpty);
+    });
+  });
+
   test('connectTimeout is validated and forwarded in milliseconds', () async {
     final opened = await openNativeSession(
       url: Uri.parse('https://example.com/session'),
@@ -1002,6 +1105,7 @@ final class FakeNative implements NativeTransport {
   var cancelReads = 0;
   var cancelWrites = 0;
   var holdConnect = false;
+  NativeReply? nextConnectReply;
   bool? allowAny;
   int? idleMs;
   int? keepAliveMs;
@@ -1061,6 +1165,11 @@ final class FakeNative implements NativeTransport {
     if (holdConnect) {
       connectHeld = Completer<NativeReply>();
       return connectHeld!.future;
+    }
+    final scripted = nextConnectReply;
+    if (scripted != null) {
+      nextConnectReply = null;
+      return Future<NativeReply>.value(scripted);
     }
     live
       ..[7] = 0

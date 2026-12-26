@@ -30,6 +30,17 @@ final class NoNativeLifetime implements NativeLifetime {
 /// name and chain checks. It is off by default and is for tests. [idleTimeout]
 /// and [keepAliveInterval] are refused unless they are whole milliseconds
 /// inside OT-SES-021, before [transport] is called.
+///
+/// [connectTimeout] bounds the entire native connect, including the native
+/// core's bounded pre-session retry when the peer aborts the initial HTTP/3
+/// `CONNECT` stream with `H3_SETTINGS_ERROR` (`0x109` / 265: `RESET_STREAM`
+/// while awaiting the `CONNECT` response, or `STOP_SENDING` only while the
+/// `CONNECT` request is still being written; once the request write completes,
+/// only `RESET_STREAM` triggers retry; up to 3 total attempts with 25 ms then
+/// 75 ms backoff; connection-level `CONNECTION_CLOSE` is never retried). This
+/// adapter makes one [NativeTransport.connect] call and never adds a second
+/// retry layer; if [connectTimeout] expires while a native connect is still in
+/// flight, any late-completing handle is closed immediately.
 Future<DuplexSession> openNativeSession({
   required Uri url,
   required SessionCodecKind codec,
