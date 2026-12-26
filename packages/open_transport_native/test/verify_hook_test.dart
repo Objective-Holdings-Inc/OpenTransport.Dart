@@ -95,7 +95,7 @@ void main() {
       const bannedTerms = 'secret-banned-pattern-value';
       const cargoExtra = 'secret-cargo-extra-header';
       const proxyPassword = 'proxy-secret-password-999';
-      const proxyUrl = 'http://alice:$proxyPassword@127.0.0.1:9999';
+      const proxyUrl = 'http://alice:$proxyPassword@proxy.example.test:0';
 
       final result = await _runVerifierWithFakeHook(
         fixtureRoot: scratchRoot,
@@ -124,6 +124,10 @@ void main(List<String> args) {
 
       expect(result.exitCode, isNot(0));
       final combined = '${result.stdout}\n${result.stderr}';
+      expect(combined, contains('hook exited 2'));
+      expect(combined, contains('[redacted config/env line]'));
+      expect(combined, contains('ENV:HTTPS_PROXY=[redacted]'));
+      expect(combined, contains('proxy failure via [redacted]'));
       expect(combined, isNot(contains(ghToken)));
       expect(combined, isNot(contains(cargoToken)));
       expect(combined, isNot(contains(bannedTerms)));
@@ -163,11 +167,11 @@ void main(List<String> args) {
   test('S1: sanitizeHookOutput drops [CONFIG] blocks, redacts proxy vars/userinfo, and handles truncation', () {
     const passwordWithSpecial = 'p/a?s#s';
     const passwordWithSpace = 'p q:r';
-    const schemelessProxy = 'alice:pw@proxy.local:3128';
-    const spacePasswordProxy = 'alice:$passwordWithSpace@proxy.local:3128';
-    const rawUrlProxy = 'http://bob:$passwordWithSpecial@proxy.local:8080';
-    const credFreeProxy = 'socks5://plain-proxy.internal:1080';
-    const lowerProxy = 'http://carol:lowpw@lower.proxy:3128';
+    const schemelessProxy = 'alice:pw@proxy.local:0';
+    const spacePasswordProxy = 'alice:$passwordWithSpace@proxy.local:0';
+    const rawUrlProxy = 'http://bob:$passwordWithSpecial@proxy.local:0';
+    const credFreeProxy = 'socks5://plain-proxy.internal:0';
+    const lowerProxy = 'http://carol:lowpw@lower.proxy:0';
     const output =
         '''
 [INFO] Starting build
@@ -178,7 +182,7 @@ void main(List<String> args) {
 [SEVERE] Build failed via $schemelessProxy, $spacePasswordProxy, and $rawUrlProxy
 [SEVERE] Bare password $passwordWithSpecial and $passwordWithSpace leaked
 [SEVERE] Plain proxy $credFreeProxy and lower $lowerProxy
-[SEVERE] Mixed token alice:pw@proxy:3128,https://host/
+[SEVERE] Mixed token alice:pw@proxy:0,https://host/
 [WARNING] Retry failed
 ''';
 
@@ -190,7 +194,7 @@ void main(List<String> args) {
         'ALL_PROXY': credFreeProxy,
         'http_proxy': lowerProxy,
         'https_proxy': spacePasswordProxy,
-        'all_proxy': 'socks5://all-lower.internal:1080',
+        'all_proxy': 'socks5://all-lower.internal:0',
       },
     );
 
@@ -212,16 +216,16 @@ void main(List<String> args) {
     expect(sanitized, isNot(contains(credFreeProxy)));
     expect(sanitized, isNot(contains(lowerProxy)));
     expect(sanitized, isNot(contains('lowpw')));
-    expect(sanitized, contains('[redacted]@proxy:3128,https://host/'));
+    expect(sanitized, contains('[redacted]@proxy:0,https://host/'));
 
     // Prove scheme-less fallthrough and prefix redaction independently of proxySecrets.
     expect(
-      verifier.sanitizeHookOutput('dave:other@proxy:3128,https://host/'),
-      '[redacted]@proxy:3128,https://host/',
+      verifier.sanitizeHookOutput('dave:other@proxy:0,https://host/'),
+      '[redacted]@proxy:0,https://host/',
     );
     expect(
-      verifier.sanitizeHookOutput('a:b@proxy:3128,https://u:pw@host/'),
-      '[redacted]@proxy:3128,https://[redacted]@host/',
+      verifier.sanitizeHookOutput('a:b@proxy:0,https://u:pw@host/'),
+      '[redacted]@proxy:0,https://[redacted]@host/',
     );
 
     final truncatedPartial = verifier.sanitizeHookOutput(
@@ -619,21 +623,36 @@ void main() {
       timeout: const Duration(milliseconds: 2500),
     );
 
-    expect(result.timedOut, isTrue);
-    expect(result.exitCode, isNot(0));
-    expect(
-      pidFile.existsSync(),
-      isTrue,
-      reason: 'parent must write child.pid before timeout',
-    );
-    final childPid = int.tryParse(pidFile.readAsStringSync().trim());
-    expect(childPid, isNotNull, reason: 'child.pid must contain a valid PID');
-    final ps = Process.runSync('ps', ['-p', '$childPid', '-o', 'pid=']);
-    expect(
-      ps.stdout.toString().trim(),
-      isEmpty,
-      reason: 'descendant pid $childPid survived',
-    );
+    final childPid = pidFile.existsSync()
+        ? int.tryParse(pidFile.readAsStringSync().trim())
+        : null;
+    var childVerifiedDead = false;
+    try {
+      expect(result.timedOut, isTrue);
+      expect(result.exitCode, isNot(0));
+      expect(
+        pidFile.existsSync(),
+        isTrue,
+        reason: 'parent must write child.pid before timeout',
+      );
+      expect(childPid, isNotNull, reason: 'child.pid must contain a valid PID');
+      final ps = Process.runSync('ps', ['-p', '$childPid', '-o', 'pid=']);
+      final psOutput = ps.stdout.toString().trim();
+      childVerifiedDead = psOutput.isEmpty;
+      expect(psOutput, isEmpty, reason: 'descendant pid $childPid survived');
+    } finally {
+      if (!childVerifiedDead && childPid != null) {
+        final psCheck = Process.runSync('ps', [
+          '-p',
+          '$childPid',
+          '-o',
+          'args=',
+        ]);
+        if (psCheck.stdout.toString().contains(childScript.path)) {
+          Process.killPid(childPid, ProcessSignal.sigkill);
+        }
+      }
+    }
   }, skip: Platform.isWindows ? 'POSIX ps check' : null);
 
   test('N2: runHookProcess enforces drain deadline when a descendant holds stdout open', () async {
@@ -661,14 +680,16 @@ exit 0
     );
     stopwatch.stop();
 
-    expect(result.timedOut, isTrue);
-    expect(result.exitCode, isNot(0));
-    expect(result.cleanupWarning, contains('orphan descendant'));
-    expect(stopwatch.elapsed, lessThan(const Duration(seconds: 5)));
-    expect(pidFile.existsSync(), isTrue);
-    final holderPid = int.tryParse(pidFile.readAsStringSync().trim());
-    expect(holderPid, isNotNull);
+    final holderPid = pidFile.existsSync()
+        ? int.tryParse(pidFile.readAsStringSync().trim())
+        : null;
     try {
+      expect(result.timedOut, isTrue);
+      expect(result.exitCode, isNot(0));
+      expect(result.cleanupWarning, contains('orphan descendant'));
+      expect(stopwatch.elapsed, lessThan(const Duration(seconds: 5)));
+      expect(pidFile.existsSync(), isTrue);
+      expect(holderPid, isNotNull);
       // Because `process.exitCode` already completed, runHookProcess must not
       // signal the exited root PID or walk from it; the orphan holder survives
       // until this test cleans it up.
@@ -684,7 +705,17 @@ exit 0
         reason: 'drain timeout must not signal exited root PID tree',
       );
     } finally {
-      Process.killPid(holderPid!, ProcessSignal.sigkill);
+      if (holderPid != null) {
+        final psCheck = Process.runSync('ps', [
+          '-p',
+          '$holderPid',
+          '-o',
+          'args=',
+        ]);
+        if (psCheck.stdout.toString().contains('sleep 30')) {
+          Process.killPid(holderPid, ProcessSignal.sigkill);
+        }
+      }
     }
   }, skip: Platform.isWindows ? 'POSIX shell script test' : null);
 
