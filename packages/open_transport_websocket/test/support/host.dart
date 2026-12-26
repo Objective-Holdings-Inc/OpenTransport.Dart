@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:test/test.dart';
 
@@ -61,6 +62,9 @@ final class LoopbackHost {
     this._errors,
     this._stderr,
     this.url,
+    this.certSha256,
+    this.proxyAuthority,
+    this.closedAuthority,
   );
 
   final Process _process;
@@ -68,26 +72,43 @@ final class LoopbackHost {
   final StringBuffer _errors;
   final StreamSubscription<String> _stderr;
 
-  /// The `ws` URL of `/desk-ws` the host reported for the port it was bound to.
+  /// The `ws` or `wss` URL of `/desk-ws` the host reported for the port it was bound to.
   final Uri url;
+
+  /// The 32-byte SHA-256 hash of the host's loopback TLS certificate when started with `http2Only`,
+  /// or null for plaintext HTTP/1.1.
+  final Uint8List? certSha256;
+
+  /// The `host:port` authority of the host's HTTP `CONNECT` proxy when started in a proxy mode, or
+  /// null otherwise.
+  final String? proxyAuthority;
+
+  /// A `host:port` authority whose TCP listener was closed before `ready`, for proxy failover
+  /// tests, or null when not provided by the mode.
+  final String? closedAuthority;
 
   /// Starts a host that keeps at most [maxSessions] sessions and pings every [pingSeconds].
   ///
   /// With [allowAnonymous] the host opens a session whose `AUTHENTICATE` token is null (OT-SES-226).
   /// [refreshValidationSeconds] is its `refreshValidationDeadline` (OT-SES-261).
+  /// With [http2Only], Kestrel serves HTTPS + HTTP/2 only (HTTP/1.1 disabled).
   static Future<LoopbackHost> start({
     required int maxSessions,
     required int pingSeconds,
     bool allowAnonymous = false,
     int refreshValidationSeconds = 10,
+    bool http2Only = false,
+    String? mode,
   }) async {
     final dll = await _build();
+    final effectiveMode = mode ?? (http2Only ? 'http2' : null);
     final process = await Process.start('dotnet', [
       dll,
       '$maxSessions',
       '$pingSeconds',
       '$allowAnonymous',
       '$refreshValidationSeconds',
+      ?effectiveMode,
     ]);
     final errors = StringBuffer();
     final stderr = process.stderr.transform(utf8.decoder).listen(errors.write);
@@ -97,15 +118,33 @@ final class LoopbackHost {
       if (!urlLine.startsWith('url=')) {
         fail('the host wrote $urlLine\n$errors');
       }
-      final host = LoopbackHost._(
+      Uint8List? certHash;
+      String? proxyAuthority;
+      String? closedAuthority;
+      var nextLine = await _next(lines, errors);
+      while (nextLine != 'ready') {
+        if (nextLine.startsWith('cert=')) {
+          certHash = _decodeHex(nextLine.substring(5));
+        } else if (nextLine.startsWith('proxy=')) {
+          proxyAuthority = nextLine.substring(6);
+        } else if (nextLine.startsWith('closed=')) {
+          closedAuthority = nextLine.substring(7);
+        } else {
+          break;
+        }
+        nextLine = await _next(lines, errors);
+      }
+      expect(nextLine, 'ready', reason: '$errors');
+      return LoopbackHost._(
         process,
         lines,
         errors,
         stderr,
         Uri.parse(urlLine.substring(4)),
+        certHash,
+        proxyAuthority,
+        closedAuthority,
       );
-      expect(await host.nextLine(), 'ready', reason: '$errors');
-      return host;
     } on Object {
       // A host that never became ready (a wrong line, or the 30 s wait ran out) is a process this
       // test started: it is stopped before the failure is reported.
@@ -116,8 +155,16 @@ final class LoopbackHost {
     }
   }
 
+  static Uint8List _decodeHex(String hex) => Uint8List.fromList([
+    for (var i = 0; i < hex.length; i += 2)
+      int.parse(hex.substring(i, i + 2), radix: 16),
+  ]);
+
   /// The next line the host wrote: `closed <name>` when a session ends.
   Future<String> nextLine() => _next(_lines, _errors);
+
+  /// Writes one control line to the host's stdin.
+  void sendLine(String line) => _process.stdin.writeln(line);
 
   /// Closes the host's stdin, which stops it, and waits for it to exit. A host that does not exit
   /// within 10 s is killed: it is a process this test started.

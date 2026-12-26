@@ -5,6 +5,8 @@
 @Tags(['live'])
 library;
 
+import 'dart:async';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:open_transport/session.dart';
@@ -38,8 +40,13 @@ final Uint8List _welcome = Uint8List.fromList([
 Future<(DuplexSession, SessionClient)> _connect(
   Uri url, {
   AccessTokenProvider? tokens = _member,
+  List<Uint8List> serverCertificateHashes = const [],
 }) async {
-  final duplex = await connectWebSocketSession(url: url, codec: _codec);
+  final duplex = await connectWebSocketSession(
+    url: url,
+    codec: _codec,
+    serverCertificateHashes: serverCertificateHashes,
+  );
   final client = SessionClient(
     transport: duplex,
     options: SessionClientOptions(
@@ -76,6 +83,423 @@ Future<void> _close(DuplexSession duplex, SessionClient client) async {
 }
 
 void main() {
+  test('the handshake and unary calls over HTTP/2-only (RFC 8441) against the C# host, then close done', () async {
+    final host = await LoopbackHost.start(
+      maxSessions: 4,
+      pingSeconds: 15,
+      http2Only: true,
+    );
+    try {
+      final (duplex, client) = await _connect(
+        host.url,
+        serverCertificateHashes: [host.certSha256!],
+      );
+      await _unary(client);
+      await _unary(client);
+      await _close(duplex, client);
+      expect(await host.nextLine(), 'closed done');
+
+      // A mismatched certificate hash is refused with no fallback.
+      await expectLater(
+        connectWebSocketSession(
+          url: host.url,
+          codec: _codec,
+          serverCertificateHashes: [Uint8List(32)],
+        ),
+        throwsA(
+          isA<WebSocketConnectException>().having(
+            (e) => e.status,
+            'status',
+            isNull,
+          ),
+        ),
+      );
+    } finally {
+      await host.stop();
+    }
+  }, skip: loopbackSkip());
+
+  for (final mode in [
+    'silent-tls',
+    'silent-h2',
+    'silent-http1',
+    'silent-h1-fallback-tls',
+  ]) {
+    test(
+      'connectTimeout aborts and closes socket on $mode without leaking',
+      () async {
+        final host = await LoopbackHost.start(
+          maxSessions: 1,
+          pingSeconds: 15,
+          mode: mode,
+        );
+        try {
+          final timeout = mode == 'silent-h1-fallback-tls'
+              ? const Duration(milliseconds: 1500)
+              : const Duration(milliseconds: 300);
+          await expectLater(
+            connectWebSocketSession(
+              url: host.url,
+              codec: _codec,
+              connectTimeout: timeout,
+              serverCertificateHashes: host.certSha256 == null
+                  ? const []
+                  : [host.certSha256!],
+            ),
+            throwsA(
+              isA<WebSocketConnectException>().having(
+                (e) => e.status,
+                'status',
+                isNull,
+              ),
+            ),
+          );
+          if (mode == 'silent-h1-fallback-tls') {
+            expect(await host.nextLine(), 'fallback-accepted');
+          }
+          expect(await host.nextLine(), 'peer-closed');
+        } finally {
+          await host.stop();
+        }
+      },
+      skip: loopbackSkip(),
+    );
+  }
+
+  test('proxied wss:// stalled TLS handshake times out and closes owned RawSocket without leaking', () async {
+    final host = await LoopbackHost.start(
+      maxSessions: 1,
+      pingSeconds: 15,
+      mode: 'proxy-silent-tls',
+    );
+    try {
+      await HttpOverrides.runZoned(
+        () => expectLater(
+          connectWebSocketSession(
+            url: Uri.parse('wss://example.test/desk-ws'),
+            codec: _codec,
+            connectTimeout: const Duration(milliseconds: 500),
+          ),
+          throwsA(
+            isA<WebSocketConnectException>().having(
+              (e) => e.status,
+              'status',
+              isNull,
+            ),
+          ),
+        ),
+        findProxyFromEnvironment: (_, _) =>
+            'PROXY ${host.url.host}:${host.url.port}',
+      );
+      expect(await host.nextLine(), 'tunnel-established');
+      expect(await host.nextLine(), 'peer-closed');
+    } finally {
+      await host.stop();
+    }
+  }, skip: loopbackSkip());
+
+  test('authenticated HTTP CONNECT proxy tunnels wss:// HTTP/2 with pinning, sends Proxy-Authorization only to proxy, and fails over cleanly', () async {
+    final host = await LoopbackHost.start(
+      maxSessions: 4,
+      pingSeconds: 15,
+      mode: 'proxy-h2-auth',
+    );
+    final directOrigin = await LoopbackHost.start(
+      maxSessions: 2,
+      pingSeconds: 15,
+      http2Only: true,
+    );
+    try {
+      // 1. Successful authenticated proxied wss:// RPC call.
+      final (duplex, client) = await HttpOverrides.runZoned(
+        () => _connect(host.url, serverCertificateHashes: [host.certSha256!]),
+        findProxyFromEnvironment: (_, _) =>
+            'PROXY proxyuser:p@ss:word@${host.proxyAuthority}',
+      );
+      expect(await host.nextLine(), 'proxy-auth-ok');
+      expect(await host.nextLine(), 'origin-no-proxy-auth');
+      await _unary(client);
+      await _close(duplex, client);
+      expect(await host.nextLine(), 'closed done');
+
+      // 2. Multi-entry proxy failover: closed first hop falls over to DIRECT.
+      final (failoverDuplex, failoverClient) = await HttpOverrides.runZoned(
+        () => _connect(host.url, serverCertificateHashes: [host.certSha256!]),
+        findProxyFromEnvironment: (_, _) =>
+            'PROXY ${host.closedAuthority}; DIRECT',
+      );
+      expect(await host.nextLine(), 'origin-no-proxy-auth');
+      await _unary(failoverClient);
+      await _close(failoverDuplex, failoverClient);
+      expect(await host.nextLine(), 'closed done');
+
+      // 3. NO failover to DIRECT after TLS leaf pin mismatch: hop 0 tunnels to host (cert A),
+      //    which fails pinning against directOrigin's cert B; DIRECT would have matched cert B.
+      await HttpOverrides.runZoned(
+        () => expectLater(
+          connectWebSocketSession(
+            url: directOrigin.url,
+            codec: _codec,
+            serverCertificateHashes: [directOrigin.certSha256!],
+          ),
+          throwsA(
+            isA<WebSocketConnectException>().having(
+              (e) => e.status,
+              'status',
+              isNull,
+            ),
+          ),
+        ),
+        findProxyFromEnvironment: (_, _) =>
+            'PROXY proxyuser:p@ss:word@${host.proxyAuthority}; DIRECT',
+      );
+      expect(await host.nextLine(), 'proxy-auth-ok');
+    } finally {
+      await directOrigin.stop();
+      await host.stop();
+    }
+  }, skip: loopbackSkip());
+
+  test('proxy CONNECT edge cases: 403 refusal without forged status, oversized headers, early close, and stalled CONNECT timeout', () async {
+    // 1. Non-200 proxy refusal (403) leaves status and refusal null.
+    final refuse403 = await LoopbackHost.start(
+      maxSessions: 1,
+      pingSeconds: 15,
+      mode: 'proxy-refuse-403',
+    );
+    try {
+      await HttpOverrides.runZoned(
+        () => expectLater(
+          connectWebSocketSession(
+            url: Uri.parse('wss://example.test/desk-ws'),
+            codec: _codec,
+          ),
+          throwsA(
+            isA<WebSocketConnectException>()
+                .having((e) => e.status, 'status', isNull)
+                .having((e) => e.refusal, 'refusal', isNull)
+                .having((e) => e.message, 'message', contains('403')),
+          ),
+        ),
+        findProxyFromEnvironment: (_, _) =>
+            'PROXY ${refuse403.url.host}:${refuse403.url.port}',
+      );
+    } finally {
+      await refuse403.stop();
+    }
+
+    // 2. Oversized proxy CONNECT response headers (> 16 KiB) fail closed and close socket.
+    final oversized = await LoopbackHost.start(
+      maxSessions: 1,
+      pingSeconds: 15,
+      mode: 'proxy-oversized-headers',
+    );
+    try {
+      await HttpOverrides.runZoned(
+        () => expectLater(
+          connectWebSocketSession(
+            url: Uri.parse('wss://example.test/desk-ws'),
+            codec: _codec,
+          ),
+          throwsA(
+            isA<WebSocketConnectException>()
+                .having((e) => e.status, 'status', isNull)
+                .having(
+                  (e) => e.message,
+                  'message',
+                  contains('header size limit'),
+                ),
+          ),
+        ),
+        findProxyFromEnvironment: (_, _) =>
+            'PROXY ${oversized.url.host}:${oversized.url.port}',
+      );
+      expect(await oversized.nextLine(), 'peer-closed');
+    } finally {
+      await oversized.stop();
+    }
+
+    // 3. Early close before \r\n\r\n fails with WebSocketConnectException.
+    final earlyClose = await LoopbackHost.start(
+      maxSessions: 1,
+      pingSeconds: 15,
+      mode: 'proxy-early-close',
+    );
+    try {
+      await HttpOverrides.runZoned(
+        () => expectLater(
+          connectWebSocketSession(
+            url: Uri.parse('wss://example.test/desk-ws'),
+            codec: _codec,
+          ),
+          throwsA(
+            isA<WebSocketConnectException>()
+                .having((e) => e.status, 'status', isNull)
+                .having(
+                  (e) => e.message,
+                  'message',
+                  contains('closed the connection'),
+                ),
+          ),
+        ),
+        findProxyFromEnvironment: (_, _) =>
+            'PROXY ${earlyClose.url.host}:${earlyClose.url.port}',
+      );
+    } finally {
+      await earlyClose.stop();
+    }
+
+    // 4. Stalled CONNECT (proxy accepts TCP, never sends 200) times out and closes RawSocket.
+    final stalled = await LoopbackHost.start(
+      maxSessions: 1,
+      pingSeconds: 15,
+      mode: 'proxy-silent-connect',
+    );
+    try {
+      await HttpOverrides.runZoned(
+        () => expectLater(
+          connectWebSocketSession(
+            url: Uri.parse('wss://example.test/desk-ws'),
+            codec: _codec,
+            connectTimeout: const Duration(milliseconds: 400),
+          ),
+          throwsA(
+            isA<WebSocketConnectException>().having(
+              (e) => e.status,
+              'status',
+              isNull,
+            ),
+          ),
+        ),
+        findProxyFromEnvironment: (_, _) =>
+            'PROXY ${stalled.url.host}:${stalled.url.port}',
+      );
+      expect(await stalled.nextLine(), 'peer-closed');
+    } finally {
+      await stalled.stop();
+    }
+  }, skip: loopbackSkip());
+
+  test('HTTP/1.1 fallback TCP RST before 101 surfaces WebSocketConnectException with zero uncaught zone errors', () async {
+    final host = await LoopbackHost.start(
+      maxSessions: 1,
+      pingSeconds: 15,
+      mode: 'h1-reset-before-101',
+    );
+    try {
+      final uncaught = <Object>[];
+      final done = Completer<void>();
+      runZonedGuarded(() async {
+        try {
+          await expectLater(
+            connectWebSocketSession(
+              url: host.url,
+              codec: _codec,
+              serverCertificateHashes: [host.certSha256!],
+            ),
+            throwsA(
+              isA<WebSocketConnectException>()
+                  .having((e) => e.status, 'status', isNull)
+                  .having(
+                    (e) => e.message,
+                    'message',
+                    anyOf(
+                      contains('HTTP exchange failed'),
+                      contains('HTTP/1.1 upgrade ended before a response'),
+                    ),
+                  ),
+            ),
+          );
+          expect(await host.nextLine(), 'reset-sent');
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+          done.complete();
+        } on Object catch (e, st) {
+          done.completeError(e, st);
+        }
+      }, (e, _) => uncaught.add(e));
+      await done.future;
+      expect(uncaught, isEmpty);
+    } finally {
+      await host.stop();
+    }
+  }, skip: loopbackSkip());
+
+  test('HTTP/1.1 fallback TCP RST after 101 closes session cleanly with zero uncaught zone errors', () async {
+    final host = await LoopbackHost.start(
+      maxSessions: 1,
+      pingSeconds: 15,
+      mode: 'h1-reset-after-101',
+    );
+    try {
+      final uncaught = <Object>[];
+      final done = Completer<void>();
+      runZonedGuarded(() async {
+        try {
+          final duplex = await connectWebSocketSession(
+            url: host.url,
+            codec: _codec,
+            serverCertificateHashes: [host.certSha256!],
+          );
+          host.sendLine('reset-now');
+          expect(await host.nextLine(), 'reset-sent');
+          await duplex.whenClosed.timeout(const Duration(seconds: 5));
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+          done.complete();
+        } on Object catch (e, st) {
+          done.completeError(e, st);
+        }
+      }, (e, _) => uncaught.add(e));
+      await done.future;
+      expect(uncaught, isEmpty);
+    } finally {
+      await host.stop();
+    }
+  }, skip: loopbackSkip());
+
+  test('bounded 250 ms force-close tears down underlying HTTP/2 socket when peer stops reading TCP and write buffers fill', () async {
+    final host = await LoopbackHost.start(
+      maxSessions: 1,
+      pingSeconds: 15,
+      mode: 'silent-after-connect',
+    );
+    try {
+      final duplex = await connectWebSocketSession(
+        url: host.url,
+        codec: _codec,
+        serverCertificateHashes: [host.certSha256!],
+      );
+      final stream = await duplex.openStream();
+      final chunk = Uint8List(64 * 1024);
+      var blocked = false;
+      for (var i = 0; i < 128; i++) {
+        final write = stream.write(chunk);
+        try {
+          await write.timeout(const Duration(milliseconds: 100));
+        } on TimeoutException {
+          write.ignore();
+          blocked = true;
+          break;
+        }
+      }
+      expect(blocked, isTrue, reason: 'TCP send buffer must saturate');
+
+      final closeWatch = Stopwatch()..start();
+      await duplex.close(SessionCloseCode.done);
+      expect(
+        closeWatch.elapsed,
+        lessThan(const Duration(seconds: 5)),
+        reason: 'close must complete within the bounded close window',
+      );
+      // Wait past the 250 ms force-close timer, then have the host probe TCP teardown without
+      // draining its receive buffer.
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      host.sendLine('check-closed');
+      expect(await host.nextLine(), 'peer-closed');
+    } finally {
+      await host.stop();
+    }
+  }, skip: loopbackSkip());
+
   test(
     'the handshake and one unary call against the C# host, then close done',
     () async {
@@ -86,6 +510,16 @@ void main() {
         await _unary(client);
         await _close(duplex, client);
         expect(await host.nextLine(), 'closed done');
+
+        // serverCertificateHashes is refused on plain ws://.
+        await expectLater(
+          connectWebSocketSession(
+            url: host.url,
+            codec: _codec,
+            serverCertificateHashes: [Uint8List(32)],
+          ),
+          throwsArgumentError,
+        );
       } finally {
         await host.stop();
       }

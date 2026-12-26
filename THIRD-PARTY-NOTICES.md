@@ -1,8 +1,8 @@
 # Third-party notices
 
 Third-party text or code that is copied or transcribed into this repository. Dependencies that are only named in a
-pubspec or a `Cargo.toml` are not listed here; they keep their own licences and are not copied. This file is in
-the repository and in no pub.dev archive: none of the entries below is in a published package.
+pubspec or a `Cargo.toml` are not listed here; they keep their own licences and are not copied. Published packages
+that include transcribed code also carry a package-level `THIRD-PARTY-NOTICES.md` in their pub.dev archive.
 
 The Rust crates that `packages/open_transport_native/native/Cargo.lock` locks are not copied into the repository either, and
 their licences are listed with the texts the crates carry in
@@ -12,8 +12,10 @@ a binary of it needs that file with it.
 
 ## The Huffman code table of RFC 7541
 
-- Where: `packages/open_transport_native/native/src/huffman.rs`, the arrays `CODES` and the bit lengths, the
-  symbol codes of the HPACK static Huffman code (which QPACK also uses).
+- Where: `packages/open_transport_native/native/src/huffman.rs` and
+  `packages/open_transport_websocket/lib/src/hpack.dart`, the arrays of symbol codes and bit lengths of
+  the HPACK static Huffman code (which QPACK also uses). `packages/open_transport_websocket/THIRD-PARTY-NOTICES.md`
+  carries the same notice for the published `open_transport_websocket` package.
 - Source: RFC 7541, "HPACK: Header Compression for HTTP/2", R. Peon and H. Ruellan, May 2015, Appendix B,
   <https://www.rfc-editor.org/rfc/rfc7541.txt>. The code of the file around the table (the decoding tree, the
   reader) is written here.

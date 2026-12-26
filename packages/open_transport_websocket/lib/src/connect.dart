@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:open_transport/session.dart';
 
 import 'port_stub.dart'
@@ -18,10 +20,17 @@ import 'websocket_duplex.dart';
 /// when a raw string is passed to `BaseAddress.resolve` (`Uri.parse` drops `:0` from `ws` and `wss`
 /// addresses before a `Uri` reaches this function).
 ///
+/// For `wss` on the VM, the client connects over HTTP/2 using RFC 8441 Extended CONNECT when the
+/// peer negotiates `h2` via TLS ALPN and advertises `SETTINGS_ENABLE_CONNECT_PROTOCOL = 1`, falling
+/// back to HTTP/1.1 only when the peer does not advertise `h2` or Extended CONNECT.
+///
 /// The upgrade offers the token of [codec] in `Sec-WebSocket-Protocol` (OT-SES-010) and carries no
-/// credential and no `Origin`. An answer that is not 101 throws [WebSocketConnectException] with its
-/// status ([WebSocketConnectException.refusal] names the refusal of OT-SES-005). A 101 that names no
-/// token, or one the client did not offer, is closed `protocol-violation` and throws.
+/// credential and no `Origin`. A refused answer throws [WebSocketConnectException] with its status
+/// ([WebSocketConnectException.refusal] names the refusal of OT-SES-005). An accepted upgrade that
+/// names no token, or one the client did not offer, is closed `protocol-violation` and throws.
+///
+/// [serverCertificateHashes] pins the leaf TLS certificate by its 32-byte SHA-256 hash on the VM
+/// (`wss` only). Each entry must be 32 bytes.
 ///
 /// The client answers every ping with a pong and sends no ping itself (OT-SES-940). A session that
 /// receives no whole message, ping or pong for 30 s, or whose inbound message has not arrived whole
@@ -41,6 +50,7 @@ Future<DuplexSession> connectWebSocketSession({
   required SessionCodecKind codec,
   Duration connectTimeout = const Duration(seconds: 15),
   SessionClock clock = const SystemSessionClock(),
+  List<Uint8List> serverCertificateHashes = const [],
 }) async {
   final checked = BaseAddress.resolve(explicit: url);
   if (checked.scheme != 'ws' && checked.scheme != 'wss') {
@@ -50,12 +60,29 @@ Future<DuplexSession> connectWebSocketSession({
       'a WebSocket session URL is ws or wss',
     );
   }
+  for (final hash in serverCertificateHashes) {
+    if (hash.length != 32) {
+      throw ArgumentError.value(
+        serverCertificateHashes,
+        'serverCertificateHashes',
+        'each certificate hash must be 32 bytes (SHA-256)',
+      );
+    }
+  }
+  if (serverCertificateHashes.isNotEmpty && checked.scheme != 'wss') {
+    throw ArgumentError.value(
+      serverCertificateHashes,
+      'serverCertificateHashes',
+      'serverCertificateHashes requires a wss URL',
+    );
+  }
   final offered = [ProtocolTokens.of(codec)];
   final (port, answered) = await impl.openWebSocket(
     checked,
     offered,
     connectTimeout,
     clock: clock,
+    serverCertificateHashes: serverCertificateHashes,
   );
   final answer = SessionConnect.tryAcceptAnswer(offered, answered);
   if (!answer.accepted) {

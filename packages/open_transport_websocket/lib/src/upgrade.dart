@@ -36,13 +36,13 @@ enum WebSocketRefusal {
 /// The WebSocket upgrade failed, or the server refused it. No session exists.
 final class WebSocketConnectException implements Exception {
   /// A failed upgrade described by [message]; [status] is the HTTP status when the server answered
-  /// with something other than 101.
+  /// with something other than 101 (HTTP/1.1) or 200 (HTTP/2 RFC 8441).
   const WebSocketConnectException(this.message, {this.status});
 
   /// The failure text. It never carries a credential: the upgrade carries none (OT-SES-013).
   final String message;
 
-  /// The HTTP status of an answer that was not 101, or null.
+  /// The HTTP status of an answer that was not 101 (HTTP/1.1) or 200 (HTTP/2), or null.
   final int? status;
 
   /// The refusal of OT-SES-005 that [status] names, or null for any other status and for a failure
@@ -79,7 +79,10 @@ abstract final class WebSocketUpgrade {
     required String key,
   }) {
     if (status != 101) {
-      throw WebSocketConnectException(_refused(status), status: status);
+      throw WebSocketConnectException(
+        _refused(status, expected: 101),
+        status: status,
+      );
     }
     final upgrade = _single(header('upgrade'));
     if (upgrade == null || upgrade.toLowerCase() != 'websocket') {
@@ -107,8 +110,43 @@ abstract final class WebSocketUpgrade {
         'the 101 answer names an extension the client did not offer',
       );
     }
-    final protocol = _single(header('sec-websocket-protocol'));
-    if (protocol == null || protocol.contains(',')) {
+    final values = header('sec-websocket-protocol');
+    if (values == null || values.length != 1) {
+      return null;
+    }
+    final protocol = values.single;
+    if (protocol.contains(',')) {
+      return null;
+    }
+    return protocol;
+  }
+
+  /// Judges the response to an RFC 8441 Extended CONNECT over HTTP/2, and returns the
+  /// `sec-websocket-protocol` the server answered, or null when it answered none or more than one.
+  ///
+  /// A status other than 200 throws [WebSocketConnectException] with that status. A 200 with any
+  /// `sec-websocket-extensions` (the client offers none) throws with no status.
+  static String? judgeHttp2({
+    required int status,
+    required List<String>? Function(String name) header,
+  }) {
+    if (status != 200) {
+      throw WebSocketConnectException(
+        _refused(status, expected: 200),
+        status: status,
+      );
+    }
+    if (header('sec-websocket-extensions') != null) {
+      throw const WebSocketConnectException(
+        'the 200 answer names an extension the client did not offer',
+      );
+    }
+    final values = header('sec-websocket-protocol');
+    if (values == null || values.length != 1) {
+      return null;
+    }
+    final protocol = values.single;
+    if (protocol.contains(',')) {
       return null;
     }
     return protocol;
@@ -121,15 +159,16 @@ abstract final class WebSocketUpgrade {
     return values.single.trim();
   }
 
-  static String _refused(int status) => switch (WebSocketRefusal.of(status)) {
-    WebSocketRefusal.malformed =>
-      'the server refused the upgrade as malformed (400, OT-SES-005)',
-    WebSocketRefusal.origin =>
-      'the server refused the Origin of the upgrade (403, OT-SES-012)',
-    WebSocketRefusal.path =>
-      'the server has no session at this path (404, OT-SES-001)',
-    WebSocketRefusal.unavailable =>
-      'the server takes no more sessions (503, OT-SES-005)',
-    null => 'the server answered the upgrade with $status, not 101',
-  };
+  static String _refused(int status, {required int expected}) =>
+      switch (WebSocketRefusal.of(status)) {
+        WebSocketRefusal.malformed =>
+          'the server refused the upgrade as malformed (400, OT-SES-005)',
+        WebSocketRefusal.origin =>
+          'the server refused the Origin of the upgrade (403, OT-SES-012)',
+        WebSocketRefusal.path =>
+          'the server has no session at this path (404, OT-SES-001)',
+        WebSocketRefusal.unavailable =>
+          'the server takes no more sessions (503, OT-SES-005)',
+        null => 'the server answered the upgrade with $status, not $expected',
+      };
 }

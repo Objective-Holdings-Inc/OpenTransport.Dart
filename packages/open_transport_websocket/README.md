@@ -25,14 +25,19 @@ await client.handshake();
 The `ws` or `wss` URL of `/<mount>-ws` is the only address this package uses. It is injected, and there is no
 default host or port. `BaseAddress` judges it: `ws` is allowed only to a loopback host, and a query, a
 fragment, userinfo, or port 0 in a string passed to `BaseAddress.resolve` is refused (`Uri.parse` strips `:0`
-from `ws` and `wss` before a `Uri` reaches `connectWebSocketSession`). The upgrade offers the protocol token of
-the codec in `Sec-WebSocket-Protocol` (OT-SES-010). It carries no credential, no cookie and no `Origin`
-(OT-SES-012, OT-SES-013). The credential travels only in `AUTHENTICATE`.
+from `ws` and `wss` before a `Uri` reaches `connectWebSocketSession`). For `wss` on the VM, the client
+negotiates TLS ALPN `h2` and connects over HTTP/2 using RFC 8441 Extended CONNECT when the server advertises
+`SETTINGS_ENABLE_CONNECT_PROTOCOL = 1`, falling back to HTTP/1.1 only when the peer does not advertise `h2` or
+Extended CONNECT. `serverCertificateHashes` pins the leaf TLS certificate by its 32-byte SHA-256 hash on the
+VM (`wss` only). The upgrade offers the protocol token of the codec in `Sec-WebSocket-Protocol` (OT-SES-010).
+It carries no credential, no cookie and no `Origin` (OT-SES-012, OT-SES-013). The credential travels only in
+`AUTHENTICATE`.
 
 ## Refusals
 
-A server answers a refused upgrade with a status and no body (OT-SES-005). Any answer other than 101 throws
-`WebSocketConnectException`, whose `status` is that status. Its `refusal` names the refusal:
+A server answers a refused upgrade with a status and no body (OT-SES-005). Any answer other than 101 (HTTP/1.1)
+or 200 (HTTP/2 RFC 8441) throws `WebSocketConnectException`, whose `status` is that status. Its `refusal` names
+the refusal:
 
 | Status | `WebSocketRefusal` | Why |
 | --- | --- | --- |
