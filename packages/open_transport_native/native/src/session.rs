@@ -19,6 +19,13 @@ const ADDRESS_TIMEOUT: Duration = Duration::from_secs(4);
 const CLOSE_ACK_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_INFORMATIONAL_RESPONSES: usize = 8;
 
+/// Total attempts for the bounded pre-session retry on HTTP/3 `H3_SETTINGS_ERROR` (`0x109` / 265):
+/// 1 initial attempt plus 2 retries.
+const H3_SETTINGS_RETRY_MAX_ATTEMPTS: usize = 3;
+/// Backoff before retry 1 (25 ms) and retry 2 (75 ms).
+const H3_SETTINGS_RETRY_BACKOFFS: [Duration; 2] =
+    [Duration::from_millis(25), Duration::from_millis(75)];
+
 /// Idle timeout bounds of OT-SES-021, in milliseconds: 30 s through 1 h.
 pub const IDLE_MIN_MS: u128 = 30_000;
 pub const IDLE_MAX_MS: u128 = 3_600_000;
@@ -26,6 +33,7 @@ pub const IDLE_MAX_MS: u128 = 3_600_000;
 pub const KEEP_ALIVE_MIN_MS: u128 = 1_000;
 pub const KEEP_ALIVE_MAX_MS: u128 = 10_000;
 
+#[derive(Debug)]
 pub enum ConnectError {
     /// The server answered the CONNECT with a non-2xx status.
     Rejected(u16),
@@ -35,6 +43,54 @@ pub enum ConnectError {
 impl<E: std::fmt::Display> From<E> for ConnectError {
     fn from(error: E) -> Self {
         ConnectError::Failed(error.to_string())
+    }
+}
+
+enum AttemptError {
+    /// Peer aborted the initial HTTP/3 `CONNECT` stream with `H3_SETTINGS_ERROR` (`0x109` / 265)
+    /// (`RESET_STREAM` / `STOP_SENDING`) before a WebTransport session was established.
+    H3SettingsError(String),
+    Terminal(ConnectError),
+}
+
+impl AttemptError {
+    fn terminal(error: impl std::fmt::Display) -> Self {
+        Self::Terminal(ConnectError::Failed(error.to_string()))
+    }
+}
+
+/// True only when the peer reset the initial HTTP/3 `CONNECT` receive stream with
+/// `H3_SETTINGS_ERROR` (`0x109` / 265). Connection-level `CONNECTION_CLOSE`
+/// (`ApplicationClosed` / `ConnectionClosed`), TLS errors, timeouts, and other stream reset codes
+/// return `false`.
+fn is_h3_settings_read_error(error: &quinn::ReadError) -> bool {
+    matches!(
+        error,
+        quinn::ReadError::Reset(code) if code.into_inner() == h3::H3_SETTINGS_ERROR
+    )
+}
+
+/// True only when the peer stopped the initial HTTP/3 `CONNECT` send stream with
+/// `H3_SETTINGS_ERROR` (`0x109` / 265). Connection-level `CONNECTION_CLOSE`
+/// (`ApplicationClosed` / `ConnectionClosed`), TLS errors, timeouts, and other stop codes
+/// return `false`.
+fn is_h3_settings_write_error(error: &quinn::WriteError) -> bool {
+    matches!(
+        error,
+        quinn::WriteError::Stopped(code) if code.into_inner() == h3::H3_SETTINGS_ERROR
+    )
+}
+
+/// Inspects a [`h3::ReadFrameError`] from the initial HTTP/3 `CONNECT` receive stream for a typed
+/// `quinn::ReadError::Reset(H3_SETTINGS_ERROR)` wrapped inside `std::io::Error` by `quinn`'s
+/// `AsyncRead` implementation (`From<quinn::ReadError> for std::io::Error`).
+fn is_h3_settings_frame_error(error: &h3::ReadFrameError) -> bool {
+    match error {
+        h3::ReadFrameError::Io(io_error) => io_error
+            .get_ref()
+            .and_then(|inner| inner.downcast_ref::<quinn::ReadError>())
+            .is_some_and(is_h3_settings_read_error),
+        h3::ReadFrameError::Protocol(_) => false,
     }
 }
 
@@ -74,6 +130,13 @@ pub struct Session {
     _endpoint: quinn::Endpoint,
 }
 
+/// Returns the backoff delay before the next retry when `attempt` is eligible for a retry and
+/// `remaining` connect timeout budget strictly exceeds that delay.
+fn retry_backoff_delay(attempt: usize, remaining: Duration) -> Option<Duration> {
+    let delay = *H3_SETTINGS_RETRY_BACKOFFS.get(attempt)?;
+    (remaining > delay).then_some(delay)
+}
+
 /// Refuses an idle timeout or keep-alive interval outside OT-SES-021.
 pub fn check_timeouts(idle: Duration, keep_alive: Duration) -> Result<(), String> {
     let idle_ms = idle.as_millis();
@@ -108,10 +171,24 @@ impl Session {
 
         let deadline = tokio::time::Instant::now() + options.connect_timeout;
         let dial_host = options.connect_host.as_deref().unwrap_or(&target.host);
-        let (endpoint, connection) =
-            dial(dial_host, target.port, &target.host, client, deadline).await?;
+        let addresses = resolve_addresses(dial_host, target.port, deadline).await?;
 
-        negotiate(endpoint, connection, &target, &options.headers, deadline).await
+        for attempt in 0..H3_SETTINGS_RETRY_MAX_ATTEMPTS {
+            let (endpoint, connection) =
+                dial_addresses(&addresses, dial_host, &target.host, &client, deadline).await?;
+            match negotiate(endpoint, connection, &target, &options.headers, deadline).await {
+                Ok(session) => return Ok(session),
+                Err(AttemptError::Terminal(error)) => return Err(error),
+                Err(AttemptError::H3SettingsError(message)) => {
+                    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+                    let Some(delay) = retry_backoff_delay(attempt, remaining) else {
+                        return Err(ConnectError::Failed(message));
+                    };
+                    tokio::time::sleep(delay).await;
+                }
+            }
+        }
+        unreachable!("H3_SETTINGS_RETRY_MAX_ATTEMPTS == H3_SETTINGS_RETRY_BACKOFFS.len() + 1")
     }
 
     /// Takes the control stream opened during connect. A second call returns `None`.
@@ -227,115 +304,180 @@ async fn refuse_datagrams(
     .await;
 }
 
+/// Closes `connection` and aborts `accept_uni_streams` if `negotiate` returns an error, times out,
+/// or is cancelled by dropping its future. Disarmed once the session is established.
+struct HandshakeGuard {
+    connection: Option<quinn::Connection>,
+    uni_task: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl HandshakeGuard {
+    fn new(connection: quinn::Connection) -> Self {
+        Self {
+            connection: Some(connection),
+            uni_task: None,
+        }
+    }
+
+    fn set_uni_task(&mut self, handle: tokio::task::JoinHandle<()>) {
+        self.uni_task = Some(handle);
+    }
+
+    fn disarm(&mut self) {
+        self.connection = None;
+        self.uni_task = None;
+    }
+}
+
+impl Drop for HandshakeGuard {
+    fn drop(&mut self) {
+        if let Some(handle) = self.uni_task.take() {
+            handle.abort();
+        }
+        if let Some(connection) = self.connection.take() {
+            connection.close(quinn::VarInt::from_u32(h3::H3_NO_ERROR), b"");
+        }
+    }
+}
+
 /// Runs the HTTP/3 SETTINGS exchange, extended CONNECT, and control-stream setup on an already
-/// dialed QUIC connection, bounded by `deadline`. Closes `connection` on any error or expiry.
+/// dialed QUIC connection, bounded by `deadline`. Closes `connection` on any error, expiry, or
+/// cancellation.
 async fn negotiate(
     endpoint: quinn::Endpoint,
     connection: quinn::Connection,
     target: &Target,
     headers: &[(String, String)],
     deadline: tokio::time::Instant,
-) -> Result<Session, ConnectError> {
-    let handshake = async {
-        let mut control_out = connection.open_uni().await?;
-        control_out.write_all(&h3::client_control_stream()).await?;
+) -> Result<Session, AttemptError> {
+    let mut guard = HandshakeGuard::new(connection.clone());
+    let outcome = {
+        let handshake = async {
+            let mut control_out = connection
+                .open_uni()
+                .await
+                .map_err(AttemptError::terminal)?;
+            control_out
+                .write_all(&h3::client_control_stream())
+                .await
+                .map_err(AttemptError::terminal)?;
 
-        let (settings_tx, mut settings_rx) = watch::channel(None);
-        tokio::spawn(accept_uni_streams(
-            connection.clone(),
-            settings_tx,
-            control_out,
-        ));
+            let (settings_tx, mut settings_rx) = watch::channel(None);
+            guard.set_uni_task(tokio::spawn(accept_uni_streams(
+                connection.clone(),
+                settings_tx,
+                control_out,
+            )));
 
-        let settings = loop {
-            let current = settings_rx.borrow().clone();
-            if let Some(settings) = current {
-                break settings;
-            }
-            if settings_rx.changed().await.is_err() {
-                return Err(ConnectError::Failed(
-                    "connection closed before HTTP/3 SETTINGS".into(),
+            let settings = loop {
+                let current = settings_rx.borrow().clone();
+                if let Some(settings) = current {
+                    break settings;
+                }
+                if settings_rx.changed().await.is_err() {
+                    return Err(AttemptError::terminal(
+                        "connection closed before HTTP/3 SETTINGS",
+                    ));
+                }
+            };
+            if settings.get(&h3::SETTINGS_ENABLE_WEBTRANSPORT_DRAFT02) != Some(&1) {
+                return Err(AttemptError::terminal(
+                    "the server's HTTP/3 SETTINGS do not enable WebTransport",
                 ));
             }
-        };
-        if settings.get(&h3::SETTINGS_ENABLE_WEBTRANSPORT_DRAFT02) != Some(&1) {
-            return Err(ConnectError::Failed(
-                "the server's HTTP/3 SETTINGS do not enable WebTransport".into(),
-            ));
-        }
 
-        let (mut connect_send, mut connect_recv) = connection.open_bi().await?;
-        let session_id = quinn::VarInt::from(connect_send.id()).into_inner();
-        connect_send
-            .write_all(&h3::connect_request(
-                &target.authority,
-                &target.path,
-                headers,
-            ))
-            .await?;
-
-        let mut informational_count = 0usize;
-        let (status, response_fields) = loop {
-            match h3::read_frame(&mut connect_recv).await? {
-                None => {
-                    return Err(ConnectError::Failed(
-                        "server closed the CONNECT stream without a response".into(),
-                    ))
+            let (mut connect_send, mut connect_recv) =
+                connection.open_bi().await.map_err(AttemptError::terminal)?;
+            let session_id = quinn::VarInt::from(connect_send.id()).into_inner();
+            if let Err(error) = connect_send
+                .write_all(&h3::connect_request(
+                    &target.authority,
+                    &target.path,
+                    headers,
+                ))
+                .await
+            {
+                if is_h3_settings_write_error(&error) {
+                    return Err(AttemptError::H3SettingsError(crate::describe(&error)));
                 }
-                Some((h3::HEADERS_FRAME, payload)) => {
-                    let response = h3::decode_response(&payload)?;
-                    if response.status >= 200 {
-                        break (response.status, response.fields);
-                    }
-                    informational_count += 1;
-                    if informational_count > MAX_INFORMATIONAL_RESPONSES {
-                        return Err(ConnectError::Failed(
-                            "too many informational responses to CONNECT".into(),
-                        ));
-                    }
-                }
-                Some(_) => {}
+                return Err(AttemptError::terminal(error));
             }
+
+            let mut informational_count = 0usize;
+            let (status, response_fields) = loop {
+                let frame = match h3::read_frame(&mut connect_recv).await {
+                    Ok(frame) => frame,
+                    Err(error) => {
+                        if is_h3_settings_frame_error(&error) {
+                            return Err(AttemptError::H3SettingsError(error.to_string()));
+                        }
+                        return Err(AttemptError::terminal(error));
+                    }
+                };
+                match frame {
+                    None => {
+                        return Err(AttemptError::terminal(
+                            "server closed the CONNECT stream without a response",
+                        ))
+                    }
+                    Some((h3::HEADERS_FRAME, payload)) => {
+                        let response =
+                            h3::decode_response(&payload).map_err(AttemptError::terminal)?;
+                        if response.status >= 200 {
+                            break (response.status, response.fields);
+                        }
+                        informational_count += 1;
+                        if informational_count > MAX_INFORMATIONAL_RESPONSES {
+                            return Err(AttemptError::terminal(
+                                "too many informational responses to CONNECT",
+                            ));
+                        }
+                    }
+                    Some(_) => {}
+                }
+            };
+            if !(200..300).contains(&status) {
+                return Err(AttemptError::Terminal(ConnectError::Rejected(status)));
+            }
+            if let Err(error) = h3::negotiated_protocol(headers, &response_fields) {
+                return Err(AttemptError::terminal(error));
+            }
+
+            // Past this point the HTTP/3 CONNECT succeeded and the WebTransport session is
+            // established; no error below may return `AttemptError::H3SettingsError`.
+            let (mut control_send, control_recv) =
+                connection.open_bi().await.map_err(AttemptError::terminal)?;
+            let mut header = Vec::with_capacity(9);
+            h3::put_varint(&mut header, h3::WT_BIDI_SIGNAL);
+            h3::put_varint(&mut header, session_id);
+            control_send.write_all(&header).await.map_err(|error| {
+                AttemptError::Terminal(ConnectError::Failed(crate::describe(&error)))
+            })?;
+
+            Ok((
+                session_id,
+                connect_send,
+                connect_recv,
+                control_send,
+                control_recv,
+            ))
         };
-        if !(200..300).contains(&status) {
-            return Err(ConnectError::Rejected(status));
-        }
-        if let Err(error) = h3::negotiated_protocol(headers, &response_fields) {
-            return Err(ConnectError::Failed(error));
-        }
 
-        let (mut control_send, control_recv) = connection.open_bi().await?;
-        let mut header = Vec::with_capacity(9);
-        h3::put_varint(&mut header, h3::WT_BIDI_SIGNAL);
-        h3::put_varint(&mut header, session_id);
-        control_send
-            .write_all(&header)
-            .await
-            .map_err(|error| ConnectError::Failed(crate::describe(&error)))?;
-
-        Ok((
-            session_id,
-            connect_send,
-            connect_recv,
-            control_send,
-            control_recv,
-        ))
+        tokio::time::timeout_at(deadline, handshake).await
     };
 
-    let (session_id, connect_send, connect_recv, control_send, control_recv) =
-        match tokio::time::timeout_at(deadline, handshake).await {
-            Ok(Ok(established)) => established,
-            Ok(Err(error)) => {
-                connection.close(quinn::VarInt::from_u32(h3::H3_NO_ERROR), b"");
-                return Err(error);
-            }
-            Err(_) => {
-                connection.close(quinn::VarInt::from_u32(h3::H3_NO_ERROR), b"");
-                return Err(ConnectError::Failed(
-                    "WebTransport connect timed out".into(),
-                ));
-            }
-        };
+    let (session_id, connect_send, connect_recv, control_send, control_recv) = match outcome {
+        Ok(Ok(established)) => {
+            guard.disarm();
+            established
+        }
+        Ok(Err(error)) => return Err(error),
+        Err(_) => {
+            return Err(AttemptError::Terminal(ConnectError::Failed(
+                "WebTransport connect timed out".into(),
+            )));
+        }
+    };
 
     let (closed_tx, closed) = watch::channel(CloseEvent::Pending);
     let (peer_closed_tx, peer_closed) = watch::channel(false);
@@ -422,7 +564,10 @@ async fn read_connect_capsules(
 ) -> Result<Option<(u32, Vec<u8>)>, String> {
     let mut carry = Vec::new();
     loop {
-        match h3::read_frame(&mut recv).await? {
+        match h3::read_frame(&mut recv)
+            .await
+            .map_err(|error| error.to_string())?
+        {
             None => return Ok(None),
             Some((h3::DATA_FRAME, payload)) => {
                 if let Some(close) = h3::push_capsule_bytes(&mut carry, &payload)? {
@@ -503,21 +648,28 @@ fn with_localhost_fallback(
     }
 }
 
-/// Tries every resolved address in order (IPv6 first when that is what the resolver returns).
-async fn dial(
+async fn resolve_addresses(
     host: &str,
     port: u16,
-    server_name: &str,
-    client: quinn::ClientConfig,
     deadline: tokio::time::Instant,
-) -> Result<(quinn::Endpoint, quinn::Connection), ConnectError> {
+) -> Result<Vec<SocketAddr>, ConnectError> {
     let resolved = tokio::time::timeout_at(deadline, tokio::net::lookup_host((host, port)))
         .await
         .map_err(|_| ConnectError::Failed("timed out resolving host".into()))?
         .map(|found| found.collect());
-    let addresses = with_localhost_fallback(host, port, resolved)?;
+    with_localhost_fallback(host, port, resolved).map_err(ConnectError::from)
+}
+
+/// Tries every resolved address in order (IPv6 first when that is what the resolver returns).
+async fn dial_addresses(
+    addresses: &[SocketAddr],
+    host: &str,
+    server_name: &str,
+    client: &quinn::ClientConfig,
+    deadline: tokio::time::Instant,
+) -> Result<(quinn::Endpoint, quinn::Connection), ConnectError> {
     let mut last_error = format!("{host} did not resolve");
-    for address in addresses {
+    for &address in addresses {
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         if remaining.is_zero() {
             return Err(ConnectError::Failed("QUIC handshake timed out".into()));
@@ -529,14 +681,14 @@ async fn dial(
             "0.0.0.0:0".parse()?
         };
         let endpoint = quinn::Endpoint::client(bind)?;
-        let attempt = async {
-            endpoint
-                .connect_with(client.clone(), address, server_name)
-                .map_err(|error| error.to_string())?
-                .await
-                .map_err(|error| error.to_string())
+        let connecting = match endpoint.connect_with(client.clone(), address, server_name) {
+            Ok(connecting) => connecting,
+            Err(error) => {
+                last_error = format!("{address}: {error}");
+                continue;
+            }
         };
-        match tokio::time::timeout(per_address, attempt).await {
+        match tokio::time::timeout(per_address, connecting).await {
             Ok(Ok(connection)) => return Ok((endpoint, connection)),
             Ok(Err(error)) => last_error = format!("{address}: {error}"),
             Err(_) => last_error = format!("{address}: QUIC handshake timed out"),
@@ -676,19 +828,22 @@ impl ServerCertVerifier for PinnedVerifier {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::{
-        check_timeouts, close_connection, close_connection_with_timeout, negotiate,
-        refuse_datagrams, watch_connect_recv, with_localhost_fallback, CloseEvent, ConnectError,
-        PinnedVerifier, Target, IDLE_MAX_MS, IDLE_MIN_MS, PROTOCOL_VIOLATION,
+        check_timeouts, close_connection, close_connection_with_timeout,
+        is_h3_settings_frame_error, is_h3_settings_read_error, is_h3_settings_write_error,
+        negotiate, refuse_datagrams, retry_backoff_delay, watch_connect_recv,
+        with_localhost_fallback, AttemptError, CloseEvent, ConnectError, ConnectOptions,
+        PinnedVerifier, Session, Target, IDLE_MAX_MS, IDLE_MIN_MS, PROTOCOL_VIOLATION,
         PROTOCOL_VIOLATION_REASON,
     };
     use crate::h3;
-    use std::io::{Error, ErrorKind};
+    use std::io::Error;
     use std::net::SocketAddr;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
     use std::time::Duration;
 
     fn failed() -> std::io::Result<Vec<SocketAddr>> {
-        Err(Error::new(ErrorKind::Other, "failed to lookup address"))
+        Err(Error::other("failed to lookup address"))
     }
 
     #[test]
@@ -1023,7 +1178,10 @@ pub(crate) mod tests {
         )
         .await
         .expect("negotiate finishes at deadline");
-        assert!(matches!(result, Err(ConnectError::Failed(_))));
+        assert!(matches!(
+            result,
+            Err(AttemptError::Terminal(ConnectError::Failed(_)))
+        ));
 
         tokio::time::timeout(Duration::from_secs(2), pair.server.closed())
             .await
@@ -1056,7 +1214,10 @@ pub(crate) mod tests {
         )
         .await
         .expect("negotiate finishes on settings error");
-        assert!(matches!(result, Err(ConnectError::Failed(_))));
+        assert!(matches!(
+            result,
+            Err(AttemptError::Terminal(ConnectError::Failed(_)))
+        ));
 
         tokio::time::timeout(Duration::from_secs(2), pair.server.closed())
             .await
@@ -1099,13 +1260,13 @@ pub(crate) mod tests {
         .await
         .expect("negotiate rejects excessive 1xx well before deadline");
         match result {
-            Err(ConnectError::Failed(message)) => {
+            Err(AttemptError::Terminal(ConnectError::Failed(message))) => {
                 assert!(
                     message.contains("too many informational responses"),
                     "unexpected error message: {message}"
                 );
             }
-            _ => panic!("expected ConnectError::Failed for excessive 1xx responses"),
+            _ => panic!("expected terminal ConnectError::Failed for excessive 1xx responses"),
         }
 
         tokio::time::timeout(Duration::from_secs(2), pair.server.closed())
@@ -1180,5 +1341,705 @@ pub(crate) mod tests {
             _client_endpoint: client_endpoint,
             _server_endpoint: server_endpoint,
         }
+    }
+
+    #[derive(Clone, Copy)]
+    enum ServerAction {
+        /// Sends WebTransport SETTINGS, accepts the initial HTTP/3 CONNECT bidi stream, reads the
+        /// request, and aborts the stream with `RESET_STREAM(code)` and `STOP_SENDING(code)`
+        /// without closing the QUIC connection.
+        AbortConnectStream(u32),
+        /// Sends WebTransport SETTINGS, accepts the initial HTTP/3 CONNECT bidi stream, and calls
+        /// ONLY `STOP_SENDING(code)` on the receive half without reading or calling `reset`.
+        StopConnectSendStream(u32),
+        /// Closes the QUIC connection with `CONNECTION_CLOSE(code)` before sending SETTINGS.
+        CloseBeforeSettings(u32),
+        /// Sends WebTransport SETTINGS, accepts CONNECT, then closes the QUIC connection with
+        /// `CONNECTION_CLOSE(code)` before answering CONNECT.
+        CloseBeforeConnectResponse(u32),
+        RejectConnect404,
+        CloseAfterConnect200(u32),
+        /// Answers CONNECT with `:status 200`, accepts the client's WebTransport control bidi
+        /// stream, and calls `STOP_SENDING(code)` on it without reading.
+        StopControlStreamAfterConnect200(u32),
+        AcceptSession,
+        Stall,
+    }
+
+    struct ScriptedServer {
+        address: SocketAddr,
+        attempts: Arc<AtomicUsize>,
+        closed_count: Arc<AtomicUsize>,
+        closed_attempts: tokio::sync::mpsc::UnboundedReceiver<usize>,
+        task: tokio::task::JoinHandle<()>,
+    }
+
+    impl Drop for ScriptedServer {
+        fn drop(&mut self) {
+            self.task.abort();
+        }
+    }
+
+    fn spawn_drain_uni(conn: quinn::Connection) {
+        tokio::spawn(async move {
+            while let Ok(mut uni) = conn.accept_uni().await {
+                tokio::spawn(async move {
+                    let _ = tokio::io::copy(&mut uni, &mut tokio::io::sink()).await;
+                });
+            }
+        });
+    }
+
+    fn spawn_scripted_server(
+        actions: Vec<ServerAction>,
+        server_transport: Option<quinn::TransportConfig>,
+    ) -> ScriptedServer {
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let generated = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        let cert_der = rustls::pki_types::CertificateDer::from(generated.cert);
+        let key =
+            rustls::pki_types::PrivatePkcs8KeyDer::from(generated.signing_key.serialize_der());
+        let mut server_crypto = rustls::ServerConfig::builder_with_provider(provider)
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert_der], key.into())
+            .unwrap();
+        server_crypto.alpn_protocols = vec![b"h3".to_vec()];
+        let mut server_config = quinn::ServerConfig::with_crypto(Arc::new(
+            quinn::crypto::rustls::QuicServerConfig::try_from(server_crypto).unwrap(),
+        ));
+        if let Some(transport) = server_transport {
+            server_config.transport_config(Arc::new(transport));
+        }
+        let endpoint =
+            quinn::Endpoint::server(server_config, "127.0.0.1:0".parse().unwrap()).unwrap();
+        let address = endpoint.local_addr().unwrap();
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&attempts);
+        let closed_count = Arc::new(AtomicUsize::new(0));
+        let closed_counter = Arc::clone(&closed_count);
+        let (closed_tx, closed_attempts) = tokio::sync::mpsc::unbounded_channel();
+        let task = tokio::spawn(async move {
+            let _endpoint = endpoint;
+            while let Some(incoming) = _endpoint.accept().await {
+                let index = counter.fetch_add(1, Ordering::SeqCst);
+                let action = actions
+                    .get(index)
+                    .copied()
+                    .or_else(|| actions.last().copied())
+                    .unwrap_or(ServerAction::Stall);
+                let closed_counter = Arc::clone(&closed_counter);
+                let closed_tx = closed_tx.clone();
+                tokio::spawn(async move {
+                    let Ok(conn) = incoming.await else {
+                        return;
+                    };
+                    match action {
+                        ServerAction::AbortConnectStream(code) => {
+                            let Ok(mut control) = conn.open_uni().await else {
+                                return;
+                            };
+                            if control
+                                .write_all(&h3::client_control_stream())
+                                .await
+                                .is_err()
+                            {
+                                return;
+                            }
+                            let Ok((mut connect_send, mut connect_recv)) = conn.accept_bi().await
+                            else {
+                                return;
+                            };
+                            let _ = h3::read_frame(&mut connect_recv).await;
+                            let code = quinn::VarInt::from_u32(code);
+                            let _ = connect_send.reset(code);
+                            let _ = connect_recv.stop(code);
+                            conn.closed().await;
+                            closed_counter.fetch_add(1, Ordering::SeqCst);
+                            let _ = closed_tx.send(index);
+                        }
+                        ServerAction::StopConnectSendStream(code) => {
+                            spawn_drain_uni(conn.clone());
+                            let Ok(mut control) = conn.open_uni().await else {
+                                return;
+                            };
+                            if control
+                                .write_all(&h3::client_control_stream())
+                                .await
+                                .is_err()
+                            {
+                                return;
+                            }
+                            let Ok((_connect_send, mut connect_recv)) = conn.accept_bi().await
+                            else {
+                                return;
+                            };
+                            let _ = connect_recv.stop(quinn::VarInt::from_u32(code));
+                            conn.closed().await;
+                        }
+                        ServerAction::CloseBeforeSettings(code) => {
+                            conn.close(quinn::VarInt::from_u32(code), b"connection-close");
+                        }
+                        ServerAction::CloseBeforeConnectResponse(code) => {
+                            let Ok(mut control) = conn.open_uni().await else {
+                                return;
+                            };
+                            if control
+                                .write_all(&h3::client_control_stream())
+                                .await
+                                .is_err()
+                            {
+                                return;
+                            }
+                            let Ok((_connect_send, mut connect_recv)) = conn.accept_bi().await
+                            else {
+                                return;
+                            };
+                            let _ = h3::read_frame(&mut connect_recv).await;
+                            conn.close(quinn::VarInt::from_u32(code), b"connection-close");
+                        }
+                        ServerAction::RejectConnect404 => {
+                            let Ok(mut control) = conn.open_uni().await else {
+                                return;
+                            };
+                            if control
+                                .write_all(&h3::client_control_stream())
+                                .await
+                                .is_err()
+                            {
+                                return;
+                            }
+                            let Ok((mut connect_send, mut connect_recv)) = conn.accept_bi().await
+                            else {
+                                return;
+                            };
+                            let _ = h3::read_frame(&mut connect_recv).await;
+                            // HEADERS_FRAME (0x01), length 3, QPACK prefix (0x00, 0x00), static index 27 (:status 404).
+                            let _ = connect_send
+                                .write_all(&[0x01, 0x03, 0x00, 0x00, 0xC0 | 27])
+                                .await;
+                            conn.closed().await;
+                        }
+                        ServerAction::CloseAfterConnect200(code) => {
+                            let Ok(mut control) = conn.open_uni().await else {
+                                return;
+                            };
+                            if control
+                                .write_all(&h3::client_control_stream())
+                                .await
+                                .is_err()
+                            {
+                                return;
+                            }
+                            let Ok((mut connect_send, mut connect_recv)) = conn.accept_bi().await
+                            else {
+                                return;
+                            };
+                            let _ = h3::read_frame(&mut connect_recv).await;
+                            // HEADERS_FRAME (0x01), length 3, QPACK prefix (0x00, 0x00), static index 25 (:status 200).
+                            if connect_send
+                                .write_all(&[0x01, 0x03, 0x00, 0x00, 0xC0 | 25])
+                                .await
+                                .is_err()
+                            {
+                                return;
+                            }
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                            conn.close(quinn::VarInt::from_u32(code), b"after-200");
+                        }
+                        ServerAction::StopControlStreamAfterConnect200(code) => {
+                            spawn_drain_uni(conn.clone());
+                            let Ok(mut control) = conn.open_uni().await else {
+                                return;
+                            };
+                            if control
+                                .write_all(&h3::client_control_stream())
+                                .await
+                                .is_err()
+                            {
+                                return;
+                            }
+                            let Ok((mut connect_send, mut connect_recv)) = conn.accept_bi().await
+                            else {
+                                return;
+                            };
+                            let _ = h3::read_frame(&mut connect_recv).await;
+                            // HEADERS_FRAME (0x01), length 3, QPACK prefix (0x00, 0x00), static index 25 (:status 200).
+                            if connect_send
+                                .write_all(&[0x01, 0x03, 0x00, 0x00, 0xC0 | 25])
+                                .await
+                                .is_err()
+                            {
+                                return;
+                            }
+                            let Ok((_wt_control_send, mut wt_control_recv)) =
+                                conn.accept_bi().await
+                            else {
+                                return;
+                            };
+                            let _ = wt_control_recv.stop(quinn::VarInt::from_u32(code));
+                            conn.closed().await;
+                        }
+                        ServerAction::AcceptSession => {
+                            spawn_drain_uni(conn.clone());
+                            let Ok(mut control) = conn.open_uni().await else {
+                                return;
+                            };
+                            if control
+                                .write_all(&h3::client_control_stream())
+                                .await
+                                .is_err()
+                            {
+                                return;
+                            }
+                            let Ok((mut connect_send, mut connect_recv)) = conn.accept_bi().await
+                            else {
+                                return;
+                            };
+                            let _ = h3::read_frame(&mut connect_recv).await;
+                            // HEADERS_FRAME (0x01), length 3, QPACK prefix (0x00, 0x00), static index 25 (:status 200).
+                            if connect_send
+                                .write_all(&[0x01, 0x03, 0x00, 0x00, 0xC0 | 25])
+                                .await
+                                .is_err()
+                            {
+                                return;
+                            }
+                            conn.closed().await;
+                        }
+                        ServerAction::Stall => {
+                            conn.closed().await;
+                        }
+                    }
+                });
+            }
+        });
+        ScriptedServer {
+            address,
+            attempts,
+            closed_count,
+            closed_attempts,
+            task,
+        }
+    }
+
+    fn loopback_options(address: SocketAddr, connect_timeout: Duration) -> ConnectOptions {
+        ConnectOptions {
+            url: format!("https://localhost:{}/session", address.port()),
+            connect_host: Some("127.0.0.1".into()),
+            certificate_hashes: Vec::new(),
+            allow_any_certificate: true,
+            headers: Vec::new(),
+            idle: Duration::from_secs(30),
+            keep_alive: Duration::from_secs(10),
+            connect_timeout,
+        }
+    }
+
+    #[test]
+    fn is_h3_settings_stream_error_matches_only_reset_and_stopped_265() {
+        let code_265 = quinn::VarInt::from_u32(0x109);
+        assert!(is_h3_settings_read_error(&quinn::ReadError::Reset(
+            code_265
+        )));
+        assert!(is_h3_settings_frame_error(&h3::ReadFrameError::Io(
+            std::io::Error::from(quinn::ReadError::Reset(code_265)),
+        )));
+        assert!(is_h3_settings_write_error(&quinn::WriteError::Stopped(
+            code_265,
+        )));
+
+        // Connection-level CONNECTION_CLOSE(0x109) must NOT match: it signals persistent
+        // malformed SETTINGS rather than a transient CONNECT stream abort.
+        let app_close_265 = quinn::ConnectionError::ApplicationClosed(quinn::ApplicationClose {
+            error_code: code_265,
+            reason: bytes::Bytes::from_static(b"H3_SETTINGS_ERROR"),
+        });
+        assert!(!is_h3_settings_read_error(
+            &quinn::ReadError::ConnectionLost(app_close_265.clone(),)
+        ));
+        assert!(!is_h3_settings_frame_error(&h3::ReadFrameError::Io(
+            std::io::Error::from(quinn::ReadError::ConnectionLost(app_close_265.clone())),
+        )));
+        assert!(!is_h3_settings_write_error(
+            &quinn::WriteError::ConnectionLost(app_close_265),
+        ));
+
+        for other_code in [0u32, h3::H3_NO_ERROR, 0x102, 264, 266] {
+            let code = quinn::VarInt::from_u32(other_code);
+            assert!(
+                !is_h3_settings_read_error(&quinn::ReadError::Reset(code)),
+                "read reset code {other_code} must not match H3_SETTINGS_ERROR"
+            );
+            assert!(
+                !is_h3_settings_frame_error(&h3::ReadFrameError::Io(std::io::Error::from(
+                    quinn::ReadError::Reset(code),
+                ))),
+                "frame reset code {other_code} must not match H3_SETTINGS_ERROR"
+            );
+            assert!(
+                !is_h3_settings_write_error(&quinn::WriteError::Stopped(code)),
+                "write stop code {other_code} must not match H3_SETTINGS_ERROR"
+            );
+        }
+
+        for other_read in [
+            quinn::ReadError::ClosedStream,
+            quinn::ReadError::IllegalOrderedRead,
+            quinn::ReadError::ZeroRttRejected,
+            quinn::ReadError::ConnectionLost(quinn::ConnectionError::TimedOut),
+            quinn::ReadError::ConnectionLost(quinn::ConnectionError::LocallyClosed),
+            quinn::ReadError::ConnectionLost(quinn::ConnectionError::Reset),
+        ] {
+            assert!(!is_h3_settings_read_error(&other_read));
+            assert!(!is_h3_settings_frame_error(&h3::ReadFrameError::Io(
+                std::io::Error::from(other_read),
+            )));
+        }
+        assert!(!is_h3_settings_frame_error(&h3::ReadFrameError::Protocol(
+            "stream reset by peer: error 265".into(),
+        )));
+
+        for other_write in [
+            quinn::WriteError::ClosedStream,
+            quinn::WriteError::ZeroRttRejected,
+            quinn::WriteError::ConnectionLost(quinn::ConnectionError::TimedOut),
+            quinn::WriteError::ConnectionLost(quinn::ConnectionError::LocallyClosed),
+        ] {
+            assert!(!is_h3_settings_write_error(&other_write));
+        }
+    }
+
+    #[test]
+    fn retry_backoff_delay_checks_attempt_and_remaining_budget() {
+        assert_eq!(retry_backoff_delay(0, Duration::from_millis(24)), None);
+        assert_eq!(retry_backoff_delay(0, Duration::from_millis(25)), None);
+        assert_eq!(
+            retry_backoff_delay(0, Duration::from_millis(26)),
+            Some(Duration::from_millis(25))
+        );
+
+        assert_eq!(retry_backoff_delay(1, Duration::from_millis(74)), None);
+        assert_eq!(retry_backoff_delay(1, Duration::from_millis(75)), None);
+        assert_eq!(
+            retry_backoff_delay(1, Duration::from_millis(76)),
+            Some(Duration::from_millis(75))
+        );
+
+        assert_eq!(retry_backoff_delay(2, Duration::from_secs(10)), None);
+    }
+
+    #[tokio::test]
+    async fn connect_recovers_on_first_retry_after_transient_h3_settings_error() {
+        let server = spawn_scripted_server(
+            vec![
+                ServerAction::AbortConnectStream(h3::H3_SETTINGS_ERROR as u32),
+                ServerAction::AcceptSession,
+            ],
+            None,
+        );
+        let session = tokio::time::timeout(
+            Duration::from_secs(5),
+            Session::connect(loopback_options(server.address, Duration::from_secs(5))),
+        )
+        .await
+        .expect("connect completes")
+        .expect("transient CONNECT stream abort 265 recovers on first retry");
+        assert_eq!(server.attempts.load(Ordering::SeqCst), 2);
+        session.close(0, b"").await;
+    }
+
+    #[tokio::test]
+    async fn connect_recovers_on_second_retry_after_two_transient_h3_settings_errors() {
+        let server = spawn_scripted_server(
+            vec![
+                ServerAction::AbortConnectStream(h3::H3_SETTINGS_ERROR as u32),
+                ServerAction::AbortConnectStream(h3::H3_SETTINGS_ERROR as u32),
+                ServerAction::AcceptSession,
+            ],
+            None,
+        );
+        let started = std::time::Instant::now();
+        let session = tokio::time::timeout(
+            Duration::from_secs(5),
+            Session::connect(loopback_options(server.address, Duration::from_secs(5))),
+        )
+        .await
+        .expect("connect completes")
+        .expect("two transient CONNECT stream aborts 265 recover on second retry");
+        assert_eq!(server.attempts.load(Ordering::SeqCst), 3);
+        assert!(
+            started.elapsed() >= Duration::from_millis(90),
+            "expected 25 ms + 75 ms backoff, elapsed {:?}",
+            started.elapsed()
+        );
+        session.close(0, b"").await;
+    }
+
+    #[tokio::test]
+    async fn connect_recovers_after_write_side_stop_sending_h3_settings_error() {
+        let mut transport = quinn::TransportConfig::default();
+        transport.stream_receive_window(16u32.into());
+        let server = spawn_scripted_server(
+            vec![
+                ServerAction::StopConnectSendStream(h3::H3_SETTINGS_ERROR as u32),
+                ServerAction::AcceptSession,
+            ],
+            Some(transport),
+        );
+        let mut options = loopback_options(server.address, Duration::from_secs(5));
+        options.headers = vec![("x-pad".into(), "a".repeat(256))];
+        let session = tokio::time::timeout(Duration::from_secs(5), Session::connect(options))
+            .await
+            .expect("connect completes")
+            .expect("write-side STOP_SENDING(265) on CONNECT recovers on first retry");
+        assert_eq!(server.attempts.load(Ordering::SeqCst), 2);
+        session.close(0, b"").await;
+    }
+
+    #[tokio::test]
+    async fn connect_fails_after_three_attempts_on_persistent_h3_settings_error() {
+        let server = spawn_scripted_server(
+            vec![
+                ServerAction::AbortConnectStream(h3::H3_SETTINGS_ERROR as u32),
+                ServerAction::AbortConnectStream(h3::H3_SETTINGS_ERROR as u32),
+                ServerAction::AbortConnectStream(h3::H3_SETTINGS_ERROR as u32),
+                ServerAction::AcceptSession,
+            ],
+            None,
+        );
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            Session::connect(loopback_options(server.address, Duration::from_secs(5))),
+        )
+        .await
+        .expect("connect finishes after bounded retries");
+        match result {
+            Err(ConnectError::Failed(message)) => {
+                assert!(
+                    message.contains("265"),
+                    "expected H3_SETTINGS_ERROR code 265 in message: {message}"
+                );
+                assert!(
+                    message.matches("stream reset by peer").count() <= 1,
+                    "error message should not duplicate reset reason: {message}"
+                );
+            }
+            _ => panic!("expected ConnectError::Failed"),
+        }
+        assert_eq!(server.attempts.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn connect_does_not_retry_connection_close_265() {
+        // CONNECTION_CLOSE(0x109) before SETTINGS must not be retried.
+        let before_settings = spawn_scripted_server(
+            vec![
+                ServerAction::CloseBeforeSettings(h3::H3_SETTINGS_ERROR as u32),
+                ServerAction::AcceptSession,
+            ],
+            None,
+        );
+        let result = Session::connect(loopback_options(
+            before_settings.address,
+            Duration::from_secs(5),
+        ))
+        .await;
+        assert!(matches!(result, Err(ConnectError::Failed(_))));
+        assert_eq!(before_settings.attempts.load(Ordering::SeqCst), 1);
+
+        // CONNECTION_CLOSE(0x109) before CONNECT response must also not be retried.
+        let before_connect_response = spawn_scripted_server(
+            vec![
+                ServerAction::CloseBeforeConnectResponse(h3::H3_SETTINGS_ERROR as u32),
+                ServerAction::AcceptSession,
+            ],
+            None,
+        );
+        let result = Session::connect(loopback_options(
+            before_connect_response.address,
+            Duration::from_secs(5),
+        ))
+        .await;
+        assert!(matches!(result, Err(ConnectError::Failed(_))));
+        assert_eq!(before_connect_response.attempts.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn connect_does_not_retry_non_265_errors() {
+        // Non-265 CONNECT stream abort (H3_NO_ERROR = 0x100).
+        let h3_no_error = spawn_scripted_server(
+            vec![
+                ServerAction::AbortConnectStream(h3::H3_NO_ERROR),
+                ServerAction::AcceptSession,
+            ],
+            None,
+        );
+        let result = Session::connect(loopback_options(
+            h3_no_error.address,
+            Duration::from_secs(5),
+        ))
+        .await;
+        assert!(matches!(result, Err(ConnectError::Failed(_))));
+        assert_eq!(h3_no_error.attempts.load(Ordering::SeqCst), 1);
+
+        // Non-265 CONNECT stream abort (H3_INTERNAL_ERROR = 0x102).
+        let h3_internal = spawn_scripted_server(
+            vec![
+                ServerAction::AbortConnectStream(0x102),
+                ServerAction::AcceptSession,
+            ],
+            None,
+        );
+        let result = Session::connect(loopback_options(
+            h3_internal.address,
+            Duration::from_secs(5),
+        ))
+        .await;
+        assert!(matches!(result, Err(ConnectError::Failed(_))));
+        assert_eq!(h3_internal.attempts.load(Ordering::SeqCst), 1);
+
+        // HTTP 404 rejection on CONNECT.
+        let rejected = spawn_scripted_server(
+            vec![ServerAction::RejectConnect404, ServerAction::AcceptSession],
+            None,
+        );
+        let result =
+            Session::connect(loopback_options(rejected.address, Duration::from_secs(5))).await;
+        assert!(matches!(result, Err(ConnectError::Rejected(404))));
+        assert_eq!(rejected.attempts.load(Ordering::SeqCst), 1);
+
+        // TLS certificate pin mismatch.
+        let tls_mismatch = spawn_scripted_server(vec![ServerAction::AcceptSession], None);
+        let mut options = loopback_options(tls_mismatch.address, Duration::from_secs(5));
+        options.allow_any_certificate = false;
+        options.certificate_hashes = vec![[0u8; 32]];
+        let result = Session::connect(options).await;
+        assert!(matches!(
+            result,
+            Err(ConnectError::Failed(ref msg))
+                if msg.contains("UnknownIssuer") && !msg.contains("timed out")
+        ));
+        assert_eq!(tls_mismatch.attempts.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn connect_does_not_retry_h3_settings_error_after_connect_200() {
+        let mut transport = quinn::TransportConfig::default();
+        transport.max_concurrent_bidi_streams(1u32.into());
+        let server = spawn_scripted_server(
+            vec![
+                ServerAction::CloseAfterConnect200(h3::H3_SETTINGS_ERROR as u32),
+                ServerAction::AcceptSession,
+            ],
+            Some(transport),
+        );
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            Session::connect(loopback_options(server.address, Duration::from_secs(5))),
+        )
+        .await
+        .expect("connect finishes");
+        assert!(matches!(result, Err(ConnectError::Failed(_))));
+        assert_eq!(server.attempts.load(Ordering::SeqCst), 1);
+
+        // Post-200 STOP_SENDING(0x109) on the WebTransport control bidi stream must also be
+        // terminal and never trigger a retry.
+        let mut control_transport = quinn::TransportConfig::default();
+        control_transport.stream_receive_window(1u32.into());
+        let control_server = spawn_scripted_server(
+            vec![
+                ServerAction::StopControlStreamAfterConnect200(h3::H3_SETTINGS_ERROR as u32),
+                ServerAction::AcceptSession,
+            ],
+            Some(control_transport),
+        );
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            Session::connect(loopback_options(
+                control_server.address,
+                Duration::from_secs(5),
+            )),
+        )
+        .await
+        .expect("connect finishes");
+        assert!(matches!(
+            result,
+            Err(ConnectError::Failed(ref msg)) if msg.contains("265")
+        ));
+        assert_eq!(control_server.attempts.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn connect_stops_retrying_when_connect_timeout_budget_cannot_cover_backoff() {
+        let server = spawn_scripted_server(
+            vec![
+                ServerAction::AbortConnectStream(h3::H3_SETTINGS_ERROR as u32),
+                ServerAction::AbortConnectStream(h3::H3_SETTINGS_ERROR as u32),
+                ServerAction::AcceptSession,
+            ],
+            None,
+        );
+        // 100 ms comfortably fits two loopback handshakes plus the 25 ms first backoff (~75 ms
+        // headroom for two local handshakes), while the 25 ms backoff leaves at most 75 ms so
+        // strict remaining > 75 ms still refuses the second backoff.
+        let result = tokio::time::timeout(
+            Duration::from_secs(2),
+            Session::connect(loopback_options(server.address, Duration::from_millis(100))),
+        )
+        .await
+        .expect("connect returns within timeout");
+        assert!(matches!(
+            result,
+            Err(ConnectError::Failed(ref msg)) if msg.contains("265")
+        ));
+        assert_eq!(server.attempts.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn connect_cancellation_stops_retry_and_closes_in_flight_connection() {
+        // Dropping `Session::connect` during retry backoff prevents any further attempt.
+        let mut server = spawn_scripted_server(
+            vec![
+                ServerAction::AbortConnectStream(h3::H3_SETTINGS_ERROR as u32),
+                ServerAction::AbortConnectStream(h3::H3_SETTINGS_ERROR as u32),
+                ServerAction::AcceptSession,
+            ],
+            None,
+        );
+        let connect_future =
+            Session::connect(loopback_options(server.address, Duration::from_secs(5)));
+        let cancelled = tokio::select! {
+            _ = connect_future => false,
+            _ = async {
+                let first = server.closed_attempts.recv().await.expect("attempt 1 closed");
+                let second = server.closed_attempts.recv().await.expect("attempt 2 closed");
+                let mut seen = [first, second];
+                seen.sort_unstable();
+                assert_eq!(seen, [0, 1]);
+            } => true,
+        };
+        assert!(
+            cancelled,
+            "connect should be cancelled while sleeping in the 75 ms second backoff"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(server.attempts.load(Ordering::SeqCst), 2);
+        assert_eq!(server.closed_count.load(Ordering::SeqCst), 2);
+
+        // Dropping `negotiate` while stalled closes the QUIC connection via HandshakeGuard.
+        let pair = quic_pair().await;
+        let target = Target::parse("https://localhost/session").unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let stalled = negotiate(pair._client_endpoint, pair.client, &target, &[], deadline);
+        let dropped = tokio::time::timeout(Duration::from_millis(20), stalled).await;
+        assert!(
+            dropped.is_err(),
+            "negotiate should be cancelled while stalled"
+        );
+        tokio::time::timeout(Duration::from_secs(2), pair.server.closed())
+            .await
+            .expect("HandshakeGuard closes connection when negotiate is cancelled");
     }
 }

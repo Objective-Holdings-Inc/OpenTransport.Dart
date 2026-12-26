@@ -275,7 +275,7 @@ fn read_bytes(ptr: *const u8, len: i64, cap: usize) -> Result<Vec<u8>, &'static 
     if (ptr as usize) < POINTER_FLOOR {
         return Err("pointer is not a valid address");
     }
-    if (ptr as usize) % std::mem::align_of::<u8>() != 0 {
+    if !(ptr as usize).is_multiple_of(std::mem::align_of::<u8>()) {
         return Err("pointer is not aligned");
     }
     let len = len as usize;
@@ -319,38 +319,40 @@ fn read_text(ptr: *const c_char) -> Result<Option<String>, &'static str> {
 }
 
 fn split_hashes(bytes: &[u8]) -> Result<Vec<[u8; 32]>, &'static str> {
-    if bytes.len() % 32 != 0 {
+    let (chunks, remainder) = bytes.as_chunks::<32>();
+    if !remainder.is_empty() {
         return Err("certificate hashes must be a multiple of 32 bytes");
     }
-    Ok(bytes
-        .chunks_exact(32)
-        .map(|chunk| {
-            let mut hash = [0u8; 32];
-            hash.copy_from_slice(chunk);
-            hash
-        })
-        .collect())
+    Ok(chunks.to_vec())
 }
 
 fn split_headers(bytes: &[u8]) -> Result<Vec<(String, String)>, &'static str> {
     if bytes.is_empty() {
         return Ok(Vec::new());
     }
+    let Some(body) = bytes.strip_suffix(&[0]) else {
+        return Err("headers must end with NUL");
+    };
+    if body.is_empty() {
+        return Err("headers must be name, value pairs");
+    }
     let mut parts = Vec::new();
-    for part in bytes.split(|byte| *byte == 0) {
-        if part.is_empty() {
-            continue;
-        }
+    for part in body.split(|byte| *byte == 0) {
         let text = std::str::from_utf8(part).map_err(|_| "a header is not UTF-8")?;
         parts.push(text.to_string());
     }
-    if parts.len() % 2 != 0 {
+    let (pairs, remainder) = parts.as_chunks::<2>();
+    if !remainder.is_empty() {
         return Err("headers must be name, value pairs");
     }
-    Ok(parts
-        .chunks_exact(2)
-        .map(|pair| (pair[0].clone(), pair[1].clone()))
-        .collect())
+    let mut out = Vec::with_capacity(pairs.len());
+    for [name, value] in pairs {
+        if name.is_empty() {
+            return Err("header name must not be empty");
+        }
+        out.push((name.clone(), value.clone()));
+    }
+    Ok(out)
 }
 
 fn application_handle(code: u64) -> i64 {
@@ -584,14 +586,13 @@ pub extern "C" fn ot_connect(
             Ok(value) => value,
             Err(error) => return reply.fail(error),
         };
-        let certificate_hashes = match read_bytes(hashes, hashes_len, HASH_CAP)
-            .and_then(|bytes| split_hashes(&bytes).map_err(|error| error))
-        {
-            Ok(hashes) => hashes,
-            Err(error) => return reply.fail(error),
-        };
+        let certificate_hashes =
+            match read_bytes(hashes, hashes_len, HASH_CAP).and_then(|bytes| split_hashes(&bytes)) {
+                Ok(hashes) => hashes,
+                Err(error) => return reply.fail(error),
+            };
         let headers = match read_bytes(headers, headers_len, HEADER_CAP)
-            .and_then(|bytes| split_headers(&bytes).map_err(|error| error))
+            .and_then(|bytes| split_headers(&bytes))
         {
             Ok(headers) => headers,
             Err(error) => return reply.fail(error),
@@ -960,7 +961,7 @@ fn take_token(token: *mut i64) -> Option<i64> {
     if token.is_null() || (token as usize) < POINTER_FLOOR {
         return None;
     }
-    if (token as usize) % std::mem::align_of::<i64>() != 0 {
+    if !(token as usize).is_multiple_of(std::mem::align_of::<i64>()) {
         return None;
     }
     // SAFETY: the token passed the null, floor and alignment checks, and the caller passes only a
@@ -1025,10 +1026,10 @@ mod tests {
     #[test]
     fn rejects_null_and_low_pointers() {
         assert!(read_text(std::ptr::null()).unwrap().is_none());
-        assert!(read_text(0x1 as *const c_char).is_err());
+        assert!(read_text(std::ptr::without_provenance::<c_char>(0x1)).is_err());
         assert!(read_bytes(std::ptr::null(), 0, 8).unwrap().is_empty());
         assert!(read_bytes(std::ptr::null(), 4, 8).is_err());
-        assert!(read_bytes(0x1 as *const u8, 4, 8).is_err());
+        assert!(read_bytes(std::ptr::without_provenance::<u8>(0x1), 4, 8).is_err());
         assert!(read_bytes(std::ptr::null(), -1, 8).is_err());
         let data = [1u8, 2, 3, 4];
         assert!(read_bytes(data.as_ptr(), 4, 3).is_err());
@@ -1067,7 +1068,11 @@ mod tests {
             "ot_finalize_stream deallocates the token once"
         );
         assert_eq!(ot_token_count(), baseline);
-        for refused in [std::ptr::null_mut(), 0x1 as *mut i64, 0x1001 as *mut i64] {
+        for refused in [
+            std::ptr::null_mut(),
+            std::ptr::without_provenance_mut::<i64>(0x1),
+            std::ptr::without_provenance_mut::<i64>(0x1001),
+        ] {
             ot_token_free(refused);
             ot_finalize_session(refused);
             ot_finalize_stream(refused);
@@ -1084,8 +1089,26 @@ mod tests {
 
     #[test]
     fn headers_refuse_a_truncated_pair_and_bad_utf8() {
-        assert!(split_headers(b"name\0value\0").is_ok());
+        assert_eq!(
+            split_headers(b"name\0value\0").unwrap(),
+            vec![("name".into(), "value".into())]
+        );
+        assert_eq!(
+            split_headers(b"a\0\0").unwrap(),
+            vec![("a".into(), String::new())]
+        );
+        assert_eq!(
+            split_headers(b"a\0\0authorization\0Bearer T\0b\0\0").unwrap(),
+            vec![
+                ("a".into(), String::new()),
+                ("authorization".into(), "Bearer T".into()),
+                ("b".into(), String::new()),
+            ]
+        );
         assert!(split_headers(b"name\0").is_err());
+        assert!(split_headers(b"\0val\0").is_err());
+        assert!(split_headers(b"a\0b").is_err());
+        assert!(split_headers(b"\0").is_err());
         assert!(split_headers(&[0xFF, 0]).is_err());
     }
 
@@ -1154,7 +1177,10 @@ mod tests {
     #[test]
     fn close_rejects_a_bad_reason_without_a_runtime() {
         // No ot_init: a rejected pointer must not be dereferenced and must not panic.
-        assert_eq!(ot_close(1, 0, 0x1 as *const u8, 4), OT_ERROR);
+        assert_eq!(
+            ot_close(1, 0, std::ptr::without_provenance::<u8>(0x1), 4),
+            OT_ERROR
+        );
         assert_eq!(ot_close(1, -1, std::ptr::null(), 0), OT_ERROR);
         assert_eq!(ot_close(1, 0, std::ptr::null(), 4), OT_ERROR);
     }
