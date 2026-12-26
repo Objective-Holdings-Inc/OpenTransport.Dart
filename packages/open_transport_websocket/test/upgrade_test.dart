@@ -147,6 +147,53 @@ void main() {
     }
   });
 
+  group('RFC 8441 Extended CONNECT over HTTP/2: a 200 is checked', () {
+    test('a good 200 answer gives the protocol it names', () {
+      expect(
+        WebSocketUpgrade.judgeHttp2(
+          status: 200,
+          header: _headers({
+            'sec-websocket-protocol': ['opentransport.1.msgpack'],
+          }),
+        ),
+        'opentransport.1.msgpack',
+      );
+    });
+
+    test('a non-200 answer is refused with its status and refusal', () {
+      expect(
+        () => WebSocketUpgrade.judgeHttp2(
+          status: 404,
+          header: _headers(const {}),
+        ),
+        throwsA(
+          isA<WebSocketConnectException>()
+              .having((e) => e.status, 'status', 404)
+              .having((e) => e.refusal, 'refusal', WebSocketRefusal.path),
+        ),
+      );
+    });
+
+    test('a 200 with sec-websocket-extensions is refused', () {
+      expect(
+        () => WebSocketUpgrade.judgeHttp2(
+          status: 200,
+          header: _headers({
+            'sec-websocket-protocol': ['opentransport.1.msgpack'],
+            'sec-websocket-extensions': ['permessage-deflate'],
+          }),
+        ),
+        throwsA(
+          isA<WebSocketConnectException>().having(
+            (e) => e.status,
+            'status',
+            isNull,
+          ),
+        ),
+      );
+    });
+  });
+
   group('the session URL is injected and judged before anything is opened', () {
     for (final url in [
       'https://example.test/desk-ws',

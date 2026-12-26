@@ -22,7 +22,13 @@ Future<(WebSocketPort, String?)> openWebSocket(
   List<String> protocols,
   Duration timeout, {
   SessionClock clock = const SystemSessionClock(),
+  List<Uint8List> serverCertificateHashes = const [],
 }) async {
+  if (serverCertificateHashes.isNotEmpty) {
+    throw UnsupportedError(
+      'browser WebSocket does not support serverCertificateHashes',
+    );
+  }
   final socket = _JsSocket(
     web.WebSocket(url.toString(), [for (final p in protocols) p.toJS].toJS),
   );

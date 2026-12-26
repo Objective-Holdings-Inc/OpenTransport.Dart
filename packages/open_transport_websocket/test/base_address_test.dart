@@ -202,4 +202,31 @@ void main() {
     expect(report['protocols'], [ProtocolTokens.messagePack]);
     expect(report['origins'], [isNull]);
   });
+
+  test('ws:// HttpException on invalid proxy configuration does not echo credentials', () async {
+    final hostA = BaseAddress.resolve(configured: _requiredHostEnv(_hostAEnv));
+    const secret = 's3cr3tWsProxyPass';
+    await HttpOverrides.runZoned(
+      () => expectLater(
+        connectWebSocketSession(
+          url: hostA,
+          codec: SessionCodecKind.messagePack,
+        ),
+        throwsA(
+          isA<WebSocketConnectException>()
+              .having((e) => e.status, 'status', isNull)
+              .having((e) => e.refusal, 'refusal', isNull)
+              .having((e) => e.message, 'message', 'the HTTP exchange failed')
+              .having((e) => e.message, 'message', isNot(contains(secret)))
+              .having(
+                (e) => e.message,
+                'message',
+                isNot(contains('proxy.example')),
+              )
+              .having((e) => e.message, 'message', isNot(contains('PROXY'))),
+        ),
+      ),
+      findProxyFromEnvironment: (_, _) => 'PROXY user:$secret@proxy.example',
+    );
+  });
 }
