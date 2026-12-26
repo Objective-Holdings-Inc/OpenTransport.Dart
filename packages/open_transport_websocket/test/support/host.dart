@@ -20,6 +20,9 @@ String? loopbackSkip() {
 
 Future<String>? _built;
 
+/// Builds `test/host` once per test run into `.dart_tool/websocket_host` and returns its dll path.
+Future<String> buildLoopbackHost() => _build();
+
 /// Builds test/host once per test run into the package's git-ignored `.dart_tool`, and returns the
 /// path of its dll. A missing `dotnet` or checkout, or a failed build, fails the test.
 Future<String> _build() => _built ??= () async {

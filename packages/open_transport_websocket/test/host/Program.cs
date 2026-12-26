@@ -20,16 +20,48 @@ using OpenTransport.Session;
 using OpenTransport.Session.WebSocket;
 
 // The OpenTransport.NET WebSocket host on loopback port 0, for test/loopback_test.dart.
-// Usage: WebSocketHost <maxSessions> <pingSeconds> <allowAnonymous: true|false> <refreshValidationSeconds> [http2|proxy-h2-auth|silent-tls|silent-h2|silent-http1|silent-h1-fallback-tls|silent-after-connect|h1-reset-before-101|h1-reset-after-101|proxy-silent-tls|proxy-silent-connect|proxy-refuse-403|proxy-oversized-headers|proxy-early-close].
+// Usage: WebSocketHost <maxSessions> <pingSeconds> <allowAnonymous: true|false> <refreshValidationSeconds> [http2|proxy-h2-auth|silent-tls|silent-h2|silent-http1|silent-h1-fallback-tls|silent-after-connect|h1-reset-before-101|h1-reset-after-101|proxy-silent-tls|proxy-silent-connect|proxy-refuse-403|proxy-oversized-headers|proxy-early-close] [--allow-origin <origin>].
 // Prints url=<ws or wss url of /desk-ws>, optionally cert=<sha256 hex>, proxy=<host:port>, closed=<host:port>, then ready, then "closed <name>" for each session that ends. Stops
 // when stdin closes.
-var mode = args.Length == 5 ? args[4] : "http1";
+string? allowedOrigin = null;
+var positionalArgs = new List<string>();
+for (var i = 0; i < args.Length; i++)
+{
+    if (args[i] == "--allow-origin")
+    {
+        if (i + 1 >= args.Length || allowedOrigin is not null)
+        {
+            await Console.Error.WriteLineAsync(
+                "usage: --allow-origin <canonical http or https origin> may be specified once"
+            );
+            return 2;
+        }
+        allowedOrigin = args[++i];
+        if (!IsCanonicalHttpOrigin(allowedOrigin))
+        {
+            await Console.Error.WriteLineAsync(
+                "usage: --allow-origin requires a canonical http or https origin"
+            );
+            return 2;
+        }
+    }
+    else
+    {
+        positionalArgs.Add(args[i]);
+    }
+}
+
+var mode = positionalArgs.Count == 5 ? positionalArgs[4] : "http1";
 if (
-    (args.Length != 4 && args.Length != 5)
-    || !int.TryParse(args[0], CultureInfo.InvariantCulture, out var maxSessions)
-    || !int.TryParse(args[1], CultureInfo.InvariantCulture, out var pingSeconds)
-    || !bool.TryParse(args[2], out var allowAnonymous)
-    || !int.TryParse(args[3], CultureInfo.InvariantCulture, out var refreshValidationSeconds)
+    (positionalArgs.Count != 4 && positionalArgs.Count != 5)
+    || !int.TryParse(positionalArgs[0], CultureInfo.InvariantCulture, out var maxSessions)
+    || !int.TryParse(positionalArgs[1], CultureInfo.InvariantCulture, out var pingSeconds)
+    || !bool.TryParse(positionalArgs[2], out var allowAnonymous)
+    || !int.TryParse(
+        positionalArgs[3],
+        CultureInfo.InvariantCulture,
+        out var refreshValidationSeconds
+    )
     || mode
         is not (
             "http1"
@@ -581,7 +613,7 @@ if (mode == "proxy-h2-auth")
 app.UseWebSockets();
 var host = app.MapOpenTransportWebSocket(
     "desk",
-    ["https://app.example"],
+    [allowedOrigin ?? "https://app.example"],
     new OpenTransport.Session.SessionOptions
     {
         WebSocketPingInterval = TimeSpan.FromSeconds(pingSeconds),
@@ -759,6 +791,50 @@ await serving;
 await app.StopAsync();
 await app.DisposeAsync();
 return 0;
+
+static bool IsCanonicalHttpOrigin(string origin)
+{
+    if (string.IsNullOrEmpty(origin) || origin.EndsWith('/'))
+    {
+        return false;
+    }
+
+    foreach (var ch in origin)
+    {
+        if (ch < 0x21 || ch > 0x7E)
+        {
+            return false;
+        }
+    }
+
+    if (!Uri.TryCreate(origin, UriKind.Absolute, out var uri))
+    {
+        return false;
+    }
+
+    if (uri.Scheme is not ("http" or "https"))
+    {
+        return false;
+    }
+
+    if (
+        string.IsNullOrEmpty(uri.Host)
+        || uri.Port <= 0
+        || !string.IsNullOrEmpty(uri.UserInfo)
+        || uri.AbsolutePath != "/"
+        || !string.IsNullOrEmpty(uri.Query)
+        || !string.IsNullOrEmpty(uri.Fragment)
+    )
+    {
+        return false;
+    }
+
+    return string.Equals(
+        uri.GetLeftPart(UriPartial.Authority),
+        origin,
+        StringComparison.Ordinal
+    );
+}
 
 static X509Certificate2 CreateLoopbackCertificate()
 {

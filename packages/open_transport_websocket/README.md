@@ -108,6 +108,7 @@ dart Scripts/ws_base_address_harness.dart --browser
 
 # From packages/open_transport_websocket (live loopback tests against OpenTransport.NET):
 OPENTRANSPORT_NET=<checkout of https://github.com/Objective-Holdings-Inc/OpenTransport.NET> dart test test/loopback_test.dart
+OT_BROWSER_LIVE=1 OPENTRANSPORT_NET=<checkout of https://github.com/Objective-Holdings-Inc/OpenTransport.NET> dart test test/live_chrome_driver_test.dart
 ```
 
 `loopback_test.dart` builds `test/host`, a small program around the OpenTransport.NET WebSocket host
